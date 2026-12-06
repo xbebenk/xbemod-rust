@@ -1,0 +1,24 @@
+[package]
+name = "xbemod-vision"
+version.workspace = true
+description = "Vision stack: screen capture, template matching, color analysis, symbol OCR"
+edition.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+image = { workspace = true }
+imageproc = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+windows = { version = "0.48", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+xbemod-common = { path = "../xbemod-common" }
+
+[dev-dependencies]

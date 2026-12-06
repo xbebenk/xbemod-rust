@@ -1,0 +1,365 @@
+//! Configuration schema and loading logic.
+//!
+//! Configuration is stored per-profile as TOML files. This module defines the
+//! strongly-typed config structs with serde deserialization and validation.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Top-level bot configuration loaded per profile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BotConfig {
+    /// General settings: profile name, emulator, instance, language.
+    pub general: GeneralConfig,
+    /// Attack strategy and troop/combat settings.
+    pub attack: AttackConfig,
+    /// Village search filters and dead-base detection.
+    pub search: SearchConfig,
+    /// Auto-upgrade priority lists.
+    pub upgrade: UpgradeConfig,
+    /// Clan castle donation / request rules.
+    pub donate: DonateConfig,
+    /// Notification channels (deferred post-v1).
+    pub notify: NotifyConfig,
+    /// Scheduled background tasks (boosts, clock tower, shield).
+    pub scheduler: SchedulerConfig,
+    /// Advanced runtime tuning.
+    pub advanced: AdvancedConfig,
+}
+
+impl Default for BotConfig {
+    fn default() -> Self {
+        Self {
+            general: GeneralConfig::default(),
+            attack: AttackConfig::default(),
+            search: SearchConfig::default(),
+            upgrade: UpgradeConfig::default(),
+            donate: DonateConfig::default(),
+            notify: NotifyConfig::default(),
+            scheduler: SchedulerConfig::default(),
+            advanced: AdvancedConfig::default(),
+        }
+    }
+}
+
+/// General settings shared across all modules.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Human-readable profile name (matches folder name under Profiles/).
+    pub profile_name: String,
+    /// Target emulator: "MuMu", "BlueStacks5", etc.
+    pub emulator: String,
+    /// Emulator instance name.
+    pub instance: String,
+    /// UI language code.
+    pub language: String,
+    /// Screen capture backend: "SharedFolder", "Dxgi", or "Adb".
+    pub background_mode: String,
+    /// Path to MuMu shared folder (only used for SharedFolder mode).
+    pub shared_folder_path: Option<PathBuf>,
+    /// Auto-launch the emulator instance if it is not running.
+    pub auto_launch: bool,
+    /// Override MuMu install directory (empty = auto-detect).
+    pub install_dir: String,
+    /// Override path to adb executable (empty = auto-detect).
+    pub adb_path: String,
+    /// Android package name of the game to run (e.g. com.supercell.clashofclans).
+    pub package_name: String,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            profile_name: "Default".to_string(),
+            emulator: "MuMu".to_string(),
+            instance: "0".to_string(),
+            language: "en".to_string(),
+            background_mode: "SharedFolder".to_string(),
+            shared_folder_path: None,
+            auto_launch: true,
+            install_dir: String::new(),
+            adb_path: String::new(),
+            package_name: "com.supercell.clashofclans".to_string(),
+        }
+    }
+}
+
+/// Attack strategy configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AttackConfig {
+    /// Strategy name: "SmartFarm", "CSV", "RedArea", "SmartZap", etc.
+    pub strategy: String,
+    /// Path to CSV attack script (used when strategy == "CSV").
+    pub csv_file: Option<String>,
+    /// Desired troop composition (filled by CSV TRAIN section).
+    pub troop_composition: HashMap<String, u32>,
+    /// Spell usage rules.
+    pub spell_usage: HashMap<String, bool>,
+    /// Hero usage rules.
+    pub hero_usage: HashMap<String, bool>,
+}
+
+impl Default for AttackConfig {
+    fn default() -> Self {
+        Self {
+            strategy: "SmartFarm".to_string(),
+            csv_file: None,
+            troop_composition: HashMap::new(),
+            spell_usage: HashMap::new(),
+            hero_usage: HashMap::new(),
+        }
+    }
+}
+
+/// Village search configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchConfig {
+    /// Whether village search is enabled.
+    pub enabled: bool,
+    /// Resource / TH filters.
+    pub filters: SearchFilters,
+    /// Dead-base detection settings.
+    pub dead_base: DeadBaseConfig,
+    /// Whether to click "Next" continuously while searching.
+    pub next_button_search: bool,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            filters: SearchFilters::default(),
+            dead_base: DeadBaseConfig::default(),
+            next_button_search: true,
+        }
+    }
+}
+
+/// Resource and TH filters for village search.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchFilters {
+    pub min_gold: u64,
+    pub min_elixir: u64,
+    pub min_dark_elixir: u64,
+    pub min_th: u8,
+    pub max_th: u8,
+}
+
+impl Default for SearchFilters {
+    fn default() -> Self {
+        Self {
+            min_gold: 100_000,
+            min_elixir: 100_000,
+            min_dark_elixir: 0,
+            min_th: 1,
+            max_th: 15,
+        }
+    }
+}
+
+/// Dead-base detection settings.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DeadBaseConfig {
+    pub enabled: bool,
+    pub elixir_threshold_k: u32,
+}
+
+/// Auto-upgrade configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpgradeConfig {
+    /// Ordered building priority list.
+    pub priority: Vec<String>,
+    /// Hero upgrade toggles.
+    pub heroes: HeroUpgradeConfig,
+    /// Wall upgrade settings.
+    pub walls: WallConfig,
+    /// Laboratory settings.
+    pub lab: LabConfig,
+    /// Pet house settings.
+    pub pet_house: PetHouseConfig,
+}
+
+impl Default for UpgradeConfig {
+    fn default() -> Self {
+        Self {
+            priority: vec![
+                "TownHall".to_string(),
+                "EagleArtillery".to_string(),
+                "InfernoTower".to_string(),
+            ],
+            heroes: HeroUpgradeConfig::default(),
+            walls: WallConfig::default(),
+            lab: LabConfig::default(),
+            pet_house: PetHouseConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct HeroUpgradeConfig {
+    pub king: bool,
+    pub queen: bool,
+    pub warden: bool,
+    pub champion: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WallConfig {
+    pub enabled: bool,
+    pub max_level: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LabConfig {
+    pub enabled: bool,
+    pub priority: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PetHouseConfig {
+    pub enabled: bool,
+}
+
+/// Clan castle donation / request configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DonateConfig {
+    pub request_troops: Vec<String>,
+    pub donate_troops: Vec<String>,
+    pub blacklist: Vec<String>,
+    pub whitelist: Vec<String>,
+}
+
+impl Default for DonateConfig {
+    fn default() -> Self {
+        Self {
+            request_troops: vec!["Balloon".to_string(), "Dragon".to_string()],
+            donate_troops: vec!["Archer".to_string(), "Barbarian".to_string()],
+            blacklist: Vec::new(),
+            whitelist: Vec::new(),
+        }
+    }
+}
+
+/// Notification channels (deferred post-v1).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NotifyConfig {
+    pub discord_webhook: String,
+    pub telegram_bot_token: String,
+    pub telegram_chat_id: String,
+    pub pushbullet_token: String,
+    pub events: Vec<String>,
+}
+
+/// Scheduled background tasks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SchedulerConfig {
+    pub boost_barracks: bool,
+    pub boost_heroes: bool,
+    pub clock_tower: bool,
+    pub shield_check: bool,
+    pub clock_tower_interval_hours: u32,
+    pub shield_check_interval_minutes: u32,
+}
+
+impl Default for SchedulerConfig {
+    fn default() -> Self {
+        Self {
+            boost_barracks: true,
+            boost_heroes: true,
+            clock_tower: true,
+            shield_check: true,
+            clock_tower_interval_hours: 8,
+            shield_check_interval_minutes: 30,
+        }
+    }
+}
+
+/// Advanced runtime tuning.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedConfig {
+    pub ocr_confidence: f32,
+    pub template_confidence: f32,
+    pub debug_images: bool,
+    pub headless: bool,
+    pub multi_instance: bool,
+}
+
+impl Default for AdvancedConfig {
+    fn default() -> Self {
+        Self {
+            ocr_confidence: 0.85,
+            template_confidence: 0.85,
+            debug_images: false,
+            headless: false,
+            multi_instance: true,
+        }
+    }
+}
+
+/// Load a profile config from a TOML file.
+pub fn load_config(path: &Path) -> anyhow::Result<BotConfig> {
+    let contents = std::fs::read_to_string(path)?;
+    let config: BotConfig = toml::from_str(&contents)?;
+    Ok(config)
+}
+
+/// Save a profile config to a TOML file.
+pub fn save_config(config: &BotConfig, path: &Path) -> anyhow::Result<()> {
+    let contents = toml::to_string_pretty(config)?;
+    std::fs::write(path, contents)?;
+    Ok(())
+}
+
+/// Validate a BotConfig against basic invariants.
+pub fn validate_config(config: &BotConfig) -> anyhow::Result<()> {
+    if config.general.profile_name.is_empty() {
+        anyhow::bail!("profile_name must not be empty");
+    }
+    if config.general.emulator.is_empty() {
+        anyhow::bail!("emulator must not be empty");
+    }
+    if config.advanced.ocr_confidence < 0.0 || config.advanced.ocr_confidence > 1.0 {
+        anyhow::bail!("ocr_confidence must be between 0.0 and 1.0");
+    }
+    if config.advanced.template_confidence < 0.0 || config.advanced.template_confidence > 1.0 {
+        anyhow::bail!("template_confidence must be between 0.0 and 1.0");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_roundtrips() {
+        let cfg = BotConfig::default();
+        let toml_str = toml::to_string(&cfg).unwrap();
+        let parsed: BotConfig = toml::from_str(&toml_str).unwrap();
+        assert_eq!(cfg.general.profile_name, parsed.general.profile_name);
+        assert_eq!(cfg.search.filters.min_gold, parsed.search.filters.min_gold);
+    }
+
+    #[test]
+    fn validate_rejects_empty_profile() {
+        let mut cfg = BotConfig::default();
+        cfg.general.profile_name = "".to_string();
+        assert!(validate_config(&cfg).is_err());
+    }
+}

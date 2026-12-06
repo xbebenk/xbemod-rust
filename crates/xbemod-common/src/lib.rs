@@ -1,0 +1,22 @@
+//! Shared types, config schema, and error handling for xbeMod.
+//!
+//! This crate defines the core domain model used across all other crates:
+//! profiles, configuration, resources, troop definitions, and the error type.
+
+#![warn(missing_docs)]
+
+pub mod config;
+pub mod error;
+pub mod profile;
+
+pub use config::*;
+pub use error::*;
+pub use profile::*;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn it_works() {
+        assert_eq!(2 + 2, 4);
+    }
+}

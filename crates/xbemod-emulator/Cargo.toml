@@ -1,0 +1,16 @@
+[package]
+name = "xbemod-emulator"
+version.workspace = true
+description = "MuMu-first emulator control via ADB + shared folder + DXGI/WinAPI"
+edition.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+
+[dev-dependencies]

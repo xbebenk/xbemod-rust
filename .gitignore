@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+Cargo.lock
+*.pdb
+*.log
+Profiles/
+assets/ocr_symbols/**/*.imglocdat
+/Logs
+build_*.txt
+run1_out.txt
+.kilo/

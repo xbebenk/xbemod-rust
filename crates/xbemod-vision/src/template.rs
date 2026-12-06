@@ -1,0 +1,648 @@
+//! Template matching: multi-scale, rotation-invariant image search.
+//! Replaces ImgLoc SearchTile / SearchMultipleTiles / FindTile.
+
+use std::borrow::Cow;
+use crate::{Image, ImageBuf, Rect};
+use xbemod_common::{Result, XbeModError};
+
+/// Result of a single template match.
+#[derive(Debug, Clone)]
+pub struct Match {
+    /// Top-left corner of the match in the haystack image.
+    pub x: i32,
+    pub y: i32,
+    /// Width/height of the matched region (scaled template size).
+    pub w: u32,
+    pub h: u32,
+    /// Confidence score in [0, 1]. Higher is better.
+    pub confidence: f32,
+    /// Scale factor applied to the template for this match.
+    pub scale: f32,
+}
+
+/// A reusable template image with precomputed pyramid + optional ORB features.
+pub struct Template {
+    /// Preprocessed RGBA template (edge-enhanced).
+    pub image: ImageBuf,
+    /// Optional alpha mask (transparent regions ignored).
+    pub mask: Option<ImageBuf>,
+    /// Precomputed scale pyramid.
+    pub scales: Vec<f32>,
+    /// Rotation-invariant features (lazy).
+    pub orb_features: Option<Vec<(f32, f32, f32)>>, // (x, y, angle)
+}
+
+impl Template {
+    /// Load a template from a PNG file path.
+    pub fn load(path: &std::path::Path) -> Result<Self> {
+        let img = image::open(path)
+            .map_err(|e| XbeModError::Image(format!("failed to load template {}: {}", path.display(), e)))?
+            .to_rgba8();
+        Ok(Self::from_image(img))
+    }
+
+    /// Build a template from an in-memory RGBA buffer.
+    pub fn from_image(image: ImageBuf) -> Self {
+        let scales = vec![0.8, 0.9, 1.0, 1.1, 1.2];
+        Self {
+            image,
+            mask: None,
+            scales,
+            orb_features: None,
+        }
+    }
+
+    /// Set an alpha mask (luma image where 255 = keep, 0 = ignore).
+    pub fn with_mask(mut self, mask: ImageBuf) -> Self {
+        self.mask = Some(mask);
+        self
+    }
+
+    /// Set custom scales for the pyramid.
+    pub fn with_scales(mut self, scales: Vec<f32>) -> Self {
+        self.scales = scales;
+        self
+    }
+}
+
+/// Template matching engine.
+pub struct TemplateMatcher {
+    /// Matching method (only TM_CCOEFF_NORMED supported for now).
+    pub method: MatchMethod,
+    /// Scales to try in the pyramid.
+    pub scales: Vec<f32>,
+    /// Whether to enable rotation-invariant ORB fallback.
+    pub rotation_invariant: bool,
+    /// Non-maximum suppression IoU threshold.
+    pub nms_threshold: f32,
+    /// Minimum confidence to accept a match.
+    pub min_confidence: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchMethod {
+    TmCcoeffNormed,
+}
+
+impl Default for TemplateMatcher {
+    fn default() -> Self {
+        Self {
+            method: MatchMethod::TmCcoeffNormed,
+            scales: vec![0.8, 0.9, 1.0, 1.1, 1.2],
+            rotation_invariant: false,
+            nms_threshold: 0.3,
+            min_confidence: 0.85,
+        }
+    }
+}
+
+/// 2D Integral Image (Summed-Area Table) untuk lookup sum & sum-of-squares O(1).
+struct IntegralImage {
+    stride: usize,
+    sum: Vec<f64>,
+    sum_sq: Vec<f64>,
+}
+
+impl IntegralImage {
+    fn new(width: usize, height: usize) -> Self {
+        let stride = width + 1;
+        let len = stride * (height + 1);
+        Self {
+            stride,
+            sum: vec![0.0; len],
+            sum_sq: vec![0.0; len],
+        }
+    }
+
+    #[inline]
+    fn query(&self, x: usize, y: usize, w: usize, h: usize) -> (f64, f64) {
+        let x0 = x;
+        let y0 = y;
+        let x1 = x + w;
+        let y1 = y + h;
+
+        let idx00 = y0 * self.stride + x0;
+        let idx01 = y0 * self.stride + x1;
+        let idx10 = y1 * self.stride + x0;
+        let idx11 = y1 * self.stride + x1;
+
+        let s = self.sum[idx11] - self.sum[idx01] - self.sum[idx10] + self.sum[idx00];
+        let sq = self.sum_sq[idx11] - self.sum_sq[idx01] - self.sum_sq[idx10] + self.sum_sq[idx00];
+        (s, sq)
+    }
+}
+
+/// Cache haystack grayscale + integral image agar tidak dihitung ulang di setiap skala.
+struct HaystackCache {
+    width: usize,
+    height: usize,
+    gray_f32: Vec<f32>,
+    sat: IntegralImage,
+}
+
+impl HaystackCache {
+    fn new(haystack: &Image) -> Self {
+        let width = haystack.width() as usize;
+        let height = haystack.height() as usize;
+        let raw = haystack.as_raw();
+
+        let mut gray_f32 = Vec::with_capacity(width * height);
+        let mut sat = IntegralImage::new(width, height);
+        let stride = sat.stride;
+
+        // Konversi RGBA -> Luma f32 + bangun Integral Image dalam 1x pass
+        for y in 0..height {
+            let row_raw = &raw[y * width * 4..(y + 1) * width * 4];
+            let mut row_sum = 0.0f64;
+            let mut row_sq = 0.0f64;
+            let curr_sat_row = (y + 1) * stride;
+            let prev_sat_row = y * stride;
+
+            for (x, px) in row_raw.chunks_exact(4).enumerate() {
+                // BT.709 luminance (sama dengan `image::imageops::grayscale`)
+                let luma = 0.2126 * (px[0] as f32) + 0.7152 * (px[1] as f32) + 0.0722 * (px[2] as f32);
+                gray_f32.push(luma);
+
+                let lf64 = luma as f64;
+                row_sum += lf64;
+                row_sq += lf64 * lf64;
+
+                sat.sum[curr_sat_row + x + 1] = sat.sum[prev_sat_row + x + 1] + row_sum;
+                sat.sum_sq[curr_sat_row + x + 1] = sat.sum_sq[prev_sat_row + x + 1] + row_sq;
+            }
+        }
+
+        Self {
+            width,
+            height,
+            gray_f32,
+            sat,
+        }
+    }
+}
+
+/// SIMD-friendly dot product menggunakan 8-way accumulator untuk memecah
+/// loop-carried dependency float agar LLVM bisa melakukan auto-vectorization.
+#[inline]
+fn dot_product_f32(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len());
+    let mut acc = [0.0f32; 8];
+    let chunks_a = a.chunks_exact(8);
+    let chunks_b = b.chunks_exact(8);
+    let rem_a = chunks_a.remainder();
+    let rem_b = chunks_b.remainder();
+
+    for (ca, cb) in chunks_a.zip(chunks_b) {
+        acc[0] += ca[0] * cb[0];
+        acc[1] += ca[1] * cb[1];
+        acc[2] += ca[2] * cb[2];
+        acc[3] += ca[3] * cb[3];
+        acc[4] += ca[4] * cb[4];
+        acc[5] += ca[5] * cb[5];
+        acc[6] += ca[6] * cb[6];
+        acc[7] += ca[7] * cb[7];
+    }
+
+    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
+    for (&va, &vb) in rem_a.iter().zip(rem_b.iter()) {
+        sum += va * vb;
+    }
+    sum
+}
+
+/// Menyimpan top-K kandidat dari coarse search tanpa alokasi heap tambahan.
+#[inline]
+fn push_top_k<const K: usize>(top: &mut [(u32, u32, f32); K], len: &mut usize, cand: (u32, u32, f32)) {
+    if *len < K {
+        top[*len] = cand;
+        *len += 1;
+        if *len == K {
+            top.sort_unstable_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        }
+    } else if cand.2 > top[K - 1].2 {
+        top[K - 1] = cand;
+        // Insertion step karena sisanya sudah terurut descending
+        let mut i = K - 1;
+        while i > 0 && top[i].2 > top[i - 1].2 {
+            top.swap(i, i - 1);
+            i -= 1;
+        }
+    }
+}
+
+impl TemplateMatcher {
+    /// Ultra-fast coarse-to-fine RGB template matching.
+    pub fn find_best_region(
+        &self,
+        haystack: &Image,
+        needle: &Template,
+        region: (i32, i32, i32, i32),
+    ) -> Option<Match> {
+        let (x_start, y_start, x_end, y_end) = region;
+        let (n_w, n_h) = needle.image.dimensions();
+        if n_w == 0 || n_h == 0 {
+            return None;
+        }
+
+        let hay_w = haystack.width() as usize;
+        let x_start = x_start.max(0) as u32;
+        let y_start = y_start.max(0) as u32;
+        let x_end = (x_end.max(0) as u32).min(haystack.width());
+        let y_end = (y_end.max(0) as u32).min(haystack.height());
+
+        if x_end <= x_start || y_end <= y_start {
+            return None;
+        }
+        if x_end - x_start < n_w || y_end - y_start < n_h {
+            return None;
+        }
+
+        let nw = n_w as usize;
+        let nh = n_h as usize;
+        let roi_w = (x_end - x_start) as usize;
+        let roi_h = (y_end - y_start) as usize;
+        let max_rx = roi_w - nw;
+        let max_ry = roi_h - nh;
+
+        // 1. Precompute zero-mean needle dalam layout 4-float [R, G, B, 0.0] per pixel
+        //    agar sejajar 16-byte SIMD dan bebas stride-3 indexing.
+        let needle_raw = needle.image.as_raw();
+        let area_c = (nw * nh * 3) as f64;
+        let mut sum_n = 0u64;
+        for px in needle_raw.chunks_exact(4) {
+            sum_n += px[0] as u64 + px[1] as u64 + px[2] as u64;
+        }
+        let n_mean = (sum_n as f64 / area_c) as f32;
+
+        let mut needle_rgba = Vec::with_capacity(nw * nh * 4);
+        let mut n_norm_sq = 0.0f64;
+        for px in needle_raw.chunks_exact(4) {
+            let r = px[0] as f32 - n_mean;
+            let g = px[1] as f32 - n_mean;
+            let b = px[2] as f32 - n_mean;
+            needle_rgba.push(r);
+            needle_rgba.push(g);
+            needle_rgba.push(b);
+            needle_rgba.push(0.0);
+            n_norm_sq += (r as f64) * (r as f64) + (g as f64) * (g as f64) + (b as f64) * (b as f64);
+        }
+        let n_norm = n_norm_sq.sqrt();
+        if n_norm < 1e-6 {
+            return None;
+        }
+
+        // 2. Ekstrak ROI ke f32 buffer + bangun Integral Image dalam 1x pass
+        let hay_raw = haystack.as_raw();
+        let mut hay_roi = Vec::with_capacity(roi_w * roi_h * 4);
+        let mut sat = IntegralImage::new(roi_w, roi_h);
+        let sat_stride = sat.stride;
+        let xs = x_start as usize;
+        let ys = y_start as usize;
+
+        for ry in 0..roi_h {
+            let row_offset = ((ys + ry) * hay_w + xs) * 4;
+            let row_raw = &hay_raw[row_offset..row_offset + roi_w * 4];
+            let mut row_sum = 0.0f64;
+            let mut row_sq = 0.0f64;
+            let curr_sat_row = (ry + 1) * sat_stride;
+            let prev_sat_row = ry * sat_stride;
+
+            for (rx, px) in row_raw.chunks_exact(4).enumerate() {
+                let r = px[0] as f32;
+                let g = px[1] as f32;
+                let b = px[2] as f32;
+                hay_roi.push(r);
+                hay_roi.push(g);
+                hay_roi.push(b);
+                hay_roi.push(0.0);
+
+                let rf = r as f64;
+                let gf = g as f64;
+                let bf = b as f64;
+                row_sum += rf + gf + bf;
+                row_sq += rf * rf + gf * gf + bf * bf;
+
+                sat.sum[curr_sat_row + rx + 1] = sat.sum[prev_sat_row + rx + 1] + row_sum;
+                sat.sum_sq[curr_sat_row + rx + 1] = sat.sum_sq[prev_sat_row + rx + 1] + row_sq;
+            }
+        }
+
+        let row_floats = nw * 4;
+        let roi_stride_floats = roi_w * 4;
+
+        let eval_at = |rx: usize, ry: usize| -> f32 {
+            // Hitung varians haystack dalam O(1) lewat Integral Image
+            let (sum_x, sum_x2) = sat.query(rx, ry, nw, nh);
+            let x_var = (sum_x2 - (sum_x * sum_x) / area_c).max(0.0);
+            if x_var < 1e-6 {
+                return -1.0;
+            }
+
+            let mut sum_xy = 0.0f32;
+            let mut h_idx = (ry * roi_w + rx) * 4;
+            let mut n_idx = 0;
+
+            for _ in 0..nh {
+                let h_slice = &hay_roi[h_idx..h_idx + row_floats];
+                let n_slice = &needle_rgba[n_idx..n_idx + row_floats];
+                sum_xy += dot_product_f32(h_slice, n_slice);
+                h_idx += roi_stride_floats;
+                n_idx += row_floats;
+            }
+
+            let denom = x_var.sqrt() * n_norm;
+            ((sum_xy as f64) / denom).clamp(-1.0, 1.0) as f32
+        };
+
+        // TAHAP 1: Coarse search (stride 2) -> simpan Top-8 kandidat agar tidak miss di koordinat ganjil
+        const TOP_K: usize = 8;
+        let mut top_candidates = [(0u32, 0u32, f32::NEG_INFINITY); TOP_K];
+        let mut top_len = 0usize;
+
+        let mut ry = 0;
+        while ry <= max_ry {
+            let mut rx = 0;
+            while rx <= max_rx {
+                let conf = eval_at(rx, ry);
+                if conf > -1.0 {
+                    push_top_k(&mut top_candidates, &mut top_len, (rx as u32, ry as u32, conf));
+                }
+                rx += 2;
+            }
+            ry += 2;
+        }
+
+        // TAHAP 2: Fine search (±1 piksel di sekitar top-K kandidat)
+        let mut best: Option<(i32, i32, f32)> = None;
+        for &(cx, cy, _) in &top_candidates[..top_len] {
+            let fx0 = cx.saturating_sub(1) as usize;
+            let fy0 = cy.saturating_sub(1) as usize;
+            let fx1 = (cx as usize + 1).min(max_rx);
+            let fy1 = (cy as usize + 1).min(max_ry);
+
+            for fy in fy0..=fy1 {
+                for fx in fx0..=fx1 {
+                    let conf = eval_at(fx, fy);
+                    if conf >= self.min_confidence {
+                        if best.as_ref().map_or(true, |&(_, _, bc)| conf > bc) {
+                            best = Some(((xs + fx) as i32, (ys + fy) as i32, conf));
+                        }
+                    }
+                }
+            }
+        }
+
+        best.map(|(x, y, conf)| Match {
+            x,
+            y,
+            w: n_w,
+            h: n_h,
+            confidence: conf,
+            scale: 1.0,
+        })
+    }
+
+    /// Find the best single match of `needle` in `haystack`.
+    pub fn find_best(&self, haystack: &Image, needle: &Template) -> Option<Match> {
+        let cache = HaystackCache::new(haystack);
+        let mut best: Option<Match> = None;
+
+        for &scale in &self.scales {
+            let needle_scaled = scale_template(needle, scale);
+            if let Some(m) = match_single_scale_cached(&cache, &needle_scaled, scale, self.min_confidence) {
+                if best.as_ref().map_or(true, |b| m.confidence > b.confidence) {
+                    best = Some(m);
+                }
+            }
+        }
+        best
+    }
+
+    /// Find all matches above `min_confidence`, with NMS applied.
+    pub fn find_all(&self, haystack: &Image, needle: &Template) -> Vec<Match> {
+        let mut all = self.find_at_scales(haystack, needle);
+
+        // Non-maximum suppression
+        all.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+        let mut kept: Vec<Match> = Vec::with_capacity(all.len());
+        for m in all {
+            let overlaps = kept.iter().any(|k| iou(&m, k) > self.nms_threshold);
+            if !overlaps {
+                kept.push(m);
+            }
+        }
+
+        kept
+    }
+
+    /// Match at multiple scales without NMS (returns raw results).
+    pub fn find_at_scales(&self, haystack: &Image, needle: &Template) -> Vec<Match> {
+        let cache = HaystackCache::new(haystack);
+        let mut all = Vec::with_capacity(self.scales.len());
+
+        for &scale in &self.scales {
+            let needle_scaled = scale_template(needle, scale);
+            if let Some(m) = match_single_scale_cached(&cache, &needle_scaled, scale, self.min_confidence) {
+                all.push(m);
+            }
+        }
+        all
+    }
+}
+
+/// Scale a template by a factor (zero-copy saat scale == 1.0).
+fn scale_template<'a>(needle: &'a Template, scale: f32) -> Cow<'a, ImageBuf> {
+    let (w, h) = needle.image.dimensions();
+    if w == 0 || h == 0 || (scale - 1.0).abs() < 1e-4 {
+        return Cow::Borrowed(&needle.image);
+    }
+    let new_w = ((w as f32 * scale).round() as u32).max(1);
+    let new_h = ((h as f32 * scale).round() as u32).max(1);
+    Cow::Owned(image::imageops::resize(
+        &needle.image,
+        new_w,
+        new_h,
+        image::imageops::FilterType::Triangle,
+    ))
+}
+
+/// Single-scale normalized cross-correlation menggunakan precomputed HaystackCache.
+fn match_single_scale_cached(
+    cache: &HaystackCache,
+    needle: &ImageBuf,
+    scale: f32,
+    min_confidence: f32,
+) -> Option<Match> {
+    let (n_w, n_h) = needle.dimensions();
+    let nw = n_w as usize;
+    let nh = n_h as usize;
+
+    if nw == 0 || nh == 0 || nw > cache.width || nh > cache.height {
+        return None;
+    }
+
+    // Konversi needle ke zero-mean grayscale f32 dalam 1x pass
+    let needle_raw = needle.as_raw();
+    let area = (nw * nh) as f64;
+    let mut needle_gray = Vec::with_capacity(nw * nh);
+    let mut n_sum = 0.0f64;
+
+    for px in needle_raw.chunks_exact(4) {
+        let luma = 0.2126 * (px[0] as f32) + 0.7152 * (px[1] as f32) + 0.0722 * (px[2] as f32);
+        needle_gray.push(luma);
+        n_sum += luma as f64;
+    }
+
+    let n_mean = (n_sum / area) as f32;
+    let mut n_norm_sq = 0.0f64;
+    for v in &mut needle_gray {
+        *v -= n_mean;
+        let vf = *v as f64;
+        n_norm_sq += vf * vf;
+    }
+
+    let n_norm = n_norm_sq.sqrt();
+    if n_norm < 1e-6 {
+        return None;
+    }
+
+    let max_x = cache.width - nw;
+    let max_y = cache.height - nh;
+    let hay_w = cache.width;
+
+    let eval_at = |x: usize, y: usize| -> f32 {
+        let (sum_x, sum_x2) = cache.sat.query(x, y, nw, nh);
+        let x_var = (sum_x2 - (sum_x * sum_x) / area).max(0.0);
+        if x_var < 1e-6 {
+            return -1.0;
+        }
+
+        let mut sum_xy = 0.0f32;
+        let mut h_idx = y * hay_w + x;
+        let mut n_idx = 0;
+
+        for _ in 0..nh {
+            let h_slice = &cache.gray_f32[h_idx..h_idx + nw];
+            let n_slice = &needle_gray[n_idx..n_idx + nw];
+            sum_xy += dot_product_f32(h_slice, n_slice);
+            h_idx += hay_w;
+            n_idx += nw;
+        }
+
+        let denom = x_var.sqrt() * n_norm;
+        ((sum_xy as f64) / denom).clamp(-1.0, 1.0) as f32
+    };
+
+    let mut best: Option<(i32, i32, f32)> = None;
+    let search_count = (max_x + 1) * (max_y + 1);
+
+    // Gunakan coarse-to-fine jika area pencarian besar dan template cukup besar
+    if nw >= 12 && nh >= 12 && search_count > 256 {
+        const TOP_K: usize = 16;
+        let mut top_candidates = [(0u32, 0u32, f32::NEG_INFINITY); TOP_K];
+        let mut top_len = 0usize;
+
+        let mut y = 0;
+        while y <= max_y {
+            let mut x = 0;
+            while x <= max_x {
+                let conf = eval_at(x, y);
+                if conf > -1.0 {
+                    push_top_k(&mut top_candidates, &mut top_len, (x as u32, y as u32, conf));
+                }
+                x += 2;
+            }
+            y += 2;
+        }
+
+        for &(cx, cy, _) in &top_candidates[..top_len] {
+            let fx0 = cx.saturating_sub(1) as usize;
+            let fy0 = cy.saturating_sub(1) as usize;
+            let fx1 = (cx as usize + 1).min(max_x);
+            let fy1 = (cy as usize + 1).min(max_y);
+
+            for fy in fy0..=fy1 {
+                for fx in fx0..=fx1 {
+                    let conf = eval_at(fx, fy);
+                    if conf >= min_confidence {
+                        if best.as_ref().map_or(true, |&(_, _, bc)| conf > bc) {
+                            best = Some((fx as i32, fy as i32, conf));
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // Exhaustive scan untuk template kecil / ROI sempit
+        for y in 0..=max_y {
+            for x in 0..=max_x {
+                let conf = eval_at(x, y);
+                if conf >= min_confidence {
+                    if best.as_ref().map_or(true, |&(_, _, bc)| conf > bc) {
+                        best = Some((x as i32, y as i32, conf));
+                    }
+                }
+            }
+        }
+    }
+
+    best.map(|(x, y, conf)| Match {
+        x,
+        y,
+        w: n_w,
+        h: n_h,
+        confidence: conf,
+        scale,
+    })
+}
+
+/// Intersection-over-union between two matches (using bounding boxes).
+fn iou(a: &Match, b: &Match) -> f32 {
+    let ax1 = a.x as f32;
+    let ay1 = a.y as f32;
+    let ax2 = ax1 + a.w as f32;
+    let ay2 = ay1 + a.h as f32;
+    let bx1 = b.x as f32;
+    let by1 = b.y as f32;
+    let bx2 = bx1 + b.w as f32;
+    let by2 = by1 + b.h as f32;
+
+    let inter_x = ax2.min(bx2) - ax1.max(bx1);
+    let inter_y = ay2.min(by2) - ay1.max(by1);
+    if inter_x <= 0.0 || inter_y <= 0.0 {
+        return 0.0;
+    }
+    let inter = inter_x * inter_y;
+    let area_a = (ax2 - ax1) * (ay2 - ay1);
+    let area_b = (bx2 - bx1) * (by2 - by1);
+    let union = area_a + area_b - inter;
+    if union <= 0.0 {
+        return 0.0;
+    }
+    inter / union
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_best_identical_image() {
+        let mut haystack = ImageBuf::from_pixel(10, 10, image::Rgba([0, 0, 0, 255]));
+        for y in 0..10 {
+            for x in 0..10 {
+                let v = ((x * 7 + y * 13) % 256) as u8;
+                haystack.put_pixel(x, y, image::Rgba([v, v, v, 255]));
+            }
+        }
+        let needle = Template::from_image(haystack.clone());
+        let matcher = TemplateMatcher {
+            min_confidence: 0.5,
+            ..Default::default()
+        };
+        let m = matcher.find_best(&haystack, &needle);
+        assert!(m.is_some());
+        let m = m.unwrap();
+        assert!(m.confidence > 0.9);
+    }
+}

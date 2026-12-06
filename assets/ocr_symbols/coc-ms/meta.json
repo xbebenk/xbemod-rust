@@ -1,0 +1,56 @@
+{
+  "char_height_range": [
+    10,
+    11
+  ],
+  "char_width_range": [
+    2,
+    8
+  ],
+  "symbols": {
+    "#": {
+      "height": 11,
+      "width": 7
+    },
+    "0": {
+      "height": 10,
+      "width": 8
+    },
+    "1": {
+      "height": 10,
+      "width": 2
+    },
+    "2": {
+      "height": 10,
+      "width": 7
+    },
+    "3": {
+      "height": 10,
+      "width": 7
+    },
+    "4": {
+      "height": 10,
+      "width": 7
+    },
+    "5": {
+      "height": 10,
+      "width": 6
+    },
+    "6": {
+      "height": 10,
+      "width": 7
+    },
+    "7": {
+      "height": 10,
+      "width": 6
+    },
+    "8": {
+      "height": 10,
+      "width": 8
+    },
+    "9": {
+      "height": 10,
+      "width": 7
+    }
+  }
+}

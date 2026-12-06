@@ -1,0 +1,31 @@
+[package]
+name = "xbemod"
+version.workspace = true
+description = "xbeMod Clash of Clans bot - main binary"
+edition.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+egui = { workspace = true }
+eframe = { workspace = true }
+xbemod-common = { path = "../xbemod-common" }
+xbemod-vision = { path = "../xbemod-vision" }
+xbemod-emulator = { path = "../xbemod-emulator" }
+xbemod-core = { path = "../xbemod-core" }
+xbemod-gui = { path = "../xbemod-gui" }
+xbemod-ipc = { path = "../xbemod-ipc" }
+
+[dev-dependencies]
+
+[[bin]]
+name = "xbemod"
+path = "src/main.rs"

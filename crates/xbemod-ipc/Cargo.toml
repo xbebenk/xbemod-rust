@@ -1,0 +1,15 @@
+[package]
+name = "xbemod-ipc"
+version.workspace = true
+description = "Multi-instance coordination via named pipes"
+edition.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]

@@ -1,0 +1,340 @@
+{
+  "char_height_range": [
+    3,
+    10
+  ],
+  "char_width_range": [
+    1,
+    9
+  ],
+  "symbols": {
+    "!": {
+      "height": 4,
+      "width": 2
+    },
+    "(": {
+      "height": 5,
+      "width": 3
+    },
+    ")": {
+      "height": 5,
+      "width": 3
+    },
+    ",": {
+      "height": 5,
+      "width": 3
+    },
+    "1": {
+      "height": 7,
+      "width": 2
+    },
+    "2": {
+      "height": 6,
+      "width": 6
+    },
+    "3": {
+      "height": 6,
+      "width": 6
+    },
+    "4": {
+      "height": 6,
+      "width": 6
+    },
+    "5": {
+      "height": 7,
+      "width": 6
+    },
+    "6": {
+      "height": 7,
+      "width": 6
+    },
+    "7": {
+      "height": 6,
+      "width": 6
+    },
+    "8": {
+      "height": 7,
+      "width": 6
+    },
+    "9": {
+      "height": 6,
+      "width": 6
+    },
+    ";": {
+      "height": 6,
+      "width": 3
+    },
+    "A": {
+      "height": 8,
+      "width": 6
+    },
+    "B": {
+      "height": 8,
+      "width": 6
+    },
+    "C": {
+      "height": 8,
+      "width": 6
+    },
+    "D": {
+      "height": 8,
+      "width": 6
+    },
+    "E": {
+      "height": 8,
+      "width": 5
+    },
+    "F": {
+      "height": 8,
+      "width": 4
+    },
+    "G": {
+      "height": 8,
+      "width": 6
+    },
+    "H": {
+      "height": 7,
+      "width": 6
+    },
+    "I": {
+      "height": 7,
+      "width": 2
+    },
+    "J": {
+      "height": 8,
+      "width": 6
+    },
+    "K": {
+      "height": 7,
+      "width": 5
+    },
+    "L": {
+      "height": 8,
+      "width": 4
+    },
+    "M": {
+      "height": 8,
+      "width": 8
+    },
+    "N": {
+      "height": 7,
+      "width": 7
+    },
+    "O": {
+      "height": 8,
+      "width": 6
+    },
+    "P": {
+      "height": 8,
+      "width": 6
+    },
+    "Q": {
+      "height": 9,
+      "width": 6
+    },
+    "R": {
+      "height": 8,
+      "width": 6
+    },
+    "S": {
+      "height": 8,
+      "width": 6
+    },
+    "T": {
+      "height": 8,
+      "width": 5
+    },
+    "U": {
+      "height": 8,
+      "width": 6
+    },
+    "V": {
+      "height": 7,
+      "width": 6
+    },
+    "W": {
+      "height": 8,
+      "width": 9
+    },
+    "X": {
+      "height": 6,
+      "width": 6
+    },
+    "Y": {
+      "height": 8,
+      "width": 5
+    },
+    "Z": {
+      "height": 8,
+      "width": 5
+    },
+    "a": {
+      "height": 4,
+      "width": 5
+    },
+    "b": {
+      "height": 8,
+      "width": 5
+    },
+    "c": {
+      "height": 5,
+      "width": 5
+    },
+    "d": {
+      "height": 7,
+      "width": 5
+    },
+    "e": {
+      "height": 3,
+      "width": 5
+    },
+    "f": {
+      "height": 6,
+      "width": 5
+    },
+    "g": {
+      "height": 8,
+      "width": 5
+    },
+    "h": {
+      "height": 7,
+      "width": 5
+    },
+    "i": {
+      "height": 6,
+      "width": 1
+    },
+    "j": {
+      "height": 9,
+      "width": 1
+    },
+    "k": {
+      "height": 8,
+      "width": 5
+    },
+    "l": {
+      "height": 6,
+      "width": 1
+    },
+    "m": {
+      "height": 5,
+      "width": 9
+    },
+    "n": {
+      "height": 3,
+      "width": 5
+    },
+    "o": {
+      "height": 4,
+      "width": 5
+    },
+    "p": {
+      "height": 8,
+      "width": 5
+    },
+    "q": {
+      "height": 8,
+      "width": 5
+    },
+    "r": {
+      "height": 6,
+      "width": 5
+    },
+    "s": {
+      "height": 6,
+      "width": 5
+    },
+    "t": {
+      "height": 8,
+      "width": 5
+    },
+    "u": {
+      "height": 4,
+      "width": 5
+    },
+    "v": {
+      "height": 6,
+      "width": 5
+    },
+    "w": {
+      "height": 6,
+      "width": 8
+    },
+    "x": {
+      "height": 4,
+      "width": 5
+    },
+    "y": {
+      "height": 8,
+      "width": 5
+    },
+    "z": {
+      "height": 5,
+      "width": 5
+    },
+    "ª": {
+      "height": 7,
+      "width": 6
+    },
+    "º": {
+      "height": 10,
+      "width": 5
+    },
+    "Ã": {
+      "height": 10,
+      "width": 6
+    },
+    "Ç": {
+      "height": 9,
+      "width": 6
+    },
+    "Ñ": {
+      "height": 9,
+      "width": 7
+    },
+    "Ö": {
+      "height": 10,
+      "width": 6
+    },
+    "Ü": {
+      "height": 8,
+      "width": 6
+    },
+    "á": {
+      "height": 8,
+      "width": 5
+    },
+    "ã": {
+      "height": 3,
+      "width": 5
+    },
+    "ç": {
+      "height": 9,
+      "width": 6
+    },
+    "é": {
+      "height": 7,
+      "width": 5
+    },
+    "ñ": {
+      "height": 3,
+      "width": 5
+    },
+    "õ": {
+      "height": 3,
+      "width": 5
+    },
+    "ö": {
+      "height": 8,
+      "width": 5
+    },
+    "ü": {
+      "height": 8,
+      "width": 5
+    },
+    "ƒ": {
+      "height": 7,
+      "width": 5
+    }
+  }
+}

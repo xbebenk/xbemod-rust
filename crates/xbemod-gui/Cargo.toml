@@ -1,0 +1,21 @@
+[package]
+name = "xbemod-gui"
+version.workspace = true
+description = "egui config UI - headless by default, opens on demand"
+edition.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+egui = { workspace = true }
+eframe = { workspace = true }
+xbemod-common = { path = "../xbemod-common" }
+xbemod-core = { path = "../xbemod-core" }
+xbemod-emulator = { path = "../xbemod-emulator" }
+xbemod-vision = { path = "../xbemod-vision" }
+
+[dev-dependencies]

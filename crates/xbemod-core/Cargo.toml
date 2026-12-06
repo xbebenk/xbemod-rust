@@ -1,0 +1,20 @@
+[package]
+name = "xbemod-core"
+version.workspace = true
+description = "Bot logic: village, army, attack, search, config, scheduler"
+edition.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+image = { workspace = true }
+xbemod-common = { path = "../xbemod-common" }
+xbemod-vision = { path = "../xbemod-vision" }
+xbemod-emulator = { path = "../xbemod-emulator" }
+
+[dev-dependencies]

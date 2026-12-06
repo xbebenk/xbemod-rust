@@ -1,0 +1,17 @@
+[package]
+name = "xbemod-common"
+version.workspace = true
+description = "Shared types, config schema, and error handling for xbeMod"
+edition.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+directories = { workspace = true }
+clap = { workspace = true }
+
+[dev-dependencies]
