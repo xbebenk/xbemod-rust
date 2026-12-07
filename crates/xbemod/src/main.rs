@@ -11,7 +11,7 @@ use anyhow::{anyhow, Result};
 use clap::{Args, Parser, Subcommand};
 use std::future::Future;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing_appender::rolling;
@@ -26,6 +26,10 @@ use xbemod_emulator::{
     get_window_rect, launch_mumu, list_mumu_instances, rename_instance, resolve_shared_folder,
     set_density, set_font_scale, set_renderer, set_resolution, set_window, stop_instance,
     EmulatorControl, EmulatorState, MuMuPaths, RendererMode,
+};
+use xbemod_core::auto_upgrade::{
+    AutoUpgradeAssets, AutoUpgradeConfig, AutoUpgradeRoiConfig, UpgradeCandidate, UpgradeSession,
+    find_upgrade_rows,
 };
 use xbemod_vision::{Image, ScreenCapture, SharedFolderCapture, SymbolOcr};
 
@@ -112,12 +116,6 @@ enum Commands {
         /// Read only one field: gold, elixir, dark, gems, builders, all.
         #[arg(long)]
         only: Option<String>,
-        /// Use greedy matcher (last-chance).
-        #[arg(long)]
-        greedy: bool,
-        /// Greedy accept threshold.
-        #[arg(long)]
-        greedy_threshold: Option<f32>,
         /// Save per-region crop images for coordinate debugging.
         #[arg(long)]
         ocr_debug: bool,
@@ -147,6 +145,11 @@ enum Commands {
         /// Scenery code from findstone (e.g. CS, DS, 9C).
         scenery: String,
     },
+    /// Scan gold/elixir/dark templates and tap one collector per type.
+    Collect,
+    /// Read the builder upgrade menu using the clock icon as a Y anchor.
+    #[command(name = "test-upgrades")]
+    TestUpgrades,
 }
 
 /// Hanya membuat Tokio runtime untuk subcommand async agar GUI & perintah sync
@@ -207,8 +210,6 @@ fn main() -> Result<()> {
             ocr_invert,
             ocr_min,
             only,
-            greedy,
-            greedy_threshold,
             ocr_debug,
         } => block_on_async(village_report(
             cli.profile,
@@ -217,8 +218,6 @@ fn main() -> Result<()> {
             ocr_invert,
             ocr_min,
             only,
-            greedy,
-            greedy_threshold,
             ocr_debug,
         )),
         Commands::Doctor => block_on_async(doctor(cli.profile, cli.profiles_dir)),
@@ -244,6 +243,12 @@ fn main() -> Result<()> {
         }
         Commands::FindTree { scenery } => {
             block_on_async(find_tree_cmd(cli.profile, cli.profiles_dir, cli.instance, scenery))
+        }
+        Commands::Collect => {
+            block_on_async(collect_cmd(cli.profile, cli.profiles_dir, cli.instance))
+        }
+        Commands::TestUpgrades => {
+            block_on_async(test_upgrades_cmd(cli.profile, cli.profiles_dir, cli.instance))
         }
     }
 }
@@ -452,7 +457,6 @@ async fn emulator_info(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn village_report(
     profile_name: String,
     profiles_dir: PathBuf,
@@ -460,8 +464,6 @@ async fn village_report(
     ocr_invert: Option<bool>,
     ocr_min: Option<f32>,
     only: Option<String>,
-    greedy: bool,
-    greedy_threshold: Option<f32>,
     ocr_debug: bool,
 ) -> Result<()> {
     let (profile, paths, index, instance_str) =
@@ -476,10 +478,6 @@ async fn village_report(
     let mut ocr = SymbolOcr::new();
     ocr.min_confidence = ocr_min.unwrap_or(0.5);
     ocr.invert = ocr_invert.unwrap_or(true);
-    ocr.greedy = greedy;
-    if let Some(t) = greedy_threshold {
-        ocr.greedy_threshold = t;
-    }
     let base = PathBuf::from("assets").join("ocr_symbols");
     ocr.load_font("coc-ms", &base.join("coc-ms"))?;
     ocr.load_font("coc-Builders", &base.join("coc-Builders"))?;
@@ -772,6 +770,156 @@ async fn run_converge_cmd(
         label, res.success, res.scenery, res.centered, res.zoom, res.delta, res.iterations, res.reason
     );
     Ok(())
+}
+
+/// Scan collect templates and tap one collector per type.
+async fn collect_cmd(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+) -> Result<()> {
+    let mut bot = setup_bot(profile_name, profiles_dir, instance_override).await?;
+    xbemod_core::collect_resources(&mut bot).await?;
+    Ok(())
+}
+
+/// Read the builder upgrade menu using corner icon as Y anchor.
+async fn test_upgrades_cmd(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+) -> Result<()> {
+    let mut bot = setup_bot(profile_name, profiles_dir, instance_override).await?;
+
+    // Load auto-upgrade assets & ROI config
+    let assets = AutoUpgradeAssets::load(Path::new("assets/templates/auto_upgrade"));
+    let roi = AutoUpgradeRoiConfig::default();
+
+    // OCR engine for upgrade names
+    let mut ocr = SymbolOcr::new();
+    ocr.load_font(
+        "coc-upgrademenu-name",
+        Path::new("assets/ocr_symbols/coc-upgrademenu-name"),
+    )?;
+    ocr.load_font(
+        "coc-upgrademenu-cost",
+        Path::new("assets/ocr_symbols/coc-upgrademenu-cost"),
+    )?;
+
+    // Screenshot once
+    bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    let mut screen = bot.capture.capture(None).await?;
+
+    // Run find_upgrade_rows
+    let mut session = UpgradeSession::default();
+    let config = AutoUpgradeConfig::default();
+    let (candidates, _) = find_upgrade_rows(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &assets,
+        &roi,
+        &mut ocr,
+        &mut session,
+        &config,
+        0, 0, 0, // gold, elixir, dark (dummy for scoring)
+    )
+    .await?;
+
+    // Print results
+    for c in &candidates {
+        println!(
+            "[baris] {} | {:?} | {} | {:?} | {:?}",
+            c.name, c.resource, c.cost, c.score, c.category
+        );
+    }
+
+    // Debug image with colored boxes
+    let dbg_dir = Path::new("Logs").join("upgrade_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+
+    // Re-run to get corners for debug draw (or we could return corners from find_upgrade_rows)
+    // For now, let's save a simple debug image with candidate info
+    for c in &candidates {
+        // Draw corner anchor (green) - we don't have corner x,y in candidate, skip for now
+        // Draw name crop (blue)
+        let crop_y = (c.anchor_y + 8).max(0) as u32;
+        let (ncx, _ncy, ncw, nch) = AutoUpgradeRoiConfig::default().name_crop;
+        draw_rect(
+            &mut screen,
+            ncx,
+            crop_y as i32,
+            ncw,
+            nch,
+            (0, 0, 255),
+        );
+
+        // Draw cost crop (yellow) - at (925, anchor_y + 30, 118, 22)
+        let cost_y = c.anchor_y + 30;
+        draw_rect(
+            &mut screen,
+            925,
+            cost_y,
+            118,
+            22,
+            (255, 255, 0),
+        );
+
+        // Draw resource icon crop (magenta) - at (1040, anchor_y + 27, 30, 29)
+        let icon_y = c.anchor_y + 27;
+        draw_rect(
+            &mut screen,
+            1040,
+            icon_y,
+            30,
+            29,
+            (255, 0, 255),
+        );
+    }
+
+    let out = dbg_dir.join("rows.png");
+    if let Err(e) = screen.save(&out) {
+        tracing::warn!("test_upgrades_cmd: gagal simpan {}: {}", out.display(), e);
+    } else {
+        tracing::info!("test_upgrades_cmd: debug disimpan ke {}", out.display());
+    }
+
+    Ok(())
+}
+
+/// Draw a rectangle outline on an RGBA image (2px thick).
+fn draw_rect(img: &mut Image, x: i32, y: i32, w: u32, h: u32, color: (u8, u8, u8)) {
+    let (iw, ih) = img.dimensions();
+    if iw == 0 || ih == 0 {
+        return;
+    }
+    let mut px = *img.get_pixel(0, 0);
+    px[0] = color.0;
+    px[1] = color.1;
+    px[2] = color.2;
+    px[3] = 255;
+    for t in 0..2 {
+        for dx in 0..w {
+            for yy in [y + t, y + h as i32 - 1 - t] {
+                if yy >= 0 && (yy as u32) < ih {
+                    let xx = x + dx as i32;
+                    if xx >= 0 && (xx as u32) < iw {
+                        img.put_pixel(xx as u32, yy as u32, px);
+                    }
+                }
+            }
+        }
+        for dy in 0..h {
+            for xx in [x + t, x + w as i32 - 1 - t] {
+                if xx >= 0 && (xx as u32) < iw {
+                    let yy = y + dy as i32;
+                    if yy >= 0 && (yy as u32) < ih {
+                        img.put_pixel(xx as u32, yy as u32, px);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Launch/foreground the configured instance and capture one fresh screenshot.

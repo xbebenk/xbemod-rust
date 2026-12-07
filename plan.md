@@ -845,7 +845,7 @@ Build & tests hijau (`cargo build --release`, `cargo test`).
 - Helpers: `is_logo`, `is_loading`, `is_main_screen`, `is_builder_screen`, `is_normal_screen`, `is_welcome_page`, `is_problem_affect`, `detect_main_kind` (normal village vs builder base).
 
 **CLI (`xbemod`)**
-- Subcommands: run, gui, list-profiles, list-instances, emulator-info, set-resolution, set-renderer, set-density, set-font-scale, rename, set-window, stop, doctor.
+- Subcommands: run, gui, list-profiles, list-instances, emulator-info, set-resolution, set-renderer, set-density, set-font-scale, rename, set-window, stop, village-report, doctor, zoomout, centerbase, getvillagesize, findstone, findtree, collect.
 - Interactive commands during run: `/start`, `/pause`, `/resume`, `/stop`, `/status`, `/help` with `xbemod>` prompt.
 - Logging to console + `Logs/xbemod.log`, default level `info`.
 
@@ -864,9 +864,55 @@ Build & tests hijau (`cargo build --release`, `cargo test`).
 - **Greedy**: `greedy_threshold` default diturunkan 0.15 → 0.05 (MSE 0.15+ terlalu longgar, menghasilkan false match).
 - Build & test hijau (46 tests).
 
+### 2026-12-07 — OCR Greedy Matcher Removal
+- **Removed**: OCR greedy matcher entirely from CLI and codebase
+- **Changes**: 
+  - Removed `--greedy` and `--greedy-threshold` flags from `village-report` CLI command
+  - Removed `greedy` and `greedy_threshold` parameters from `village_report()` function
+  - Removed code that attempted to set `ocr.greedy` and `ocr.greedy_threshold` (fields no longer exist in `SymbolOcr`)
+  - Removed `#[allow(clippy::too_many_arguments)]` from `village_report` (fewer args)
+- **Rationale**: The new ZNCC-based OCR engine (rewritten 2026-12-06) uses segment-level matching with overlap resolution, making the fallback greedy MSE matcher obsolete
+- Build & test hijau (all 63 tests pass).
+
+### 2026-12-06 — Village Report, OCR Rewrite, Village Size, Zoom/Center, Collect (DONE)
+Build & test hijau (`cargo build --release`, `cargo test` = 10 tests).
+
+**VillageReport (`village_report.rs`) + CLI `village-report`**
+- Baca Gold/Elixir/Dark/Gems/Builders via OCR; flag `--only --ocr-invert --ocr-min --greedy --greedy-threshold --ocr-debug`.
+- Hasil terverifikasi (contoh: 51374 / 1754468 / 116634 / 1572 / 1-6).
+
+**OCR Engine (`ocr/mod.rs`) — REWRITE**
+- Segmentasi (binarize 230 → proyeksi vertikal) + ZNCC per segmen (bukan sliding MSE).
+- Template NOT inverted; `min_confidence` 0.80; `greedy_threshold` 0.05.
+
+**Minitouch (`minitouch.rs`)**
+- Push binary ke `/data/local/tmp/minitouch` + chmod 755; push script; run `minitouch -i -f`.
+- Binary: `tools/minitouch/minitouch`.
+
+**Village Size (`village_size.rs`) + CLI `getvillagesize`/`findstone`/`findtree`**
+- `find_stone` (region 0,380→420,700) + `find_tree` (380,0→1080,280); `get_village_size` → jarak stone-tree → zoom.
+- Tabel referensi 58 scenery (`SceneryRef`, diamond 1080x760); `save_village_debug_image`.
+- Deteksi pasangan stone+tree: `find_stone_candidates` (conf≥0.85, Top-3) → pilih tree pertama yang ketemu.
+
+**Zoom + Center (`converge_view`) — CLI `zoomout`/`centerbase`**
+- Hybrid: zoom-out preset pinch-in statis (`ZoomOut`/`ZoomOutFine`) + centering drag minitouch.
+- Mapping MyBot: `dev = (760 - game_y, game_x)` (rotasi 90°, game 1080x760 → device 760x1080).
+- Drag: start acak ±100px sekitar pusat game, sub-step ~15px, pressure 100, timing 250/10/1000, stream stdin.
+- Exit SUKSES: stone ter-center (`|delta|<=tol` default 25) DAN `0.9<=zoom<=1.2`. Tolak undershoot (<0.9). Break no-move (<3px).
+- Cache: binary+script push sekali; zoom via `-i -f`, drag via `-i` stdin.
+
+**Collect (`village.rs`) + CLI `collect`**
+- `get_village_size` → diamond; per jenis (gold/elixir/dark) `find_all` (conf≥0.80) → filter `is_inside_diamond` → pilih confidence tertinggi dalam diamond.
+- `is_inside_diamond` (diamond rotated: `|x-cx|/hw + |y-cy|/hh <= 1`) + unit tests.
+- Tap 1 coord per jenis (dedup <20px, delay 300ms).
+
+**Tooling**
+- `git init` (branch main, commit "Initial commit"); `.gitignore` (`/Logs`, `build_*.txt`, `run1_out.txt`, `.kilo/`); plan dipindah ke `docs/center-base-plan.md`.
+
 ### Next
-- `detect_state` in `bot.rs` using `detect_screen` + `TemplateMatcher` (Main/Village/Attack/Search).
-- First real handler (e.g. village collect / builder base attack).
+- `detect_state` in `bot.rs` (Main/Village/Attack/Search) — masih placeholder `Unknown`.
+- Handler aksi pertama (collect sudah ada; sambungkan ke loop; upgrade/donate/CC).
+- Attack/search loop (CSV/SmartFarm) memakai `village_size` + army.
 - Notify (post-v1), config migration tool, full GUI config tabs.
 
 ---
