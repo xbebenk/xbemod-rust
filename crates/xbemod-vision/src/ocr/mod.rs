@@ -208,16 +208,8 @@ impl SymbolOcr {
             let dims: Vec<String> = l_list
                 .iter()
                 .map(|t| format!("{}x{}", t.image.width(), t.image.height()))
-                .collect();
-            tracing::info!(
-                "load_font '{}': loaded {} template(s) for 'l' -> {:?}",
-                name,
-                l_list.len(),
-                dims
-            );
-        } else {
-            tracing::warn!("load_font '{}': NO template loaded for 'l'!", name);
-        }
+                .collect(); 
+        } 
 
         self.fonts.insert(
             name.to_string(),

@@ -23,11 +23,11 @@ impl Default for ResourceCostOcrConfig {
     fn default() -> Self {
         Self {
             gold_icon: (1042, 29, 26, 24),
-            gold_cost: (925, 30, 118, 22),
+            gold_cost: (925, 30, 120, 22),
             elixir_icon: (1042, 29, 26, 24),
-            elixir_cost: (925, 30, 118, 22),
+            elixir_cost: (925, 30, 120, 22),
             dark_icon: (1042, 29, 26, 24),
-            dark_cost: (925, 30, 118, 22),
+            dark_cost: (925, 30, 120, 22),
         }
     }
 }

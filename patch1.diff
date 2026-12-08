@@ -1,0 +1,376 @@
+diff --git a/crates/xbemod-core/src/bot.rs b/crates/xbemod-core/src/bot.rs
+--- a/crates/xbemod-core/src/bot.rs
++++ b/crates/xbemod-core/src/bot.rs
+@@ -11,6 +11,9 @@
+ use std::time::{Duration, Instant};
+ use xbemod_common::{BotConfig, Profile};
+ use xbemod_emulator::app::{get_pid, is_foreground, launch_app};
+-use xbemod_emulator::EmulatorControl;
++use xbemod_emulator::{
++    build_control, detect_settings, launch_mumu, EmulatorControl, EmulatorState, MuMuPaths,
++    TouchBackend,
++};
+ use xbemod_vision::{ScreenCapture, SymbolOcr, TemplateMatcher};
+ 
+@@ -55,6 +58,12 @@
+     pub auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig,
+     /// Auto-Upgrade session state (RefCell for interior mutability).
+     pub auto_upgrade_session: RefCell<crate::auto_upgrade::models::UpgradeSession>,
++    /// Optional MuMu paths for emulator-level health check & recovery.
++    pub mumu_paths: Option<MuMuPaths>,
++    /// Optional MuMu instance index for emulator-level health check & recovery.
++    pub instance_index: Option<u32>,
++    /// Whether the village view should be zoomed-out/centered before acting.
++    pub needs_converge: bool,
+ }
+ 
+ impl Bot {
+@@ -85,6 +94,59 @@
+             auto_upgrade_assets: crate::auto_upgrade::assets::AutoUpgradeAssets::default(),
+             auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig::default(),
+             auto_upgrade_session: RefCell::new(crate::auto_upgrade::models::UpgradeSession::default()),
++            mumu_paths: None,
++            instance_index: None,
++            needs_converge: true,
+         }
+     }
+ 
++    /// Ensure emulator and game are both running, focused, and on a usable screen.
++    pub async fn ensure_ready(&mut self) -> Result<()> {
++        if let (Some(paths), Some(index)) = (self.mumu_paths.clone(), self.instance_index) {
++            let emu_running = match detect_settings(&paths, index).await {
++                Ok(s) => s.state == EmulatorState::Running,
++                Err(_) => false,
++            };
++            if !emu_running {
++                self.recover_emulator(&paths, index).await?;
++            }
++        }
++
++        if let Err(e) = self.ensure_game_alive().await {
++            if let (Some(paths), Some(index)) = (self.mumu_paths.clone(), self.instance_index) {
++                tracing::warn!("ensure_game_alive gagal ({}), mencoba recover emulator...", e);
++                self.recover_emulator(&paths, index).await?;
++                self.ensure_game_alive().await?;
++            } else {
++                return Err(e);
++            }
++        }
++
++        Ok(())
++    }
++
++    /// Relaunch MuMu instance and rebuild the emulator controller.
++    async fn recover_emulator(&mut self, paths: &MuMuPaths, index: u32) -> Result<()> {
++        tracing::warn!(
++            "Emulator instance {} tidak aktif; mencoba launch ulang...",
++            index
++        );
++        let info = launch_mumu(paths, index, self.config.general.auto_launch).await?;
++        self.serial = info.serial.clone();
++
++        let touch_backend = match self.config.general.input_mode {
++            xbemod_common::InputMode::Minitouch => TouchBackend::Minitouch,
++            xbemod_common::InputMode::LegacyAdb => TouchBackend::LegacyAdb,
++        };
++        let minitouch = if self.minitouch_path.as_os_str().is_empty() {
++            "tools/minitouch/minitouch".to_string()
++        } else {
++            self.minitouch_path.to_string_lossy().into_owned()
++        };
++        self.emulator = Box::new(
++            build_control(paths, &info).with_touch_backend(touch_backend, &minitouch),
++        );
++        self.needs_converge = true;
++        Ok(())
++    }
++
+@@ -130,6 +192,7 @@
+             Duration::from_secs(120),
+         )
+         .await?;
++        self.needs_converge = true;
+         Ok(())
+     }
+ 
+@@ -168,18 +231,17 @@
+     /// Single iteration of the main loop.
+     async fn main_loop_iteration(&mut self) -> Result<bool> {
+         // Always verify the game is alive and focused before looking at the screen.
+-        self.ensure_game_alive().await?;
++        self.ensure_ready().await?;
+ 
+         // 1. Capture screen via emulator ADB and save to shared folder
+-        let shared_path = self
+-            .config
+-            .general
+-            .shared_folder_path
+-            .clone()
+-            .unwrap_or_else(|| std::path::PathBuf::from("C:\\Users\\xbe\\Documents\\MuMuSharedFolder"))
+-            .join("screenshot.png");
+-        self.emulator.take_screenshot(&shared_path).await?;
++        anyhow::ensure!(
++            !self.screenshot_path.as_os_str().is_empty(),
++            "screenshot_path belum diset pada Bot"
++        );
++        self.emulator
++            .take_screenshot(&self.screenshot_path)
++            .await?;
+ 
+         // 2. Capture (read) the screen from shared folder
+         let screen = self.capture.capture(None).await?;
+ 
+diff --git a/crates/xbemod/src/setup.rs b/crates/xbemod/src/setup.rs
+--- a/crates/xbemod/src/setup.rs
++++ b/crates/xbemod/src/setup.rs
+@@ -78,30 +78,62 @@
+     Ok((package, shared, screenshot_path))
+ }
+ 
++struct ConnectedInstance {
++    profile: Profile,
++    paths: MuMuPaths,
++    index: u32,
++    serial: String,
++    package: String,
++    screenshot_path: PathBuf,
++    emulator: Box<dyn EmulatorControl>,
++    capture: SharedFolderCapture,
++}
++
++async fn connect_instance(
++    profile_name: String,
++    profiles_dir: PathBuf,
++    instance_override: Option<String>,
++) -> Result<ConnectedInstance> {
++    let (profile, paths, index, instance_str) =
++        resolve_target(profile_name, profiles_dir, instance_override).await?;
++    let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
++    let (package, shared, screenshot_path) =
++        prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
++
++    let emulator = build_control(&paths, &info).with_touch_backend(
++        to_touch_backend(profile.config.general.input_mode),
++        "tools/minitouch/minitouch",
++    );
++    let capture = SharedFolderCapture::new(shared);
++
++    Ok(ConnectedInstance {
++        profile,
++        paths,
++        index,
++        serial: info.serial,
++        package,
++        screenshot_path,
++        emulator: Box::new(emulator),
++        capture,
++    })
++}
++
+ /// Setup a Bot (launch/foreground app, shared folder, capture) for one-shot commands.
+ /// Also loads auto-upgrade assets and OCR fonts.
+ pub async fn setup_bot(
+     profile_name: String,
+     profiles_dir: PathBuf,
+     instance_override: Option<String>,
+ ) -> Result<Bot> {
+-    let (profile, paths, index, instance_str) =
+-        resolve_target(profile_name, profiles_dir, instance_override).await?;
+-    let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
+-    let (package, shared, screenshot_path) =
+-        prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
+-
+-    let emulator = build_control(&paths, &info).with_touch_backend(
+-        to_touch_backend(profile.config.general.input_mode),
+-        "tools/minitouch/minitouch",
+-    );
+-    let capture = SharedFolderCapture::new(shared);
+-
+-    let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
+-    bot.adb_path = paths.adb;
+-    bot.serial = info.serial;
+-    bot.package = package;
+-    bot.screenshot_path = screenshot_path;
++    let conn = connect_instance(profile_name, profiles_dir, instance_override).await?;
++
++    let mut bot = Bot::new(conn.profile, conn.emulator, Box::new(conn.capture));
++    bot.adb_path = conn.paths.adb.clone();
++    bot.mumu_paths = Some(conn.paths);
++    bot.instance_index = Some(conn.index);
++    bot.serial = conn.serial;
++    bot.package = conn.package;
++    bot.screenshot_path = conn.screenshot_path;
+     bot.screen_cfg = CoCScreenConfig::default();
+     bot.minitouch_path = PathBuf::from("tools").join("minitouch").join("minitouch");
+ 
+@@ -120,17 +152,7 @@
+     profiles_dir: PathBuf,
+     instance_override: Option<String>,
+ ) -> Result<Image> {
+-    let (profile, paths, index, instance_str) =
+-        resolve_target(profile_name, profiles_dir, instance_override).await?;
+-    let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
+-    let (_package, shared, screenshot_path) =
+-        prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
+-
+-    let emulator = build_control(&paths, &info).with_touch_backend(
+-        to_touch_backend(profile.config.general.input_mode),
+-        "tools/minitouch/minitouch",
+-    );
+-    emulator.take_screenshot(&screenshot_path).await?;
+-    let mut capture = SharedFolderCapture::new(shared);
+-    Ok(capture.capture(None).await?)
++    let mut conn = connect_instance(profile_name, profiles_dir, instance_override).await?;
++    conn.emulator.take_screenshot(&conn.screenshot_path).await?;
++    Ok(conn.capture.capture(None).await?)
+ }
+diff --git a/crates/xbemod/src/main.rs b/crates/xbemod/src/main.rs
+--- a/crates/xbemod/src/main.rs
++++ b/crates/xbemod/src/main.rs
+@@ -4,8 +4,7 @@
+ //!   xbemod list-instances
+ //!   xbemod doctor
+-//!   xbemod --profile MyVillage --headless run
++//!   xbemod --profile MyVillage run
+ //!   xbemod --profile MyVillage gui
+ //!   xbemod --list-profiles
+ 
+-use crate::setup::prepare_app_and_shared;
+ use anyhow::{anyhow, Result};
+@@ -15,15 +14,13 @@
+ use std::path::PathBuf;
+ use std::sync::{Arc, Mutex};
+-use std::time::Duration;
+ use tracing_appender::rolling;
+ use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+ use xbemod_common::{list_profiles, Profile};
+ use xbemod_core::village::collect_resources;
+ use xbemod_core::village::objects::{find_stone, find_tree};
+ use xbemod_core::village::report::{run_village_report, VillageConfig};
+ use xbemod_core::village::size::get_village_size;
+ use xbemod_core::village::view::converge_view;
+-use xbemod_core::{wait_main_screen, Bot, CoCScreenConfig, RunState};
++use xbemod_core::{CoCScreenConfig, RunState};
+ use xbemod_emulator::{
+     build_control, check_shared_folder, detect_mumu_paths, detect_settings, get_window_rect,
+     launch_mumu, list_mumu_instances, rename_instance, resolve_shared_folder, set_density,
+@@ -45,9 +42,5 @@
+     profile: String,
+ 
+-    /// Run headless (no GUI window).
+-    #[arg(long)]
+-    headless: bool,
+-
+     /// Base path to Profiles directory.
+     #[arg(long, default_value = "Profiles")]
+     profiles_dir: PathBuf,
+@@ -166,4 +159,4 @@
+     let cli = Cli::parse();
+ 
+-    let file_appender = rolling::never("Logs", "xbemod.log");
++    let file_appender = rolling::daily("Logs", "xbemod.log");
+     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+@@ -540,66 +533,44 @@
+     instance_override: Option<String>,
+ ) -> Result<()> {
+     tracing::info!("Starting headless bot for profile '{}'", profile_name);
+-    let (profile, paths, index, instance_str) =
+-        crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
+-
+-    let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
+-    tracing::info!(
+-        "Instance {} ({}) running at {}",
+-        info.index,
+-        info.name,
+-        info.serial
+-    );
+-
+-    // Detect and log all emulator settings before entering the bot loop.
+-    match detect_settings(&paths, index).await {
+-        Ok(s) => {
+-            tracing::info!(
+-                "Emulator settings: version={} renderer={:?} resolution={}x{}@{}dpi mode={} adb={}",
+-                s.version,
+-                s.renderer,
+-                s.resolution_width,
+-                s.resolution_height,
+-                s.resolution_dpi,
+-                s.resolution_mode,
+-                if s.adb_serial.is_empty() { "<none>" } else { &s.adb_serial }
+-            );
+-        }
+-        Err(e) => tracing::warn!("Could not detect emulator settings: {}", e),
+-    }
+-
+-    let (package, shared, screenshot_path) =
+-        prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
+-    tracing::info!("Shared folder OK: {}", shared.display());
+-    tracing::info!("Game '{}' is running and in foreground", package);
+-
+-    let control = Arc::new(Mutex::new(RunState::Running));
+-    spawn_cli_commands(Arc::clone(&control));
+-
+-    let emulator = build_control(&paths, &info).with_touch_backend(
+-        crate::setup::to_touch_backend(profile.config.general.input_mode),
+-        "tools/minitouch/minitouch",
+-    );
+-    let mut capture = SharedFolderCapture::new(shared);
+-
+-    tracing::info!("Waiting for main screen...");
+-    wait_main_screen(
+-        &emulator,
+-        &mut capture,
+-        &screenshot_path,
+-        &CoCScreenConfig::default(),
+-        Duration::from_secs(180),
+-    )
+-    .await?;
+-
+-    let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
++    let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
++
++    tracing::info!("Instance {:?} running at {}", bot.instance_index, bot.serial);
++
++    if let (Some(paths), Some(index)) = (bot.mumu_paths.as_ref(), bot.instance_index) {
++        match detect_settings(paths, index).await {
++            Ok(s) => {
++                tracing::info!(
++                    "Emulator settings: version={} renderer={:?} resolution={}x{}@{}dpi mode={} adb={}",
++                    s.version,
++                    s.renderer,
++                    s.resolution_width,
++                    s.resolution_height,
++                    s.resolution_dpi,
++                    s.resolution_mode,
++                    if s.adb_serial.is_empty() { "<none>" } else { &s.adb_serial }
++                );
++            }
++            Err(e) => tracing::warn!("Could not detect emulator settings: {}", e),
++        }
++    }
++
++    tracing::info!("Game '{}' is running and in foreground", bot.package);
++
++    let control = Arc::new(Mutex::new(RunState::Running));
++    spawn_cli_commands(Arc::clone(&control));
++    let ctrl_c_control = Arc::clone(&control);
++    tokio::spawn(async move {
++        if tokio::signal::ctrl_c().await.is_ok() {
++            tracing::info!("Ctrl+C received, stopping bot...");
++            if let Ok(mut state) = ctrl_c_control.lock() {
++                *state = RunState::Stopped;
++            }
++        }
++    });
++
+     bot.control = control;
+-    bot.adb_path = paths.adb;
+-    bot.serial = info.serial;
+-    bot.package = package;
+-    bot.screenshot_path = screenshot_path;
+-    bot.screen_cfg = CoCScreenConfig::default();
+     bot.run().await?;
+ 
+     Ok(())
+ }
+ 

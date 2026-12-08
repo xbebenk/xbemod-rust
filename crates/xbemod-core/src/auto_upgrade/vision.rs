@@ -313,11 +313,7 @@ fn read_resource_cost(
     // Save debug icon crop
     let dbg_dir = Path::new("Logs").join("upgrade_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
-    if icon_y0 >= 0 && icon_x0 >= 0 && icon_y1 <= screen.height() as i32 && icon_x1 <= screen.width() as i32 {
-        let icon_crop = image::imageops::crop_imm(screen, icon_x0 as u32, icon_y0 as u32, (icon_x1 - icon_x0) as u32, (icon_y1 - icon_y0) as u32).to_image();
-        let _ = icon_crop.save(dbg_dir.join(format!("row_{}_icon.png", row_idx)));
-    }
-
+    
     if best_resource == ResourceType::Unknown {
         return Ok((ResourceType::Unknown, 0));
     }
@@ -350,3 +346,4 @@ fn read_resource_cost(
 
     Ok((best_resource, 0))
 }
+

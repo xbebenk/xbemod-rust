@@ -20,7 +20,7 @@ pub struct SceneryRef {
 pub const VILLAGE_REF_SIZE: &[SceneryRef] = &[
     SceneryRef { code: "DS", name: "Classic", stone2tree_dist: 675.36, diamond_left: 99, diamond_right: 903, diamond_top: 59, diamond_bottom: 672, calibrated_1080: true },
     SceneryRef { code: "DM", name: "Classic Meteor", stone2tree_dist: 656.92, diamond_left: 135, diamond_right: 922, diamond_top: 51, diamond_bottom: 651, calibrated_1080: true },
-    SceneryRef { code: "CS", name: "Classic Skeleton", stone2tree_dist: 567.0, diamond_left: 82, diamond_right: 766, diamond_top: 53, diamond_bottom: 575, calibrated_1080: false },
+    SceneryRef { code: "CS", name: "Classic Skeleton", stone2tree_dist: 646.78, diamond_left: 136, diamond_right: 942, diamond_top: 59, diamond_bottom: 664, calibrated_1080: true },
     SceneryRef { code: "JS", name: "Jungle", stone2tree_dist: 634.09, diamond_left: 128, diamond_right: 936, diamond_top: 67, diamond_bottom: 661, calibrated_1080: true },
     SceneryRef { code: "MS", name: "Magic", stone2tree_dist: 553.95, diamond_left: 69, diamond_right: 781, diamond_top: 57, diamond_bottom: 590, calibrated_1080: false },
     SceneryRef { code: "BL", name: "BuilderBase Lower", stone2tree_dist: 578.83, diamond_left: 135, diamond_right: 742, diamond_top: 116, diamond_bottom: 567, calibrated_1080: false },
