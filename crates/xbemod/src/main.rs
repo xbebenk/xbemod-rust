@@ -152,6 +152,12 @@ enum Commands {
     /// Detect all account splitters in the Switch Account screen.
     #[command(name = "test-account-detection")]
     TestAccountDetection,
+    /// Switch to a Clash of Clans account (1-16).
+    #[command(name = "switch-account")]
+    SwitchAccount {
+        /// Account number (1-16).
+        account_number: u32,
+    },
 }
 
 /// Hanya membuat Tokio runtime untuk subcommand async agar GUI & perintah sync
@@ -262,6 +268,12 @@ fn main() -> Result<()> {
                 cli.instance,
             ))
         }
+        Commands::SwitchAccount { account_number } => block_on_async(switch_account_cmd(
+            cli.profile,
+            cli.profiles_dir,
+            cli.instance,
+            account_number,
+        )),
     }
 }
 
@@ -822,5 +834,25 @@ async fn test_account_detection_cmd(
         );
     }
 
+    Ok(())
+}
+
+/// Switch to a Clash of Clans account by number (1-16).
+async fn switch_account_cmd(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+    account_number: u32,
+) -> Result<()> {
+    // Reject invalid input before touching the emulator.
+    anyhow::ensure!(
+        (1..=16).contains(&account_number),
+        "account number must be between 1 and 16 (got {})",
+        account_number
+    );
+
+    let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
+    xbemod_core::village::switch_account(&mut bot, account_number).await?;
+    println!("Switched to account {}.", account_number);
     Ok(())
 }
