@@ -6,8 +6,10 @@
 #![warn(missing_docs)]
 
 pub mod app;
+pub mod theme;
 
 pub use app::ConfigApp;
+pub use theme::apply_modern_theme;
 
 #[cfg(test)]
 mod tests {

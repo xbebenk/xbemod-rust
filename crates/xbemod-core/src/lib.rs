@@ -9,6 +9,8 @@ pub mod state;
 pub mod screen;
 pub mod village_report;
 pub mod attack_csv;
+pub mod vision_test;
+pub mod auto_upgrade;
 
 pub use village::*;
 pub use village_size::*;
@@ -17,6 +19,8 @@ pub use state::*;
 pub use screen::*;
 pub use village_report::*;
 pub use attack_csv::*;
+pub use vision_test::*;
+pub use auto_upgrade::*;
 
 #[cfg(test)]
 mod tests {

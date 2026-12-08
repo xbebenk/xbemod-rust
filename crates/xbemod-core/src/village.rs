@@ -1,8 +1,10 @@
 //! Village management: collect, upgrade, CC, obstacles, shield.
 
 use crate::bot::Bot;
+use crate::village_size::{get_village_size, is_inside_diamond};
 use anyhow::Result;
-use xbemod_vision::ColorAnalyzer;
+use std::path::Path;
+use xbemod_vision::{Template, TemplateMatcher};
 
 /// Zoom out the village view using a minitouch pinch-in script.
 ///
@@ -64,11 +66,67 @@ pub async fn zoomout(bot: &mut Bot) -> Result<()> {
 }
 
 /// Collect resources from the village.
+///
+/// Determine the village diamond via `get_village_size`, then for each resource
+/// type (gold/elixir/dark) find all template matches, keep only those inside the
+/// diamond, and tap the highest-confidence one (one per type, no double click).
 pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
     let screen = bot.capture.capture(None).await?;
-    let analyzer = ColorAnalyzer::new();
-    let gold_color = analyzer.dominant_color(&screen, None);
-    tracing::debug!("Dominant color for resource search: {:?}", gold_color);
+
+    // Diamond referensi (1080x760) untuk menyaring false-positive di UI luar desa.
+    let vs = get_village_size(&screen);
+    let diamond = match vs.diamond {
+        Some(d) => d,
+        None => {
+            tracing::warn!("collect: diamond tidak diketahui, batalkan collect");
+            return Ok(());
+        }
+    };
+
+    let dir = Path::new("assets").join("templates").join("collect");
+    let types = [
+        ("gold", "gold.png"),
+        ("elixir", "elixir.png"),
+        ("dark", "dark.png"),
+    ];
+    let matcher = TemplateMatcher {
+        min_confidence: 0.80,
+        ..Default::default()
+    };
+
+    let mut targets: Vec<(String, i32, i32, f32)> = Vec::new();
+    for (name, file) in types {
+        let path = dir.join(file);
+        if !path.exists() {
+            tracing::warn!("collect: template {} tidak ada", path.display());
+            continue;
+        }
+        let tmpl = Template::load(&path)?;
+        // find_all urut confidence desc; ambil match pertama yang di dalam diamond.
+        let pick = matcher.find_all(&screen, &tmpl).into_iter().find(|m| {
+            let (cx, cy) = m.center();
+            is_inside_diamond(cx, cy, diamond)
+        });
+        if let Some(m) = pick {
+            let (cx, cy) = m.center();
+            if targets
+                .iter()
+                .any(|(_, x, y, _)| (x - cx).pow(2) + (y - cy).pow(2) < 20 * 20)
+            {
+                continue;
+            }
+            targets.push((name.to_string(), cx, cy, m.confidence));
+        } else {
+            tracing::info!("collect: {} tidak ada match dalam diamond", name);
+        }
+    }
+
+    for (name, x, y, conf) in &targets {
+        tracing::info!("collect: tap {} di ({},{}) conf={:.2}", name, x, y, conf);
+        bot.emulator.tap(*x, *y).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    tracing::info!("collect: selesai, {} target diklik", targets.len());
     Ok(())
 }
 

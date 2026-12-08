@@ -2,16 +2,21 @@
 //!
 //! Orchestrates the main loop using VisionSystem + EmulatorControl.
 
+use crate::auto_upgrade::models::{
+    AutoUpgradeAssets, AutoUpgradeConfig, AutoUpgradeRoiConfig,
+    UpgradeSession,
+};
 use crate::screen::{wait_main_screen, CoCScreenConfig};
 use crate::state::BotState;
 use anyhow::Result;
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use xbemod_common::{BotConfig, Profile};
 use xbemod_emulator::app::{get_pid, is_foreground, launch_app};
 use xbemod_emulator::EmulatorControl;
-use xbemod_vision::{ScreenCapture, TemplateMatcher};
+use xbemod_vision::{ScreenCapture, SymbolOcr, TemplateMatcher};
 
 /// Runtime control state shared with the CLI/GUI to drive the bot loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +52,16 @@ pub struct Bot {
     pub screen_cfg: CoCScreenConfig,
     /// Local path to the minitouch binary to push to the device.
     pub minitouch_path: PathBuf,
+    /// Auto-Upgrade OCR engine (RefCell for interior mutability).
+    pub auto_upgrade_ocr: RefCell<SymbolOcr>,
+    /// Auto-Upgrade ROI config.
+    pub auto_upgrade_roi: crate::auto_upgrade::models::AutoUpgradeRoiConfig,
+    /// Auto-Upgrade loaded assets.
+    pub auto_upgrade_assets: crate::auto_upgrade::models::AutoUpgradeAssets,
+    /// Auto-Upgrade config.
+    pub auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig,
+    /// Auto-Upgrade session state (RefCell for interior mutability).
+    pub auto_upgrade_session: RefCell<crate::auto_upgrade::models::UpgradeSession>,
 }
 
 impl Bot {
@@ -72,6 +87,11 @@ impl Bot {
             screenshot_path: PathBuf::new(),
             screen_cfg: CoCScreenConfig::default(),
             minitouch_path: PathBuf::new(),
+            auto_upgrade_ocr: RefCell::new(SymbolOcr::new()),
+            auto_upgrade_roi: crate::auto_upgrade::models::AutoUpgradeRoiConfig::default(),
+            auto_upgrade_assets: crate::auto_upgrade::models::AutoUpgradeAssets::default(),
+            auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig::default(),
+            auto_upgrade_session: RefCell::new(crate::auto_upgrade::models::UpgradeSession::default()),
         }
     }
 

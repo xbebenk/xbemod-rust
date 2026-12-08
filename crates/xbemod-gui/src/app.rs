@@ -1,7 +1,7 @@
-//! egui ConfigApp implementation.
+//! egui ConfigApp implementation (modern VS Code / OpenCode-style layout).
 
 use eframe::egui;
-use xbemod_common::{BotConfig, Profile};
+use xbemod_common::{list_profiles, BotConfig, Profile};
 use xbemod_core::{Bot, CoCScreenConfig, RunState};
 use xbemod_emulator::{
     build_control, check_shared_folder, detect_mumu_paths, detect_settings, ensure_app_foreground,
@@ -10,6 +10,8 @@ use xbemod_emulator::{
 };
 use xbemod_vision::SharedFolderCapture;
 use std::sync::{Arc, Mutex};
+
+use crate::theme::apply_modern_theme;
 
 /// A single log entry shown in the Logs tab.
 #[derive(Clone, Debug)]
@@ -72,25 +74,27 @@ pub struct ConfigApp {
     pub show_window: bool,
     pub emu: EmulatorTabState,
     pub bot_control: Option<Arc<Mutex<RunState>>>,
+    pub log_collapsed: bool,
+    pub log_filter: String,
+    pub vision_status: String,
+    pub vision_scenery: String,
     rt: tokio::runtime::Runtime,
 }
 
-const TABS: &[&str] = &[
-    "General",
-    "Attack",
-    "Search",
-    "Upgrade",
-    "Donate",
-    "Notify",
-    "Scheduler",
-    "Advanced",
-    "Profiles",
+const NAV: &[&str] = &[
+    "Dashboard",
+    "Village",
+    "Upgrades",
+    "Vision Tester",
     "Logs",
-    "Emulator",
+    "Settings",
 ];
 
+const PROFILES_DIR: &str = "Profiles";
+
 impl ConfigApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>, profile: Option<Profile>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, profile: Option<Profile>) -> Self {
+        apply_modern_theme(&cc.egui_ctx);
         let config = profile
             .as_ref()
             .map(|p| p.config.clone())
@@ -108,6 +112,10 @@ impl ConfigApp {
             show_window: true,
             emu,
             bot_control: None,
+            log_collapsed: false,
+            log_filter: String::new(),
+            vision_status: String::new(),
+            vision_scenery: String::new(),
             rt: tokio::runtime::Runtime::new().expect("failed to build tokio runtime"),
         }
     }
@@ -127,58 +135,176 @@ impl ConfigApp {
             buffer.remove(0);
         }
     }
+
+    /// Build a one-shot Bot (launch/foreground, shared folder, capture) for actions.
+    fn make_action_bot(&self) -> anyhow::Result<Bot> {
+        let profile = self
+            .profile
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("no profile loaded"))?;
+        let cfg = &profile.config.general;
+        let paths = detect_mumu_paths(&cfg.install_dir, &cfg.adb_path)?;
+        let index: u32 = self
+            .emu
+            .instance
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid instance index"))?;
+        let info = self.rt.block_on(launch_mumu(&paths, index, cfg.auto_launch))?;
+        let package = if cfg.package_name.is_empty() {
+            xbemod_emulator::DEFAULT_PACKAGE.to_string()
+        } else {
+            cfg.package_name.clone()
+        };
+        self.rt.block_on(ensure_app_foreground(
+            &paths.adb,
+            &info.serial,
+            &package,
+            std::time::Duration::from_secs(120),
+        ))?;
+        let shared = resolve_shared_folder(&paths, &cfg.shared_folder_path, &self.emu.instance);
+        check_shared_folder(&shared)?;
+        let screenshot_path = shared.join("screenshot.png");
+        let emulator = build_control(&paths, &info);
+        let capture = SharedFolderCapture::new(shared);
+        let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
+        bot.adb_path = paths.adb.clone();
+        bot.serial = info.serial.clone();
+        bot.package = package;
+        bot.screenshot_path = screenshot_path;
+        bot.screen_cfg = CoCScreenConfig::default();
+        Ok(bot)
+    }
+
+    fn profile_names(&self) -> Vec<String> {
+        list_profiles(PROFILES_DIR).unwrap_or_default()
+    }
+
+    fn reload_profile(&mut self, name: &str) {
+        match Profile::load(std::path::Path::new(PROFILES_DIR).join(name)) {
+            Ok(p) => {
+                self.emu.instance = p.config.general.instance.clone();
+                self.config = p.config.clone();
+                self.profile = Some(p);
+                self.add_log("INFO", &format!("Loaded profile '{}'.", name));
+            }
+            Err(e) => self.add_log("ERROR", &format!("Load profile '{}': {}", name, e)),
+        }
+    }
+
+    fn card(&mut self, ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().panel_fill)
+            .stroke(egui::Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color))
+            .rounding(egui::Rounding::same(8.0))
+            .inner_margin(egui::Margin::same(12.0))
+            .show(ui, |ui| {
+                ui.heading(title);
+                ui.add_space(4.0);
+                add(self, ui);
+            });
+        ui.add_space(8.0);
+    }
 }
 
 impl eframe::App for ConfigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+        // Top header bar.
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if let Some(p) = &self.profile {
-                    ui.label(format!("Profile: {}", p.name));
-                } else {
-                    ui.label("Profile: <none>");
+                let names = self.profile_names();
+                let current = self
+                    .profile
+                    .as_ref()
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                let mut selected = current.clone();
+                egui::ComboBox::from_id_source("profile_sel")
+                    .selected_text(if current.is_empty() { "<select>".into() } else { current.clone() })
+                    .show_ui(ui, |ui| {
+                        for n in &names {
+                            ui.selectable_value(&mut selected, n.clone(), n);
+                        }
+                    });
+                if selected != current && !selected.is_empty() {
+                    self.reload_profile(&selected);
                 }
                 ui.separator();
-                if ui.button(if self.running { "Stop" } else { "Start" }).clicked() {
-                    if self.running {
-                        self.stop_bot();
-                    } else {
-                        self.start_bot();
+                ui.label("Instance:");
+                ui.add(egui::TextEdit::singleline(&mut self.emu.instance).desired_width(70.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(if self.running { "■ Stop Bot" } else { "▶ Start Bot" })
+                        .clicked()
+                    {
+                        if self.running {
+                            self.stop_bot();
+                        } else {
+                            self.start_bot();
+                        }
                     }
-                }
-                ui.separator();
-                if ui.button("Minimize to Tray").clicked() {
-                    self.show_window = false;
-                }
+                    if ui.button("Minimize").clicked() {
+                        self.show_window = false;
+                    }
+                });
             });
         });
 
-        egui::SidePanel::left("tabs").show(ctx, |ui| {
-            ui.heading("xbeMod");
-            ui.separator();
-            for (i, tab) in TABS.iter().enumerate() {
-                if ui.selectable_label(self.active_tab == i, *tab).clicked() {
-                    self.active_tab = i;
+        // Left navigation sidebar.
+        egui::SidePanel::left("nav")
+            .exact_width(180.0)
+            .show(ctx, |ui| {
+                ui.add_space(6.0);
+                for (i, name) in NAV.iter().enumerate() {
+                    if ui.selectable_label(self.active_tab == i, *name).clicked() {
+                        self.active_tab = i;
+                    }
                 }
+            });
+
+        // Central panel with cards.
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading(NAV[self.active_tab]);
+            ui.add_space(6.0);
+            match self.active_tab {
+                0 => self.dashboard_tab(ui),
+                1 => self.village_tab(ui),
+                2 => self.upgrades_tab(ui),
+                3 => self.vision_tab(ui),
+                4 => self.logs_tab(ui),
+                5 => self.settings_tab(ui),
+                _ => {}
             }
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading(TABS[self.active_tab]);
-            ui.separator();
-            match self.active_tab {
-                0 => self.general_tab(ui),
-                1 => self.attack_tab(ui),
-                2 => self.search_tab(ui),
-                3 => self.upgrade_tab(ui),
-                4 => self.donate_tab(ui),
-                5 => self.notify_tab(ui),
-                6 => self.scheduler_tab(ui),
-                7 => self.advanced_tab(ui),
-                8 => self.profiles_tab(ui),
-                9 => self.logs_tab(ui),
-                10 => self.emulator_tab(ui),
-                _ => {}
+        // Bottom log panel (collapsible tail).
+        egui::TopBottomPanel::bottom("logpanel").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if self.log_collapsed { "▲ Logs" } else { "▼ Logs" })
+                    .clicked()
+                {
+                    self.log_collapsed = !self.log_collapsed;
+                }
+                ui.label(format!("{} entries", self.log_buffer.lock().unwrap().len()));
+            });
+            if !self.log_collapsed {
+                ui.add_space(4.0);
+                let filter = self.log_filter.clone();
+                let buffer = self.log_buffer.lock().unwrap();
+                egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                    for e in buffer.iter().rev().take(200) {
+                        if filter.is_empty()
+                            || e.level.contains(&filter)
+                            || e.message.contains(&filter)
+                        {
+                            ui.label(
+                                egui::RichText::new(format!("[{}] {}: {}", e.time, e.level, e.message))
+                                    .monospace(),
+                            );
+                        }
+                    }
+                });
             }
         });
 
@@ -189,80 +315,190 @@ impl eframe::App for ConfigApp {
 }
 
 impl ConfigApp {
-    fn general_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("General Settings");
-        if let Some(p) = &self.profile {
-            ui.label(format!("Name: {}", p.name));
-        }
-        ui.label(format!("Emulator: {}", self.config.general.emulator));
+    fn dashboard_tab(&mut self, ui: &mut egui::Ui) {
+        let profile_name = self.profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+        let emulator = self.config.general.emulator.clone();
+        self.card(ui, "Profile", |s, ui| {
+            ui.label(format!("Name: {}", if profile_name.is_empty() { "<none>" } else { &profile_name }));
+            ui.label(format!("Emulator: {}", emulator));
+            ui.label(format!("Status: {}", if s.running { "Running" } else { "Idle" }));
+        });
+        let status = self.emu.status.clone();
+        let inst = self.emu.instance.clone();
+        self.card(ui, "Emulator", |_s, ui| {
+            ui.label(format!("Instance: {}", inst));
+            ui.label(format!("{}", if status.is_empty() { "<no status>" } else { &status }));
+        });
     }
 
-    fn attack_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Attack Settings");
-        egui::ComboBox::new("attack_strategy", "Strategy")
-            .selected_text(&self.config.attack.strategy)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.config.attack.strategy, "SmartFarm".to_string(), "Smart Farm");
-                ui.selectable_value(&mut self.config.attack.strategy, "CSV".to_string(), "CSV Attack");
-                ui.selectable_value(&mut self.config.attack.strategy, "RedArea".to_string(), "Red Area");
-                ui.selectable_value(&mut self.config.attack.strategy, "SmartZap".to_string(), "Smart Zap");
+    fn village_tab(&mut self, ui: &mut egui::Ui) {
+        self.card(ui, "Actions", |s, ui| {
+            if ui.button("Collect Resources").clicked() {
+                s.vision_status = match s.make_action_bot() {
+                    Ok(mut b) => match s.rt.block_on(xbemod_core::collect_resources(&mut b)) {
+                        Ok(()) => "collect: ok".to_string(),
+                        Err(e) => format!("collect error: {}", e),
+                    },
+                    Err(e) => format!("collect error: {}", e),
+                };
+            }
+            ui.label(&s.vision_status);
+        });
+    }
+
+    fn upgrades_tab(&mut self, ui: &mut egui::Ui) {
+        let prio = self.config.upgrade.priority.clone();
+        self.card(ui, "Priorities", |_s, ui| {
+            if prio.is_empty() {
+                ui.label("<empty>");
+            }
+            for p in &prio {
+                ui.label(p);
+            }
+        });
+    }
+
+    fn vision_tab(&mut self, ui: &mut egui::Ui) {
+        self.card(ui, "Village Size / Stone / Tree", |s, ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Get Village Size").clicked() {
+                    s.vision_status = match s.make_action_bot() {
+                        Ok(mut b) => s.rt.block_on(async {
+                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                            let img = b.capture.capture(None).await?;
+                            let vs = xbemod_core::get_village_size(&img);
+                            Ok::<String, anyhow::Error>(format!(
+                                "size={:.2} zoom={:.3} scenery={}",
+                                vs.size, vs.zoom, vs.scenery
+                            ))
+                        })
+                        .unwrap_or_else(|e| format!("error: {}", e)),
+                        Err(e) => format!("error: {}", e),
+                    };
+                }
+                if ui.button("Find Stone").clicked() {
+                    s.vision_status = match s.make_action_bot() {
+                        Ok(mut b) => s.rt.block_on(async {
+                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                            let img = b.capture.capture(None).await?;
+                            let st = xbemod_core::find_stone(&img);
+                            Ok::<String, anyhow::Error>(format!(
+                                "scenery={} at ({},{}) conf={:.2}",
+                                st.scenery, st.x, st.y, st.confidence
+                            ))
+                        })
+                        .unwrap_or_else(|e| format!("error: {}", e)),
+                        Err(e) => format!("error: {}", e),
+                    };
+                }
             });
-    }
-
-    fn search_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Search Settings");
-        ui.checkbox(&mut self.config.search.enabled, "Enabled");
-        ui.add(egui::DragValue::new(&mut self.config.search.filters.min_gold).prefix("Min Gold: "));
-    }
-
-    fn upgrade_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Upgrade Settings");
-        ui.label("Priorities:");
-        for p in &self.config.upgrade.priority {
-            ui.label(p);
-        }
-    }
-
-    fn donate_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Donate Settings");
-        ui.label("Request: ");
-        for t in &self.config.donate.request_troops {
-            ui.label(t);
-        }
-    }
-
-    fn notify_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Notify Settings (post-v1 placeholder)");
-        ui.label("Discord webhook, Telegram, Pushbullet coming soon.");
-    }
-
-    fn scheduler_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Scheduler Settings");
-        ui.checkbox(&mut self.config.scheduler.clock_tower, "Clock Tower Boost");
-        ui.checkbox(&mut self.config.scheduler.shield_check, "Shield Check");
-    }
-
-    fn advanced_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Advanced Settings");
-        ui.add(egui::DragValue::new(&mut self.config.advanced.ocr_confidence)
-            .range(0.0..=1.0)
-            .prefix("OCR Confidence: "));
-        ui.add(egui::DragValue::new(&mut self.config.advanced.template_confidence)
-            .range(0.0..=1.0)
-            .prefix("Template Confidence: "));
-    }
-
-    fn profiles_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Profiles");
-        ui.label("Profile management coming soon.");
+            ui.horizontal(|ui| {
+                ui.label("Scenery:");
+                ui.add(egui::TextEdit::singleline(&mut s.vision_scenery).desired_width(60.0));
+                if ui.button("Find Tree").clicked() {
+                    let code = s.vision_scenery.clone();
+                    s.vision_status = match s.make_action_bot() {
+                        Ok(mut b) => s.rt.block_on(async {
+                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                            let img = b.capture.capture(None).await?;
+                            let tr = xbemod_core::find_tree(&img, &code);
+                            Ok::<String, anyhow::Error>(format!(
+                                "tree at ({},{}) conf={:.2}",
+                                tr.x, tr.y, tr.confidence
+                            ))
+                        })
+                        .unwrap_or_else(|e| format!("error: {}", e)),
+                        Err(e) => format!("error: {}", e),
+                    };
+                }
+            });
+            ui.label(&s.vision_status);
+        });
+        self.card(ui, "Upgrade Menu (test-upgrades)", |s, ui| {
+            if ui.button("Read Upgrade Menu").clicked() {
+                s.vision_status = match s.make_action_bot() {
+                    Ok(mut b) => {
+                        let corner = std::path::PathBuf::from("assets")
+                            .join("templates").join("upgrade").join("corner.png");
+                        let font = std::path::PathBuf::from("assets")
+                            .join("ocr_symbols").join("coc-upgrademenu-name");
+                        s.rt.block_on(async {
+                            let rows = xbemod_core::read_upgrade_menu(
+                                &*b.emulator,
+                                &mut *b.capture,
+                                &b.screenshot_path,
+                                &corner,
+                                &font,
+                                "coc-upgrademenu-name",
+                            )
+                            .await?;
+                            Ok::<String, anyhow::Error>(format!("{} rows", rows.len()))
+                        })
+                        .unwrap_or_else(|e| format!("error: {}", e))
+                    }
+                    Err(e) => format!("error: {}", e),
+                };
+            }
+            ui.label(&s.vision_status);
+        });
     }
 
     fn logs_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Bot Logs");
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            ui.add(egui::TextEdit::singleline(&mut self.log_filter).desired_width(160.0));
+            if ui.button("Clear").clicked() {
+                self.log_buffer.lock().unwrap().clear();
+            }
+        });
+        ui.add_space(4.0);
+        let filter = self.log_filter.clone();
         let buffer = self.log_buffer.lock().unwrap();
-        for entry in buffer.iter().rev().take(50) {
-            ui.label(format!("[{}] {}: {}", entry.time, entry.level, entry.message));
-        }
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for e in buffer.iter().rev() {
+                if filter.is_empty() || e.level.contains(&filter) || e.message.contains(&filter) {
+                    ui.label(
+                        egui::RichText::new(format!("[{}] {}: {}", e.time, e.level, e.message))
+                            .monospace(),
+                    );
+                }
+            }
+        });
+    }
+
+    fn settings_tab(&mut self, ui: &mut egui::Ui) {
+        let strategy = self.config.attack.strategy.clone();
+        self.card(ui, "Attack", |s, ui| {
+            egui::ComboBox::new("attack_strategy", "Strategy")
+                .selected_text(&s.config.attack.strategy)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.config.attack.strategy, "SmartFarm".to_string(), "Smart Farm");
+                    ui.selectable_value(&mut s.config.attack.strategy, "CSV".to_string(), "CSV Attack");
+                    ui.selectable_value(&mut s.config.attack.strategy, "RedArea".to_string(), "Red Area");
+                    ui.selectable_value(&mut s.config.attack.strategy, "SmartZap".to_string(), "Smart Zap");
+                });
+            let _ = strategy;
+        });
+        self.card(ui, "Search", |s, ui| {
+            ui.checkbox(&mut s.config.search.enabled, "Enabled");
+            ui.add(egui::DragValue::new(&mut s.config.search.filters.min_gold).prefix("Min Gold: "));
+        });
+        self.card(ui, "Donate", |s, ui| {
+            for t in &s.config.donate.request_troops {
+                ui.label(t);
+            }
+        });
+        self.card(ui, "Scheduler", |s, ui| {
+            ui.checkbox(&mut s.config.scheduler.clock_tower, "Clock Tower Boost");
+            ui.checkbox(&mut s.config.scheduler.shield_check, "Shield Check");
+        });
+        self.card(ui, "Advanced", |s, ui| {
+            ui.add(egui::DragValue::new(&mut s.config.advanced.ocr_confidence).range(0.0..=1.0).prefix("OCR Confidence: "));
+            ui.add(egui::DragValue::new(&mut s.config.advanced.template_confidence).range(0.0..=1.0).prefix("Template Confidence: "));
+        });
+        self.card(ui, "Emulator", |s, ui| {
+            s.emulator_tab(ui);
+        });
     }
 
     fn emu_paths(&self) -> Option<MuMuPaths> {
@@ -408,9 +644,6 @@ impl ConfigApp {
                 }
             }
         }
-
-        ui.heading("Emulator Control");
-        ui.separator();
 
         let Some(paths) = self.emu_paths() else {
             ui.label("No profile loaded — cannot detect MuMu paths.");

@@ -276,8 +276,7 @@ pub fn find_stone_with_scope(screen: &Image, scope: ScanScope) -> StoneResult {
     for (code, hint_pos, tmpl, expected_conf) in &stones {
         match match_with_hint(&matcher, screen, tmpl, *hint_pos, STONE_REGION, *expected_conf) {
             Some(m) => {
-                let cx = m.x + (m.w as i32) / 2;
-                let cy = m.y + (m.h as i32) / 2;
+                let (cx, cy) = m.center();
                 if m.confidence >= *expected_conf {
                     tracing::info!(
                         "find_stone: [MATCH] {} -> ({},{}) conf={:.3} >= expected {:.2}",
@@ -338,8 +337,7 @@ pub fn find_stone_candidates_with_scope(
         if let Some(m) = match_with_hint(&matcher, screen, tmpl, *hint_pos, STONE_REGION, *expected_conf) {
             // Kandidat memakai ambang absolut (bukan per-template expected) agar DS/DM/CS terbawa.
             if m.confidence >= min_conf {
-                let cx = m.x + (m.w as i32) / 2;
-                let cy = m.y + (m.h as i32) / 2;
+                let (cx, cy) = m.center();
                 tracing::info!(
                     "find_stone_candidates: [CAND] {} -> ({},{}) conf={:.3}",
                     code, cx, cy, m.confidence
@@ -396,8 +394,7 @@ pub fn find_tree(screen: &Image, scenery: &str) -> TreeResult {
         }
         match match_with_hint(&matcher, screen, tmpl, *hint_pos, TREE_REGION, *expected_conf) {
             Some(m) => {
-                let cx = m.x + (m.w as i32) / 2;
-                let cy = m.y + (m.h as i32) / 2;
+                let (cx, cy) = m.center();
                 if m.confidence >= *expected_conf {
                     tracing::info!(
                         "find_tree: [MATCH] {} -> ({},{}) conf={:.3} >= expected {:.2}",
@@ -541,6 +538,20 @@ fn diamond_center(d: (i32, i32, i32, i32)) -> (i32, i32) {
     ((d.0 + d.1) / 2, (d.2 + d.3) / 2)
 }
 
+/// Uji apakah titik (x,y) berada di dalam diamond (rotated) yang diberikan sebagai
+/// bounding box `(left,right,top,bottom)`. Menolak sudut-sudut bbox.
+pub fn is_inside_diamond(x: i32, y: i32, diamond: (i32, i32, i32, i32)) -> bool {
+    let (l, r, t, b) = diamond;
+    let cx = (l + r) as f32 / 2.0;
+    let cy = (t + b) as f32 / 2.0;
+    let hw = (r - l) as f32 / 2.0;
+    let hh = (b - t) as f32 / 2.0;
+    if hw <= 0.0 || hh <= 0.0 {
+        return false;
+    }
+    ((x as f32 - cx).abs() / hw) + ((y as f32 - cy).abs() / hh) <= 1.0
+}
+
 /// Preset pinch-in (zoom-out) statis yang di-push sekali ke device.
 #[derive(Debug, Clone, Copy)]
 pub enum ZoomPreset {
@@ -560,7 +571,7 @@ impl ZoomPreset {
 }
 
 /// Pastikan binary minitouch ada di remote; push+chmod hanya bila belum ada (sekali).
-async fn ensure_binary(bot: &crate::Bot) {
+pub async fn ensure_binary(bot: &crate::Bot) {
     if bot.adb_path.as_os_str().is_empty() || bot.serial.is_empty() {
         return;
     }
@@ -587,7 +598,7 @@ async fn ensure_binary(bot: &crate::Bot) {
 }
 
 /// Pastikan binary + script ada di remote; push+chmod hanya bila belum ada (sekali).
-async fn ensure_remote(bot: &crate::Bot, local: &Path, remote_name: &str) {
+pub async fn ensure_remote(bot: &crate::Bot, local: &Path, remote_name: &str) {
     if bot.adb_path.as_os_str().is_empty() || bot.serial.is_empty() {
         return;
     }
@@ -632,13 +643,13 @@ const GAME_HEIGHT: i32 = 760;
 
 /// Mapping koordinat MyBot (MumuAdjustClickCoordinates): rotasi 90°, tanpa scale.
 /// game (1080x760) -> device (760x1080): `dev = (GAME_HEIGHT - y, x)`.
-fn adjust_click_coordinates(x: i32, y: i32) -> (i32, i32) {
+pub fn adjust_click_coordinates(x: i32, y: i32) -> (i32, i32) {
     (GAME_HEIGHT - y, x)
 }
 
 /// Bangun script drag single-finger (device-space) dari (sx,sy) ke (ex,ey).
 /// Timing MyBot: start 250, move 10, end 1000; pressure 100; loops = max(dist/15,1).
-fn build_drag_script(sx: i32, sy: i32, ex: i32, ey: i32) -> String {
+pub fn build_drag_script(sx: i32, sy: i32, ex: i32, ey: i32) -> String {
     let dist = (((ex - sx) * (ex - sx) + (ey - sy) * (ey - sy)) as f32).sqrt();
     let loops = (dist / 15.0).max(1.0) as i32;
 
@@ -660,7 +671,7 @@ fn build_drag_script(sx: i32, sy: i32, ex: i32, ey: i32) -> String {
 }
 
 /// Drag centering halus via minitouch (stream stdin, tanpa push script tiap iterasi).
-async fn run_drag(bot: &crate::Bot, dx: i32, dy: i32, sw: u32, sh: u32) {
+pub async fn run_drag(bot: &crate::Bot, dx: i32, dy: i32, sw: u32, sh: u32) {
     use tokio::io::AsyncWriteExt;
 
     ensure_binary(bot).await;
@@ -708,6 +719,49 @@ async fn run_drag(bot: &crate::Bot, dx: i32, dy: i32, sw: u32, sh: u32) {
         Ok(o) if o.success() => tracing::info!("run_drag: drag selesai (start={},{})", sx, sy),
         Ok(o) => tracing::warn!("run_drag: minitouch exit {}", o),
         Err(e) => tracing::warn!("run_drag: wait error: {}", e),
+    }
+}
+
+/// Generic minitouch swipe: game-space start -> end, converted to device space.
+/// Use this for builder menu scrolling, etc.
+/// `duration_ms` is kept for API compatibility but timing is handled by minitouch script steps.
+pub async fn minitouch_swipe(bot: &crate::Bot, sx: i32, sy: i32, ex: i32, ey: i32, _duration_ms: u32) {
+    use tokio::io::AsyncWriteExt;
+
+    ensure_binary(bot).await;
+    if bot.adb_path.as_os_str().is_empty() || bot.serial.is_empty() {
+        tracing::warn!("minitouch_swipe: prasyarat tidak lengkap (adb/serial)");
+        return;
+    }
+
+    // Convert game-space (1080x760) -> device-space (760x1080) via 90° rotation
+    let (dsx, dsy) = adjust_click_coordinates(sx, sy);
+    let (dex, dey) = adjust_click_coordinates(ex, ey);
+
+    let script = build_drag_script(dsx, dsy, dex, dey);
+    tracing::debug!(
+        "minitouch_swipe: game ({},{})->({},{}) -> device ({},{})->({},{})",
+        sx, sy, ex, ey, dsx, dsy, dex, dey
+    );
+
+    let mut child = match tokio::process::Command::new(&bot.adb_path)
+        .args(["-s", &bot.serial, "shell", "/data/local/tmp/minitouch", "-i"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("minitouch_swipe: gagal spawn minitouch: {}", e);
+            return;
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(script.as_bytes()).await;
+    }
+    match child.wait().await {
+        Ok(o) if o.success() => tracing::info!("minitouch_swipe: swipe selesai"),
+        Ok(o) => tracing::warn!("minitouch_swipe: minitouch exit {}", o),
+        Err(e) => tracing::warn!("minitouch_swipe: wait error: {}", e),
     }
 }
 
@@ -981,5 +1035,27 @@ pub fn save_village_debug_image(screen: &Image, vs: &VillageSizeResult) {
         tracing::warn!("save_village_debug_image: gagal simpan {}: {}", out_path.display(), e);
     } else {
         tracing::info!("save_village_debug_image: disimpan ke {}", out_path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_inside_diamond;
+
+    #[test]
+    fn diamond_center_inside() {
+        // diamond (0,100,0,100): pusat (50,50)
+        assert!(is_inside_diamond(50, 50, (0, 100, 0, 100)));
+    }
+
+    #[test]
+    fn diamond_far_outside() {
+        assert!(!is_inside_diamond(1000, 1000, (0, 100, 0, 100)));
+    }
+
+    #[test]
+    fn diamond_bbox_corner_rejected() {
+        // sudut bbox (0,0) di luar diamond rotated
+        assert!(!is_inside_diamond(0, 0, (0, 100, 0, 100)));
     }
 }

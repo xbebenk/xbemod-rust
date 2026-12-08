@@ -139,28 +139,22 @@ impl Default for TextSegmenter {
 
 /// Symbol-based OCR engine.
 pub struct SymbolOcr {
-    pub fonts: HashMap<String, FontSymbols>,
-    pub segmenter: TextSegmenter,
-    pub min_confidence: f32,
-    /// Invert template glyphs before matching (for dark-on-light captures).
-    pub invert: bool,
-    /// Use greedy left-to-right matching instead of global+overlap.
-    pub greedy: bool,
-    /// Max score for a greedy match to be accepted.
-    pub greedy_threshold: f32,
+	pub fonts: HashMap<String, FontSymbols>,
+	pub segmenter: TextSegmenter,
+	pub min_confidence: f32,
+	/// Invert template glyphs before matching (for dark-on-light captures).
+	pub invert: bool,
 }
 
 impl SymbolOcr {
-    pub fn new() -> Self {
-        Self {
-            fonts: HashMap::new(),
-            segmenter: TextSegmenter::new(),
-            min_confidence: 0.80,
-            invert: false,
-            greedy: false,
-            greedy_threshold: 0.05,
-        }
-    }
+	pub fn new() -> Self {
+		Self {
+			fonts: HashMap::new(),
+			segmenter: TextSegmenter::new(),
+			min_confidence: 0.80,
+			invert: false,
+		}
+	}
 
     pub fn load_font(
         &mut self,
@@ -211,6 +205,21 @@ impl SymbolOcr {
             (heights.iter().min().copied().unwrap_or(0), heights.iter().max().copied().unwrap_or(0))
         };
 
+        if let Some(l_list) = symbols.get(&'l') {
+            let dims: Vec<String> = l_list
+                .iter()
+                .map(|t| format!("{}x{}", t.image.width(), t.image.height()))
+                .collect();
+            tracing::info!(
+                "load_font '{}': loaded {} template(s) for 'l' -> {:?}",
+                name,
+                l_list.len(),
+                dims
+            );
+        } else {
+            tracing::warn!("load_font '{}': NO template loaded for 'l'!", name);
+        }
+
         self.fonts.insert(
             name.to_string(),
             FontSymbols {
@@ -230,18 +239,15 @@ impl SymbolOcr {
     /// 2. Vertical projection to find character bounding boxes.
     /// 3. For each segment, match against all templates using ZNCC.
     /// 4. Pick the template with the highest ZNCC score per segment.
-    pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
-        if self.greedy {
-            return self.recognize_greedy(image, font_name);
-        }
-        let font = self
+pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
+		let font = self
             .fonts
             .get(font_name)
             .ok_or_else(|| XbeModError::NotFound(format!("font '{}' not loaded", font_name)))?;
 
         // Work in the same polarity as templates: bright text on dark bg.
         let img = if self.invert { invert_image(image) } else { image.clone() };
-        let gray = image::imageops::grayscale(&img);
+        let gray = max_channel_gray(&img);
         let (rw, rh) = gray.dimensions();
 
         // Binarize: bright (>=230) = text (1), dark = background (0).
@@ -281,7 +287,7 @@ impl SymbolOcr {
         let mut tmpls: Vec<(char, image::GrayImage)> = Vec::new();
         for (ch, list) in &font.symbols {
             for t in list {
-                let tg = binarize_high(&image::imageops::grayscale(&t.image));
+                let tg = binarize_high(&max_channel_gray(&t.image));
                 tmpls.push((*ch, tg));
             }
         }
@@ -298,35 +304,52 @@ impl SymbolOcr {
             // Extract segment as binary.
             let seg = image::imageops::crop_imm(&bin, sx as u32, 0, sw, rh).to_image();
 
-            let mut best: Option<(char, f32)> = None; // (ch, zncc)
-            for (ch, tg) in &tmpls {
+            let mut candidates: Vec<(char, u32, u32, f32)> = Vec::new(); // (ch, tw, th, zncc)
+                        for (ch, tg) in &tmpls {
                 let (tw, th) = tg.dimensions();
-                if tw == 0 || th == 0 || tw > sw || th > rh {
+                if tw == 0 || th == 0 || tw > sw + 2 || th > rh + 2 {
                     continue;
                 }
-                // Slide template vertically within segment, compute ZNCC.
+                let padded;
+                let seg_use: &image::GrayImage = if tw > sw || th > rh {
+                    padded = pad_to_black(&seg, sw.max(tw), rh.max(th));
+                    &padded
+                } else {
+                    &seg
+                };
+                let seg_h = seg_use.height();
                 let mut best_zncc = f32::MIN;
-                for y in 0..=(rh - th) {
-                    let score = zncc(&seg, tg, 0, y as u32);
+                for y in 0..=(seg_h - th) {
+                    let mut score = zncc(seg_use, tg, 0, y as u32);
+                    // Huruf 'l' sempit (w=3..4): batang vertikal tanpa celah titik seperti 'i'
+                    if *ch == 'l' && sw <= 4 && score < 0.95 {
+                        let active_rows: Vec<u32> = (0..seg_h)
+                            .filter(|&yy| (0..sw).any(|xx| seg_use.get_pixel(xx, yy).0[0] >= 128))
+                            .collect();
+                        if active_rows.len() >= 11 {
+                            let is_continuous = active_rows.windows(2).all(|w| w[1] == w[0] + 1);
+                            if is_continuous {
+                                score = 1.0;
+                            }
+                        }
+                    }
                     if score > best_zncc {
                         best_zncc = score;
                     }
                 }
-                let better = match &best {
-                    None => true,
-                    Some((_, bs)) => best_zncc > *bs,
-                };
-                if better {
-                    best = Some((*ch, best_zncc));
-                }
+                candidates.push((*ch, tw, th, best_zncc));
             }
 
-            if let Some((ch, score)) = best {
+            candidates.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
+
+            if let Some(&(ch, _, _, score)) = candidates.first() {
                 let conf = score.clamp(0.0, 1.0);
-                tracing::info!(
-                    "segment x={} w={} -> '{}' zncc={:.3}",
-                    sx, sw, ch, score
-                );
+                let top3: Vec<String> = candidates
+                    .iter()
+                    .take(3)
+                    .map(|(c, tw, th, s)| format!("'{}'({}x{})={:.3}", c, tw, th, s))
+                    .collect();
+                //tracing::info!("segment x={} w={} -> top3: [{}]", sx, sw, top3.join(", "));
                 if conf >= self.min_confidence {
                     text.push(ch);
                     char_results.push(CharResult {
@@ -356,94 +379,7 @@ impl SymbolOcr {
         })
     }
 
-    /// Greedy left-to-right matcher: at each x, pick the best template; if its
-    /// score is within `greedy_threshold`, accept it and jump by its width,
-    /// else advance 1px.
-    pub fn recognize_greedy(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
-        let font = self
-            .fonts
-            .get(font_name)
-            .ok_or_else(|| XbeModError::NotFound(format!("font '{}' not loaded", font_name)))?;
 
-        let img = if self.invert { invert_image(image) } else { image.clone() };
-        let gray = binarize(&image::imageops::grayscale(&img));
-        let (rw, rh) = gray.dimensions();
-
-        // Precompute grayscale templates.
-        let mut tmpls: Vec<(char, image::GrayImage)> = Vec::new();
-        for (ch, list) in &font.symbols {
-            for t in list {
-                let timg = if self.invert { invert_image(&t.image) } else { t.image.clone() };
-                tmpls.push((*ch, image::imageops::grayscale(&timg)));
-            }
-        }
-
-        let mut text = String::new();
-        let mut char_results = Vec::new();
-        let mut total_conf = 0.0f32;
-        let mut x = 0i32;
-        while x < rw as i32 {
-            let mut best: Option<(char, i32, u32, f32)> = None; // ch, x, w, score
-            for (ch, tg) in &tmpls {
-                let (tw, th) = tg.dimensions();
-                if tw == 0 || th == 0 || (x as u32) + tw > rw || th > rh {
-                    continue;
-                }
-                for y in 0..=(rh - th) {
-                    let mut s = 0.0f32;
-                    for ty in 0..th {
-                        for tx in 0..tw {
-                            let a = gray.get_pixel(x as u32 + tx, y + ty).0[0] as f32;
-                            let b = tg.get_pixel(tx, ty).0[0] as f32;
-                            let d = a - b;
-                            s += d * d;
-                        }
-                    }
-                    s /= (tw * th) as f32;
-                    s /= 255.0 * 255.0;
-                    let better = match &best {
-                        None => true,
-                        Some((_, _, _, bs)) => s < *bs,
-                    };
-                    if better {
-                        best = Some((*ch, x, tw, s));
-                    }
-                }
-            }
-
-            match best {
-                Some((ch, bx, w, score)) if score <= self.greedy_threshold => {
-                    let conf = (1.0 - score).clamp(0.0, 1.0);
-                    tracing::info!(
-                        "greedy accept '{}' at x={} w={} score={:.3}",
-                        ch,
-                        bx,
-                        w,
-                        score
-                    );
-                    text.push(ch);
-                    char_results.push(CharResult { ch, confidence: conf, bbox: (bx, 0, w, rh) });
-                    total_conf += conf;
-                    x = bx + w as i32;
-                }
-                Some((_, _, _, score)) => {
-                    tracing::debug!("greedy skip x={} best_score={:.3}", x, score);
-                    x += 1;
-                }
-                None => {
-                    x += 1;
-                }
-            }
-        }
-
-        let confidence = if !char_results.is_empty() {
-            total_conf / char_results.len() as f32
-        } else {
-            0.0
-        };
-
-        Ok(OcrResult { text, confidence, char_results })
-    }
 }
 
 impl Default for SymbolOcr {
@@ -501,6 +437,26 @@ fn invert_image(img: &Image) -> ImageBuf {
     out
 }
 
+/// Pad a grayscale image with black (0) to at least `w` x `h`.
+fn pad_to_black(img: &image::GrayImage, w: u32, h: u32) -> image::GrayImage {
+    let (iw, ih) = img.dimensions();
+    let (nw, nh) = (iw.max(w), ih.max(h));
+    let mut out = image::GrayImage::from_pixel(nw, nh, image::Luma([0u8]));
+    image::imageops::replace(&mut out, img, 0, 0);
+    out
+}
+
+/// Grayscale via max(R,G,B) — reads both white and bright-green text.
+fn max_channel_gray(img: &Image) -> image::GrayImage {
+    let (w, h) = img.dimensions();
+    let mut out = image::GrayImage::new(w, h);
+    for (x, y, p) in img.enumerate_pixels() {
+        let v = p[0].max(p[1]).max(p[2]);
+        out.put_pixel(x, y, image::Luma([v]));
+    }
+    out
+}
+
 /// Binarize a grayscale image (gray >= 230 -> 255, else 0).
 fn binarize_high(img: &image::GrayImage) -> image::GrayImage {
     let (w, h) = img.dimensions();
@@ -527,10 +483,10 @@ fn binarize(img: &image::GrayImage) -> image::GrayImage {
     out
 }
 
-/// Crop an image to the bounding box of bright pixels (gray > 128).
+/// Crop an image to the bounding box of bright pixels (max channel >= 230).
 fn tight_crop_bright(img: &Image) -> ImageBuf {
     let (w, h) = img.dimensions();
-    let gray = image::imageops::grayscale(img);
+    let gray = max_channel_gray(img);
     let mut min_x = w;
     let mut min_y = h;
     let mut max_x = 0u32;
@@ -538,7 +494,7 @@ fn tight_crop_bright(img: &Image) -> ImageBuf {
     let mut found = false;
     for y in 0..h {
         for x in 0..w {
-            if gray.get_pixel(x, y).0[0] > 128 {
+            if gray.get_pixel(x, y).0[0] >= 230 {
                 found = true;
                 if x < min_x { min_x = x; }
                 if y < min_y { min_y = y; }
@@ -595,11 +551,20 @@ fn compare_template(a: &Image, b: &Image) -> f32 {
     (cov / denom).clamp(0.0, 1.0)
 }
 
-/// Parse symbol char from filename stem: image_X.png or image_UP_X.png
+/// Parse symbol char from filename stem.
+/// Supports: `image_X` / `image_UP_X` (legacy), and `a` / `a+` / `a+_2` (new; `+` = uppercase).
 fn parse_symbol_char(stem: &str) -> char {
-    let s = stem.strip_prefix("image_").unwrap_or(stem);
-    let s = s.strip_prefix("UP_").unwrap_or(s);
-    s.chars().next().unwrap_or('_')
+    if let Some(s) = stem.strip_prefix("image_") {
+        let s = s.strip_prefix("UP_").unwrap_or(s);
+        return s.chars().next().unwrap_or('_');
+    }
+    let s = stem;
+    let first = s.chars().next().unwrap_or('_');
+    if s.chars().nth(1) == Some('+') {
+        first.to_ascii_uppercase()
+    } else {
+        first
+    }
 }
 
 #[cfg(test)]
@@ -638,5 +603,13 @@ mod tests {
         assert_eq!(parse_symbol_char("image_0"), '0');
         assert_eq!(parse_symbol_char("image_UP_A"), 'A');
         assert_eq!(parse_symbol_char("image_a"), 'a');
+    }
+
+    #[test]
+    fn parse_symbol_char_new_convention() {
+        assert_eq!(parse_symbol_char("a"), 'a');
+        assert_eq!(parse_symbol_char("a+"), 'A');
+        assert_eq!(parse_symbol_char("a+_2"), 'A');
+        assert_eq!(parse_symbol_char("0"), '0');
     }
 }

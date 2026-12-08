@@ -20,6 +20,13 @@ pub struct Match {
     pub scale: f32,
 }
 
+impl Match {
+    /// Titik tengah tile (koordinat pakai untuk tap/anchor).
+    pub fn center(&self) -> (i32, i32) {
+        (self.x + (self.w as i32) / 2, self.y + (self.h as i32) / 2)
+    }
+}
+
 /// A reusable template image with precomputed pyramid + optional ORB features.
 pub struct Template {
     /// Preprocessed RGBA template (edge-enhanced).
@@ -435,6 +442,33 @@ impl TemplateMatcher {
         kept
     }
 
+    /// Find all matches within a region `(x0,y0,x1,y1)` (NMS applied), with
+    /// match coordinates returned in the haystack's global coordinate space.
+    pub fn find_all_region(
+        &self,
+        haystack: &Image,
+        needle: &Template,
+        region: (i32, i32, i32, i32),
+    ) -> Vec<Match> {
+        let (x0, y0, x1, y1) = region;
+        let x0 = x0.max(0) as u32;
+        let y0 = y0.max(0) as u32;
+        let x1 = (x1.max(0) as u32).min(haystack.width());
+        let y1 = (y1.max(0) as u32).min(haystack.height());
+        if x1 <= x0 || y1 <= y0 {
+            return Vec::new();
+        }
+        let sub = image::imageops::crop_imm(haystack, x0, y0, x1 - x0, y1 - y0).to_image();
+        self.find_all(&sub, needle)
+            .into_iter()
+            .map(|mut m| {
+                m.x += x0 as i32;
+                m.y += y0 as i32;
+                m
+            })
+            .collect()
+    }
+
     /// Match at multiple scales without NMS (returns raw results).
     pub fn find_at_scales(&self, haystack: &Image, needle: &Template) -> Vec<Match> {
         let cache = HaystackCache::new(haystack);
@@ -625,6 +659,12 @@ fn iou(a: &Match, b: &Match) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn center_of_match() {
+        let m = Match { x: 10, y: 20, w: 8, h: 6, confidence: 1.0, scale: 1.0 };
+        assert_eq!(m.center(), (14, 23));
+    }
 
     #[test]
     fn find_best_identical_image() {

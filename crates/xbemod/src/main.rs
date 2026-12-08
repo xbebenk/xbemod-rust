@@ -18,7 +18,7 @@ use tracing_appender::rolling;
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 use xbemod_common::{list_profiles, Profile};
 use xbemod_core::{
-    converge_view, get_village_size, run_village_report, wait_main_screen, Bot, CoCScreenConfig,
+    converge_view, get_village_size, minitouch_swipe, run_village_report, wait_main_screen, Bot, CoCScreenConfig,
     RunState, VillageConfig,
 };
 use xbemod_emulator::{
@@ -28,8 +28,8 @@ use xbemod_emulator::{
     EmulatorControl, EmulatorState, MuMuPaths, RendererMode,
 };
 use xbemod_core::auto_upgrade::{
-    AutoUpgradeAssets, AutoUpgradeConfig, AutoUpgradeRoiConfig, UpgradeCandidate, UpgradeSession,
-    find_upgrade_rows,
+    AutoUpgradeAssets, AutoUpgradeConfig, AutoUpgradeRoiConfig, UpgradeSession,
+    check_resource_for_upgrade, close_builder_menu, do_upgrade, find_upgrade_rows, open_main_builder,
 };
 use xbemod_vision::{Image, ScreenCapture, SharedFolderCapture, SymbolOcr};
 
@@ -150,6 +150,9 @@ enum Commands {
     /// Read the builder upgrade menu using the clock icon as a Y anchor.
     #[command(name = "test-upgrades")]
     TestUpgrades,
+    /// Test builder upgrade flow: open builder menu -> search upgrade -> click upgrade -> stop.
+    #[command(name = "test-upgrade-flow")]
+    TestUpgradeFlow,
 }
 
 /// Hanya membuat Tokio runtime untuk subcommand async agar GUI & perintah sync
@@ -249,6 +252,9 @@ fn main() -> Result<()> {
         }
         Commands::TestUpgrades => {
             block_on_async(test_upgrades_cmd(cli.profile, cli.profiles_dir, cli.instance))
+        }
+        Commands::TestUpgradeFlow => {
+            block_on_async(test_upgrade_flow_cmd(cli.profile, cli.profiles_dir, cli.instance))
         }
     }
 }
@@ -883,6 +889,50 @@ async fn test_upgrades_cmd(
     } else {
         tracing::info!("test_upgrades_cmd: debug disimpan ke {}", out.display());
     }
+
+    Ok(())
+}
+
+async fn test_upgrade_flow_cmd(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+) -> Result<()> {
+    let mut bot = setup_bot(profile_name, profiles_dir, instance_override).await?;
+
+    // Pastikan bot dalam state Running (runner.rs cek is_bot_running)
+    if let Ok(mut state) = bot.control.lock() {
+        *state = xbemod_core::bot::RunState::Running;
+    }
+
+    // Aktifkan config auto-upgrade & isi TH level (>= 9 supaya Apprentice jalan)
+    bot.auto_upgrade_config.enabled = true;
+    bot.auto_upgrade_config.town_hall_level = 14; // sesuaikan TH akun tesmu
+    // bot.auto_upgrade_config.test_mode = true; // buka komen ini kalau cuma mau tes klik tanpa beneran upgrade
+
+    // Wait for main screen
+    wait_main_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.screen_cfg,
+        Duration::from_secs(180),
+    )
+    .await?;
+
+    {
+        let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+        let base = PathBuf::from("assets").join("ocr_symbols");
+        ocr.load_font("coc-ms", &base.join("coc-ms"))?;
+        ocr.load_font("coc-Builders", &base.join("coc-Builders"))?;
+        ocr.load_font("coc-upgrademenu-name", &base.join("coc-upgrademenu-name"))?;
+        ocr.load_font("coc-upgrademenu-cost", &base.join("coc-upgrademenu-cost"))?;
+        bot.auto_upgrade_assets =
+        AutoUpgradeAssets::load(Path::new("assets/templates/auto_upgrade"));
+    }
+
+    // Jalankan entry asli auto-upgrade dari runner.rs
+    xbemod_core::auto_upgrade::run_auto_upgrade(&mut bot).await?;
 
     Ok(())
 }

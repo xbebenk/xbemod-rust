@@ -1,0 +1,412 @@
+//! Runner utama auto-upgrade: state machine ported from MyBot SearchUpgrade.
+
+use crate::auto_upgrade::actions::{
+    check_builder_apprentice, check_builder_potion, close_builder_menu, do_upgrade,
+    find_th_in_upgrade_progress, is_goblin_builder,
+    is_least_upgrade_time_over_one_day, is_second_goblin_hat, open_main_builder,
+    refresh_village_report,
+};
+use crate::auto_upgrade::models::{ResourceType, UpgradeCategory};
+use crate::auto_upgrade::scoring::{can_use_builder, check_resource_for_upgrade};
+use crate::auto_upgrade::vision::find_upgrade_rows;
+use crate::bot::{Bot, RunState};
+use crate::minitouch_swipe;
+use anyhow::Result;
+use std::time::Duration;
+use tokio::time::sleep;
+
+/// Hero keywords untuk routing ke do_upgrade_hero.
+const HERO_KEYWORDS: [&str; 6] = ["Barbarian", "Queen", "Warden", "Champion", "Prince", "Duke"];
+
+/// Cek apakah nama kandidat mengandung hero keyword.
+#[inline]
+fn is_hero(name: &str) -> bool {
+    HERO_KEYWORDS.iter().any(|k| name.contains(k))
+}
+
+/// Cek apakah nama kandidat adalah Town Hall.
+#[inline]
+fn is_town_hall(name: &str) -> bool {
+    name.contains("Town")
+}
+
+/// Cek apakah bot masih running (tanpa panic jika Mutex poisoned).
+#[inline]
+fn is_bot_running(bot: &Bot) -> bool {
+    matches!(bot.control.lock().as_deref(), Ok(RunState::Running))
+}
+
+/// Main entry: jalankan auto-upgrade loop.
+pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
+    let config = bot.auto_upgrade_config.clone();
+    if !config.enabled {
+        tracing::info!("Auto-upgrade disabled, skip");
+        return Ok(());
+    }
+    if !is_bot_running(bot) {
+        tracing::warn!("Bot not running, skip auto-upgrade");
+        return Ok(());
+    }
+
+    tracing::info!("=== Auto-Upgrade START ===");
+
+    // Reset session
+    {
+        let mut session = bot.auto_upgrade_session.borrow_mut();
+        session.gear_up_done = false;
+        session.found_new_upgrade = false;
+    }
+
+    // 1. Goblin Builder check (main screen)
+    {
+        let screen = bot.capture.capture(None).await?;
+        if is_goblin_builder(&screen, &bot.auto_upgrade_roi).await {
+            tracing::info!("Goblin Builder badge terdeteksi, handle apprentice");
+            if open_main_builder(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.auto_upgrade_roi,
+            )
+            .await?
+            {
+                check_builder_apprentice(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                    &bot.auto_upgrade_assets,
+                    &bot.auto_upgrade_roi,
+                    &config,
+                )
+                .await?;
+                close_builder_menu(&*bot.emulator, &bot.auto_upgrade_roi).await?;
+            }
+            tracing::info!("=== Auto-Upgrade DONE (goblin) ===");
+            return Ok(());
+        }
+    }
+
+    // 2. Refresh village report
+    let report = refresh_village_report(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        bot.auto_upgrade_ocr.borrow_mut(),
+    )
+    .await?;
+    let (mut gold, mut elixir, mut dark) = (report.gold, report.elixir, report.dark);
+    let (mut free_builders, mut _total_builders) = (report.free_builders, report.total_builders);
+    tracing::info!(
+        "Village report: G{} E{} D{} builders {}/{}",
+        gold,
+        elixir,
+        dark,
+        free_builders,
+        _total_builders
+    );
+
+    // 3. Open builder menu
+    if !open_main_builder(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.auto_upgrade_roi,
+    )
+    .await?
+    {
+        tracing::warn!("Gagal membuka builder menu, abort auto-upgrade");
+        return Ok(());
+    }
+
+    // 4. Wall Reserve Check
+    let mut low_cost_mode = false;
+    let mut skip_1st = false;
+    if config.use_wall_reserve_builder && free_builders == 1 && config.upgrade_wall_save_builder {
+        let screen = bot.capture.capture(None).await?;
+        let over_one_day = is_least_upgrade_time_over_one_day(
+            &screen,
+            &mut *bot.auto_upgrade_ocr.borrow_mut(),
+            &bot.auto_upgrade_roi,
+        )
+        .await;
+        if over_one_day {
+            low_cost_mode = true;
+            skip_1st = true;
+            tracing::info!("Low cost mode activated (wall reserve)");
+        }
+    }
+
+    // 5. Check builder apprentice
+    check_builder_apprentice(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.auto_upgrade_assets,
+        &bot.auto_upgrade_roi,
+        &config,
+    )
+    .await?;
+
+    // 6. 2nd Goblin hat check when free == 1
+    if free_builders == 1 {
+        let screen = bot.capture.capture(None).await?;
+        if is_second_goblin_hat(&screen, &bot.auto_upgrade_roi).await {
+            tracing::info!("2nd Goblin Builder hat terdeteksi");
+        }
+    }
+
+    // 7. Check builder potion if free == 0, lalu refresh report hanya jika potion dicek
+    if free_builders == 0 {
+        check_builder_potion(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &mut *bot.auto_upgrade_ocr.borrow_mut(),
+            &bot.auto_upgrade_roi,
+            &config,
+        )
+        .await?;
+
+        if config.use_builder_potion {
+            let report = refresh_village_report(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                bot.auto_upgrade_ocr.borrow_mut(),
+            )
+            .await?;
+            gold = report.gold;
+            elixir = report.elixir;
+            dark = report.dark;
+            free_builders = report.free_builders;
+            _total_builders = report.total_builders;
+        }
+    }
+
+    // 8. Verify can_use_builder & minimum gold
+    if !can_use_builder(free_builders as i32, &config) || gold < config.smart_min_gold {
+        tracing::warn!("Builder/resource tidak cukup, abort");
+        close_builder_menu(&*bot.emulator, &bot.auto_upgrade_roi).await?;
+        return Ok(());
+    }
+
+    // 9. Check TH in upgrade progress
+    {
+        let screen = bot.capture.capture(None).await?;
+        let th_upgrading = find_th_in_upgrade_progress(
+            &screen,
+            &mut *bot.auto_upgrade_ocr.borrow_mut(),
+            &bot.auto_upgrade_roi,
+            config.town_hall_level,
+        )
+        .await;
+        if th_upgrading && config.town_hall_level < 12 {
+            low_cost_mode = false;
+            skip_1st = false;
+            tracing::info!("TH upgrading, reset low_cost_mode");
+        }
+    }
+
+    // 10. Scroll Loop (1..=15)
+    let mut same_cost = 0u32;
+    let mut last_bottom: Option<(ResourceType, u64)> = None;
+
+    'scroll: for scroll_idx in 1..=15 {
+        if !is_bot_running(bot) {
+            tracing::warn!("Bot stopped, exit scroll loop");
+            break;
+        }
+
+        tracing::info!("--- Scroll iteration {}/15 ---", scroll_idx);
+
+        // Skip 1st scroll up
+        if scroll_idx == 1 && skip_1st {
+            tracing::info!("Skip 1st scroll (drag up)");
+            let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
+            minitouch_swipe(&bot, sx, sy_start, sx, sy_end, 300).await;
+            wait_ms(500).await;
+        }
+
+        // Find upgrade rows
+        let (candidates, bottom_cost) = find_upgrade_rows(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &bot.auto_upgrade_assets,
+            &bot.auto_upgrade_roi,
+            &mut *bot.auto_upgrade_ocr.borrow_mut(),
+            &mut *bot.auto_upgrade_session.borrow_mut(),
+            &config,
+            gold,
+            elixir,
+            dark,
+        )
+        .await?;
+
+        // SameCost detection
+        if let Some((res, cost)) = bottom_cost {
+            if let Some((last_res, last_c)) = last_bottom {
+                if res == last_res && cost == last_c {
+                    same_cost += 1;
+                    tracing::info!("SameCost detected: {} (count={})", cost, same_cost);
+                    if same_cost > 1 {
+                        tracing::info!("SameCost > 1, exit scroll loop");
+                        break;
+                    }
+                } else {
+                    same_cost = 0;
+                }
+            }
+            last_bottom = Some((res, cost));
+        }
+
+        tracing::info!("Kandidat valid: {}", candidates.len());
+
+        // Iterate candidates
+        for candidate in candidates {
+            if !is_bot_running(bot) {
+                break 'scroll;
+            }
+
+            // Skip TownHall if found_new_upgrade
+            if is_town_hall(&candidate.name) && bot.auto_upgrade_session.borrow().found_new_upgrade
+            {
+                tracing::info!("Skip TownHall (found_new_upgrade=true)");
+                continue;
+            }
+
+            // Skip high cost if low_cost_mode
+            if low_cost_mode && candidate.cost > 500_000 {
+                tracing::info!(
+                    "Skip {} (cost {} > 500k, low_cost_mode)",
+                    candidate.name,
+                    candidate.cost
+                );
+                continue;
+            }
+
+            // Skip Essential if chk_rush_th
+            if config.chk_rush_th && candidate.category == UpgradeCategory::Essential {
+                tracing::info!("Skip Essential (chk_rush_th)");
+                continue;
+            }
+
+            // Check resource
+            if !check_resource_for_upgrade(&candidate, gold, elixir, dark, &config) {
+                tracing::info!("Resource tidak cukup untuk {}", candidate.name);
+                continue;
+            }
+
+            tracing::info!(
+                "UPGRADE: {} (cost={}, score={:?}, cat={:?})",
+                candidate.name,
+                candidate.cost,
+                candidate.score,
+                candidate.category
+            );
+
+            let success = do_upgrade(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &candidate,
+                &bot.auto_upgrade_assets,
+                &bot.auto_upgrade_roi,
+                &config,
+                bot.auto_upgrade_session.borrow_mut(),
+            )
+            .await?;
+
+            if success {
+                apply_upgrade_cost(
+                    candidate.resource,
+                    candidate.cost,
+                    &mut gold,
+                    &mut elixir,
+                    &mut dark,
+                    &mut free_builders,
+                );
+                tracing::info!(
+                    "Sisa resource estimasi: G{} E{} D{}, free_builders={}",
+                    gold,
+                    elixir,
+                    dark,
+                    free_builders
+                );
+
+                if !can_use_builder(free_builders as i32, &config) || gold < config.smart_min_gold {
+                    tracing::info!("Builder/resource habis setelah upgrade, berhenti");
+                    break 'scroll;
+                }
+
+                // Masih ada builder tersisa: buka ulang menu builder & scan dari atas lagi
+                wait_ms(500).await;
+                if !open_main_builder(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                    &bot.auto_upgrade_roi,
+                )
+                .await?
+                {
+                    tracing::warn!("Gagal buka ulang builder menu setelah upgrade, break");
+                    break 'scroll;
+                }
+                same_cost = 0;
+                last_bottom = None;
+                continue 'scroll;
+            }
+            
+            if config.test_mode {
+                tracing::info!("[TEST MODE] Pilih kandidat selesai, berhenti sebelum upgrade.");
+                break 'scroll;
+            }
+        }
+
+        // Drag builder list up if needed (scroll down for next iteration)
+        if scroll_idx < 15 {
+            let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
+            minitouch_swipe(&bot, sx, sy_start, sx, sy_end, 300).await;
+            wait_ms(800).await;
+        }
+    }
+
+    // 11. Close & cleanup
+    close_builder_menu(&*bot.emulator, &bot.auto_upgrade_roi).await?;
+
+    // Final village report
+    refresh_village_report(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        bot.auto_upgrade_ocr.borrow_mut(),
+    )
+    .await?;
+
+    tracing::info!("=== Auto-Upgrade COMPLETE ===");
+    Ok(())
+}
+
+#[inline]
+fn apply_upgrade_cost(
+    resource: ResourceType,
+    cost: u32,
+    gold: &mut u64,
+    elixir: &mut u64,
+    dark: &mut u64,
+    free_builders: &mut u32,
+) {
+    let c = cost as u64;
+    match resource {
+        ResourceType::Gold => *gold = gold.saturating_sub(c),
+        ResourceType::Elixir => *elixir = elixir.saturating_sub(c),
+        ResourceType::DarkElixir => *dark = dark.saturating_sub(c),
+        _ => {}
+    }
+    *free_builders = free_builders.saturating_sub(1);
+}
+
+/// Helper wait.
+#[inline]
+async fn wait_ms(ms: u64) {
+    sleep(Duration::from_millis(ms)).await;
+}
