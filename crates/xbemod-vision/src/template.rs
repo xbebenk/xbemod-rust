@@ -450,23 +450,21 @@ impl TemplateMatcher {
         needle: &Template,
         region: (i32, i32, i32, i32),
     ) -> Vec<Match> {
-        let (x0, y0, x1, y1) = region;
-        let x0 = x0.max(0) as u32;
-        let y0 = y0.max(0) as u32;
-        let x1 = (x1.max(0) as u32).min(haystack.width());
-        let y1 = (y1.max(0) as u32).min(haystack.height());
-        if x1 <= x0 || y1 <= y0 {
-            return Vec::new();
-        }
-        let sub = image::imageops::crop_imm(haystack, x0, y0, x1 - x0, y1 - y0).to_image();
-        self.find_all(&sub, needle)
-            .into_iter()
-            .map(|mut m| {
-                m.x += x0 as i32;
-                m.y += y0 as i32;
-                m
-            })
-            .collect()
+        const DUPLICATE_Y_DISTANCE: i32 = 10;
+
+        let mut matches = find_all_single_scale_region(
+            haystack,
+            needle,
+            region,
+            self.min_confidence,
+        );
+
+        remove_duplicates_by_y(
+            &mut matches,
+            DUPLICATE_Y_DISTANCE,
+        );
+
+        matches
     }
 
     /// Match at multiple scales without NMS (returns raw results).
@@ -482,6 +480,149 @@ impl TemplateMatcher {
         }
         all
     }
+}
+
+/// Find all template matches in a region using scale 1.0 only.
+fn find_all_single_scale_region(
+    haystack: &Image,
+    needle: &Template,
+    region: (i32, i32, i32, i32),
+    min_confidence: f32,
+) -> Vec<Match> {
+    let (x0, y0, x1, y1) = region;
+
+    let x0 = x0.max(0) as u32;
+    let y0 = y0.max(0) as u32;
+    let x1 = (x1.max(0) as u32).min(haystack.width());
+    let y1 = (y1.max(0) as u32).min(haystack.height());
+
+    let (n_w, n_h) = needle.image.dimensions();
+
+    if n_w == 0 || n_h == 0 || x1 <= x0 || y1 <= y0 {
+        return Vec::new();
+    }
+
+    if x1 - x0 < n_w || y1 - y0 < n_h {
+        return Vec::new();
+    }
+
+    let cache = HaystackCache::new(haystack);
+
+    let nw = n_w as usize;
+    let nh = n_h as usize;
+    let area = (nw * nh) as f64;
+
+    // Prepare grayscale template.
+    let needle_raw = needle.image.as_raw();
+    let mut needle_gray = Vec::with_capacity(nw * nh);
+    let mut needle_sum = 0.0f64;
+
+    for px in needle_raw.chunks_exact(4) {
+        let luma =
+            0.2126 * px[0] as f32
+            + 0.7152 * px[1] as f32
+            + 0.0722 * px[2] as f32;
+
+        needle_gray.push(luma);
+        needle_sum += luma as f64;
+    }
+
+    let needle_mean = (needle_sum / area) as f32;
+
+    let mut needle_norm_sq = 0.0f64;
+
+    for value in &mut needle_gray {
+        *value -= needle_mean;
+
+        let v = *value as f64;
+        needle_norm_sq += v * v;
+    }
+
+    let needle_norm = needle_norm_sq.sqrt();
+
+    if needle_norm < 1e-6 {
+        return Vec::new();
+    }
+
+    let max_x = (x1 - n_w) as usize;
+    let max_y = (y1 - n_h) as usize;
+
+    let start_x = x0 as usize;
+    let start_y = y0 as usize;
+
+    let hay_width = cache.width;
+
+    let mut matches = Vec::new();
+
+    // Exhaustive scan: check every valid position in the ROI.
+    for y in start_y..=max_y {
+        for x in start_x..=max_x {
+            let (sum_x, sum_x2) = cache.sat.query(x, y, nw, nh);
+
+            let x_var =
+                (sum_x2 - (sum_x * sum_x) / area).max(0.0);
+
+            if x_var < 1e-6 {
+                continue;
+            }
+
+            let mut sum_xy = 0.0f32;
+            let mut hay_index = y * hay_width + x;
+            let mut needle_index = 0;
+
+            for _ in 0..nh {
+                let hay_slice =
+                    &cache.gray_f32[hay_index..hay_index + nw];
+
+                let needle_slice =
+                    &needle_gray[needle_index..needle_index + nw];
+
+                sum_xy += dot_product_f32(hay_slice, needle_slice);
+
+                hay_index += hay_width;
+                needle_index += nw;
+            }
+
+            let denominator = x_var.sqrt() * needle_norm;
+
+            let confidence =
+                ((sum_xy as f64) / denominator).clamp(-1.0, 1.0) as f32;
+
+            if confidence >= min_confidence {
+                matches.push(Match {
+                    x: x as i32,
+                    y: y as i32,
+                    w: n_w,
+                    h: n_h,
+                    confidence,
+                    scale: 1.0,
+                });
+            }
+        }
+    }
+
+    matches
+}
+
+/// Remove duplicate matches based on their Y coordinates.
+/// Behavior follows AutoIt's RemoveDupCNX().
+fn remove_duplicates_by_y(
+    matches: &mut Vec<Match>,
+    distance: i32,
+) {
+    matches.sort_by_key(|m| m.y);
+
+    let mut filtered = Vec::with_capacity(matches.len());
+    let mut tmp_coord = 0i32;
+
+    for candidate in matches.drain(..) {
+        if candidate.y >= tmp_coord + distance {
+            tmp_coord = candidate.y + distance;
+            filtered.push(candidate);
+        }
+    }
+
+    *matches = filtered;
 }
 
 /// Scale a template by a factor (zero-copy saat scale == 1.0).

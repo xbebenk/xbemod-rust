@@ -29,7 +29,7 @@ use xbemod_emulator::{
     set_font_scale, set_renderer, set_resolution, set_window, stop_instance, EmulatorState,
     RendererMode,
 };
-use xbemod_vision::{SharedFolderCapture, SymbolOcr};
+use xbemod_vision::{SharedFolderCapture, SymbolOcr, Template, TemplateMatcher};
 mod commands;
 mod setup;
 
@@ -149,6 +149,9 @@ enum Commands {
     /// Test builder upgrade flow: open builder menu -> search upgrade -> click upgrade -> stop.
     #[command(name = "test-upgrade-flow")]
     TestUpgradeFlow,
+    /// Detect all account splitters in the Switch Account screen.
+    #[command(name = "test-account-detection")]
+    TestAccountDetection,
 }
 
 /// Hanya membuat Tokio runtime untuk subcommand async agar GUI & perintah sync
@@ -251,6 +254,13 @@ fn main() -> Result<()> {
         }
         Commands::TestUpgradeFlow => {
             block_on_async(commands::test_upgrade_flow_cmd(cli.profile, cli.profiles_dir, cli.instance))
+        }
+        Commands::TestAccountDetection => {
+            block_on_async(test_account_detection_cmd(
+                cli.profile,
+                cli.profiles_dir,
+                cli.instance,
+            ))
         }
     }
 }
@@ -761,5 +771,56 @@ async fn find_tree_cmd(
         "findtree: scenery={} at ({},{}) conf={:.3}",
         scenery, tree.x, tree.y, tree.confidence
     );
+    Ok(())
+}
+
+/// Test detection of all Switch Account splitters.
+async fn test_account_detection_cmd(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+) -> Result<()> {
+    // Capture screenshot.
+    let screen = crate::setup::capture_fresh_screen(
+        profile_name,
+        profiles_dir,
+        instance_override,
+    )
+    .await?;
+
+    // Load splitter template.
+    let template_path =
+        PathBuf::from("assets/templates/switchaccount/splitter.png");
+
+    let template = Template::load(&template_path)?;
+
+    // Create matcher.
+    let matcher = TemplateMatcher::default();
+
+    // ROI: x=860, y=420, width=50, height=270.
+    let region = (860, 420, 910, 690);
+
+    // Detect all splitters.
+    let matches = matcher.find_all_region(
+        &screen,
+        &template,
+        region,
+    );
+
+    println!("\n== Switch Account Detection ==");
+    println!("Template: {}", template_path.display());
+    println!("ROI: {:?}", region);
+    println!("Total matches: {}", matches.len());
+
+    for (i, m) in matches.iter().enumerate() {
+        println!(
+            "Match {:02}: x={} y={} confidence={:.4}",
+            i + 1,
+            m.x,
+            m.y,
+            m.confidence,
+        );
+    }
+
     Ok(())
 }
