@@ -6,6 +6,7 @@
 //! builder count, then read gold/elixir/dark-elixir/gems.
 
 use std::path::Path;
+use num_format::{Locale, ToFormattedString};
 use std::time::Duration;
 use xbemod_common::Result;
 use xbemod_emulator::EmulatorControl;
@@ -62,7 +63,7 @@ impl Default for VillageConfig {
             )),
             font_resources: "coc-ms".to_string(),
             font_builders: "coc-Builders".to_string(),
-            invert: true,
+            invert: false,
             tolerance: 20,
         }
     }
@@ -263,13 +264,14 @@ pub async fn run_village_report(
     };
 
     tracing::info!(
-        "Village report: [G]{} [E]{} [D]{} [GEM]{} builders {}/{}",
-        report.gold,
-        report.elixir,
-        report.dark,
-        report.gems,
+        "Village report: [G] {} [E] {} [D] {} [GEM] {} builders {}/{} (ok={})",
+        report.gold.to_formatted_string(&Locale::id),
+        report.elixir.to_formatted_string(&Locale::id),
+        report.dark.to_formatted_string(&Locale::id),
+        report.gems.to_formatted_string(&Locale::id),
         report.free_builders,
-        report.total_builders
+        report.total_builders,
+        report.ok
     );
 
     Ok(report)

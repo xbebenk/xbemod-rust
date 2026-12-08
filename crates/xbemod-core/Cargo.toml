@@ -5,6 +5,7 @@ description = "Bot logic: village, army, attack, search, config, scheduler"
 edition.workspace = true
 
 [dependencies]
+num-format = "0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

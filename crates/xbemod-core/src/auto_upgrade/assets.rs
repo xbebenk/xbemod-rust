@@ -29,6 +29,7 @@ pub struct AutoUpgradeAssets {
     pub builder_potion: Option<Template>,
     pub apprentice_available: Option<Template>,
     pub apprentice_assign: Option<Template>,
+    pub least_time_d: Option<Template>,
 }
 
 impl AutoUpgradeAssets {
@@ -64,6 +65,7 @@ impl AutoUpgradeAssets {
         assets.builder_potion = load_one("dialogs/builder_potion.png");
         assets.apprentice_available = load_one("dialogs/apprentice_available.png");
         assets.apprentice_assign = load_one("dialogs/apprentice_assign.png");
+        assets.least_time_d = load_one("menu/least_time_d.png");
 
         let res_files = [
             (ResourceType::Gold, "resources/res_gold.png"),

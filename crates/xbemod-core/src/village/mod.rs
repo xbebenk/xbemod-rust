@@ -77,17 +77,46 @@ pub async fn zoomout(bot: &mut Bot) -> Result<()> {
 /// type (gold/elixir/dark) find all template matches, keep only those inside the
 /// diamond, and tap the highest-confidence one (one per type, no double click).
 pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
     let screen = bot.capture.capture(None).await?;
 
-    // Diamond referensi (1080x760) untuk menyaring false-positive di UI luar desa.
-    let vs = get_village_size(&screen);
-    let diamond = match vs.diamond {
+    // Pakai diamond cache hasil converge_view jika sudah ada; hitung hanya jika belum ada.
+    let diamond = match bot.village_diamond {
         Some(d) => d,
         None => {
-            tracing::warn!("collect: diamond tidak diketahui, batalkan collect");
-            return Ok(());
+            let vs = get_village_size(&screen);
+            match vs.diamond {
+                Some(d) => {
+                    bot.village_diamond = Some(d);
+                    d
+                }
+                None => {
+                    tracing::warn!("collect: diamond tidak diketahui, batalkan collect");
+                    return Ok(());
+                }
+            }
         }
     };
+
+    let (left, right, top, bottom) = diamond;
+    let rx0 = left.max(0);
+    let ry0 = top.max(0);
+    let rx1 = right.min(screen.width() as i32);
+    let ry1 = bottom.min(screen.height() as i32);
+    if rx1 <= rx0 || ry1 <= ry0 {
+        tracing::warn!("collect: batas diamond tidak valid {:?}", diamond);
+        return Ok(());
+    }
+    let roi_img = image::imageops::crop_imm(
+        &screen,
+        rx0 as u32,
+        ry0 as u32,
+        (rx1 - rx0) as u32,
+        (ry1 - ry0) as u32,
+    )
+    .to_image();
 
     let dir = Path::new("assets").join("templates").join("collect");
     let types = [
@@ -97,6 +126,7 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
     ];
     let matcher = TemplateMatcher {
         min_confidence: 0.80,
+        scales: vec![1.0],
         ..Default::default()
     };
 
@@ -116,24 +146,24 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
         };
 
         let pick = matcher
-            .find_all(&screen, &tmpl)
+            .find_all(&roi_img, &tmpl)
             .into_iter()
-            .filter(|m| {
+            .map(|m| {
                 let (cx, cy) = m.center();
-                is_inside_diamond(cx, cy, diamond)
+                (cx + rx0, cy + ry0, m.confidence)
             })
-            .max_by(|a, b| a.confidence.total_cmp(&b.confidence));
+            .filter(|&(cx, cy, _)| is_inside_diamond(cx, cy, diamond))
+            .max_by(|a, b| a.2.total_cmp(&b.2));
 
-        if let Some(m) = pick {
-            let (cx, cy) = m.center();
+        if let Some((cx, cy, conf)) = pick {
             tracing::info!(
                 "collect: pilih {} di ({},{}) conf={:.2}",
                 name,
                 cx,
                 cy,
-                m.confidence
+                conf
             );
-            targets.push((name.to_string(), cx, cy, m.confidence));
+            targets.push((name.to_string(), cx, cy, conf));
         } else {
             tracing::info!("collect: {} tidak ada match dalam diamond", name);
         }

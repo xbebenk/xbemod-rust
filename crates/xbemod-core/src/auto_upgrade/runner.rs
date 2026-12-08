@@ -12,6 +12,7 @@ use crate::auto_upgrade::scoring::{can_use_builder, check_resource_for_upgrade};
 use crate::auto_upgrade::vision::find_upgrade_rows;
 use crate::bot::{Bot, RunState};
 use crate::helpers::minitouch::minitouch_swipe;
+use crate::village::view::converge_view;
 use anyhow::Result;
 use std::time::Duration;
 use tokio::time::sleep;
@@ -87,7 +88,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     )
     .await?;
     let (mut gold, mut elixir, mut dark) = (report.gold, report.elixir, report.dark);
-    let (mut free_builders, mut _total_builders) = (report.free_builders, report.total_builders);
+    let (mut free_builders, _total_builders) = (report.free_builders, report.total_builders);
     tracing::info!(
         "Village report: G{} E{} D{} builders {}/{}",
         gold,
@@ -117,7 +118,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         let screen = bot.capture.capture(None).await?;
         let over_one_day = is_least_upgrade_time_over_one_day(
             &screen,
-            &mut *bot.auto_upgrade_ocr.borrow_mut(),
+            &bot.auto_upgrade_assets,
             &bot.auto_upgrade_roi,
         )
         .await;
@@ -152,26 +153,12 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         check_builder_potion(
             &*bot.emulator,
             &mut *bot.capture,
-            &mut *bot.auto_upgrade_ocr.borrow_mut(),
+            &bot.screenshot_path,
+            &bot.auto_upgrade_assets,
             &bot.auto_upgrade_roi,
             &config,
         )
         .await?;
-
-        if config.use_builder_potion {
-            let report = refresh_village_report(
-                &*bot.emulator,
-                &mut *bot.capture,
-                &bot.screenshot_path,
-                bot.auto_upgrade_ocr.borrow_mut(),
-            )
-            .await?;
-            gold = report.gold;
-            elixir = report.elixir;
-            dark = report.dark;
-            free_builders = report.free_builders;
-            _total_builders = report.total_builders;
-        }
     }
 
     // 8. Verify can_use_builder & minimum gold
@@ -373,6 +360,18 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         bot.auto_upgrade_ocr.borrow_mut(),
     )
     .await?;
+
+    // Zoom out kembali ke posisi normal (pastikan bot masih running)
+    if is_bot_running(bot) {
+        // Sesuaikan nilai (max_iters, tol, zmin, zmax) dengan yang biasa kamu pakai saat memanggil converge_view
+        let res = converge_view(bot, 6, 25, 0.9, 1.2, false).await?;
+        tracing::info!(
+            "Post-upgrade converge_view: success={} zoom={:.3} reason={}",
+            res.success,
+            res.zoom,
+            res.reason
+        );
+    }
 
     tracing::info!("=== Auto-Upgrade COMPLETE ===");
     Ok(())

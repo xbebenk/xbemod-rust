@@ -5,6 +5,7 @@ description = "xbeMod Clash of Clans bot - main binary"
 edition.workspace = true
 
 [dependencies]
+num-format = "0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

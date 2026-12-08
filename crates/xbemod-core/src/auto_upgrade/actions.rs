@@ -67,11 +67,6 @@ pub async fn refresh_village_report(
     screenshot_path: &std::path::Path,
     mut ocr: RefMut<'_, SymbolOcr>,
 ) -> Result<VillageReport> {
-    let prev_conf = ocr.min_confidence;
-    let prev_invert = ocr.invert;
-    ocr.min_confidence = 0.5;
-    ocr.invert = true;
-
     let screen_cfg = crate::screen::CoCScreenConfig::default();
     let res = run_village_report(
         emulator,
@@ -85,8 +80,6 @@ pub async fn refresh_village_report(
     )
     .await;
 
-    ocr.min_confidence = prev_conf;
-    ocr.invert = prev_invert;
     Ok(res?)
 }
 
@@ -132,13 +125,29 @@ pub async fn find_th_in_upgrade_progress(
     false
 }
 
-/// Cek apakah upgrade paling cepat > 1 hari (stub).
+/// Cek apakah upgrade paling cepat > 1 hari dengan mencari template huruf `'d'`
+/// di area waktu baris upgrade paling atas (`roi.least_upgrade_time`).
 pub async fn is_least_upgrade_time_over_one_day(
-    _screen: &Image,
-    _ocr: &mut SymbolOcr,
-    _roi: &AutoUpgradeRoiConfig,
+    screen: &Image,
+    assets: &AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
 ) -> bool {
-    false
+    let Some(d_tpl) = &assets.least_time_d else {
+        tracing::warn!("is_least_upgrade_time_over_one_day: template menu/least_time_d.png belum dimuat");
+        return false;
+    };
+
+    let matched = match_in_rect(screen, d_tpl, rect_bounds(roi.least_upgrade_time), 0.85);
+    if let Some(m) = &matched {
+        tracing::debug!(
+            "Least upgrade time > 1 hari ('d' ditemukan di ({}, {}) {}x{})",
+            m.x,
+            m.y,
+            m.w,
+            m.h
+        );
+    }
+    matched.is_some()
 }
 
 /// Do Gear Up (klik gear badge region, set session.gear_up_done=true).
@@ -238,7 +247,8 @@ pub async fn do_upgrade(
 pub async fn check_builder_potion(
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
-    ocr: &mut SymbolOcr,
+    screenshot_path: &Path,
+    assets: &AutoUpgradeAssets,
     roi: &AutoUpgradeRoiConfig,
     config: &AutoUpgradeConfig,
 ) -> Result<()> {
@@ -246,8 +256,9 @@ pub async fn check_builder_potion(
         return Ok(());
     }
 
-    let screen = capture.capture(None).await?;
-    if !is_least_upgrade_time_over_one_day(&screen, ocr, roi).await {
+    let screen = grab_screen(emulator, capture, screenshot_path).await?;
+    if !is_least_upgrade_time_over_one_day(&screen, assets, roi).await {
+        tracing::info!("Skip Builder Potion: least upgrade time <= 1 hari");
         return Ok(());
     }
 

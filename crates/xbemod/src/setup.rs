@@ -8,7 +8,7 @@ use xbemod_core::auto_upgrade::assets::AutoUpgradeAssets;
 use xbemod_core::{Bot, CoCScreenConfig};
 use xbemod_emulator::{
     build_control, check_shared_folder, detect_mumu_paths, ensure_app_foreground, launch_mumu,
-    resolve_shared_folder, MuMuPaths, EmulatorControl,
+    resolve_shared_folder, EmulatorControl, MuMuPaths,
 };
 use xbemod_vision::{Image, ScreenCapture, SharedFolderCapture, SymbolOcr};
 
@@ -48,6 +48,7 @@ pub fn load_ocr_fonts_into(ocr: &mut SymbolOcr) -> Result<()> {
     ocr.load_font("coc-Builders", &fonts.coc_builders)?;
     ocr.load_font("coc-upgrademenu-name", &fonts.coc_upgrademenu_name)?;
     ocr.load_font("coc-upgrademenu-cost", &fonts.coc_upgrademenu_cost)?;
+    ocr.min_confidence = 0.60;
     Ok(())
 }
 
@@ -89,13 +90,22 @@ pub async fn prepare_app_and_shared(
     Ok((package, shared, screenshot_path))
 }
 
-/// Setup a Bot (launch/foreground app, shared folder, capture) for one-shot commands.
-/// Also loads auto-upgrade assets and OCR fonts.
-pub async fn setup_bot(
+struct ConnectedInstance {
+    profile: Profile,
+    paths: MuMuPaths,
+    index: u32,
+    serial: String,
+    package: String,
+    screenshot_path: PathBuf,
+    emulator: Box<dyn EmulatorControl>,
+    capture: SharedFolderCapture,
+}
+
+async fn connect_instance(
     profile_name: String,
     profiles_dir: PathBuf,
     instance_override: Option<String>,
-) -> Result<Bot> {
+) -> Result<ConnectedInstance> {
     let (profile, paths, index, instance_str) =
         resolve_target(profile_name, profiles_dir, instance_override).await?;
     let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
@@ -108,11 +118,34 @@ pub async fn setup_bot(
     );
     let capture = SharedFolderCapture::new(shared);
 
-    let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
-    bot.adb_path = paths.adb;
-    bot.serial = info.serial;
-    bot.package = package;
-    bot.screenshot_path = screenshot_path;
+    Ok(ConnectedInstance {
+        profile,
+        paths,
+        index,
+        serial: info.serial,
+        package,
+        screenshot_path,
+        emulator: Box::new(emulator),
+        capture,
+    })
+}
+
+/// Setup a Bot (launch/foreground app, shared folder, capture) for one-shot commands.
+/// Also loads auto-upgrade assets and OCR fonts.
+pub async fn setup_bot(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+) -> Result<Bot> {
+    let conn = connect_instance(profile_name, profiles_dir, instance_override).await?;
+
+    let mut bot = Bot::new(conn.profile, conn.emulator, Box::new(conn.capture));
+    bot.adb_path = conn.paths.adb.clone();
+    bot.mumu_paths = Some(conn.paths);
+    bot.instance_index = Some(conn.index);
+    bot.serial = conn.serial;
+    bot.package = conn.package;
+    bot.screenshot_path = conn.screenshot_path;
     bot.screen_cfg = CoCScreenConfig::default();
     bot.minitouch_path = PathBuf::from("tools").join("minitouch").join("minitouch");
 
@@ -131,17 +164,7 @@ pub async fn capture_fresh_screen(
     profiles_dir: PathBuf,
     instance_override: Option<String>,
 ) -> Result<Image> {
-    let (profile, paths, index, instance_str) =
-        resolve_target(profile_name, profiles_dir, instance_override).await?;
-    let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
-    let (_package, shared, screenshot_path) =
-        prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
-
-    let emulator = build_control(&paths, &info).with_touch_backend(
-        to_touch_backend(profile.config.general.input_mode),
-        "tools/minitouch/minitouch",
-    );
-    emulator.take_screenshot(&screenshot_path).await?;
-    let mut capture = SharedFolderCapture::new(shared);
-    Ok(capture.capture(None).await?)
+    let mut conn = connect_instance(profile_name, profiles_dir, instance_override).await?;
+    conn.emulator.take_screenshot(&conn.screenshot_path).await?;
+    Ok(conn.capture.capture(None).await?)
 }

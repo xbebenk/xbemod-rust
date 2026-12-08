@@ -2,8 +2,12 @@
 //!
 //! Orchestrates the main loop using VisionSystem + EmulatorControl.
 
+use crate::auto_upgrade::runner::run_auto_upgrade;
 use crate::screen::{wait_main_screen, CoCScreenConfig};
 use crate::state::BotState;
+use crate::village::collect_resources;
+use crate::village::report::{run_village_report, VillageConfig};
+use crate::village::view::converge_view;
 use anyhow::Result;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -11,7 +15,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use xbemod_common::{BotConfig, Profile};
 use xbemod_emulator::app::{get_pid, is_foreground, launch_app};
-use xbemod_emulator::EmulatorControl;
+use xbemod_emulator::{
+    build_control, detect_settings, launch_mumu, EmulatorControl, EmulatorState, MuMuPaths,
+    TouchBackend,
+};
 use xbemod_vision::{ScreenCapture, SymbolOcr, TemplateMatcher};
 
 /// Runtime control state shared with the CLI/GUI to drive the bot loop.
@@ -58,9 +65,42 @@ pub struct Bot {
     pub auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig,
     /// Auto-Upgrade session state (RefCell for interior mutability).
     pub auto_upgrade_session: RefCell<crate::auto_upgrade::models::UpgradeSession>,
+    /// Optional MuMu paths for emulator-level health check & recovery.
+    pub mumu_paths: Option<MuMuPaths>,
+    /// Optional MuMu instance index for emulator-level health check & recovery.
+    pub instance_index: Option<u32>,
+    /// Whether the village view should be zoomed-out/centered before acting.
+    pub needs_converge: bool,
+    /// Cooldown trackers for periodic village tasks.
+    pub last_collect: Option<Instant>,
+    pub last_upgrade_check: Option<Instant>,
+    pub cycle_interval: Duration,
+    pub collect_interval: Duration,
+    pub upgrade_interval: Duration,
+    /// Cached village diamond (left, right, top, bottom) dari scenery hasil converge_view.
+    pub village_diamond: Option<(i32, i32, i32, i32)>,
 }
 
 impl Bot {
+    #[inline]
+    fn run_state(&self) -> RunState {
+        self.control
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(RunState::Stopped)
+    }
+
+    /// Jika bot sedang Paused/Stopped, kembalikan `Some(should_continue)`
+    /// untuk keluar lebih awal dari `main_loop_iteration`.
+    #[inline]
+    fn check_abort(&self) -> Option<bool> {
+        match self.run_state() {
+            RunState::Running => None,
+            RunState::Paused => Some(true),
+            RunState::Stopped => Some(false),
+        }
+    }
+
     /// Create a new Bot from a loaded profile.
     pub fn new(
         profile: Profile,
@@ -88,7 +128,69 @@ impl Bot {
             auto_upgrade_assets: crate::auto_upgrade::assets::AutoUpgradeAssets::default(),
             auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig::default(),
             auto_upgrade_session: RefCell::new(crate::auto_upgrade::models::UpgradeSession::default()),
+            mumu_paths: None,
+            instance_index: None,
+            needs_converge: true,
+            last_collect: None,
+            last_upgrade_check: None,
+            cycle_interval: Duration::from_secs(30),
+            collect_interval: Duration::from_secs(600),
+            upgrade_interval: Duration::from_secs(300),
+            village_diamond: None,
         }
+    }
+
+    
+
+    /// Ensure emulator and game are both running, focused, and on a usable screen.
+    pub async fn ensure_ready(&mut self) -> Result<()> {
+        if let (Some(paths), Some(index)) = (self.mumu_paths.clone(), self.instance_index) {
+            let emu_running = match detect_settings(&paths, index).await {
+                Ok(s) => s.state == EmulatorState::Running,
+                Err(_) => false,
+            };
+            if !emu_running {
+                self.recover_emulator(&paths, index).await?;
+            }
+        }
+
+        if let Err(e) = self.ensure_game_alive().await {
+            if let (Some(paths), Some(index)) = (self.mumu_paths.clone(), self.instance_index) {
+                tracing::warn!("ensure_game_alive gagal ({}), mencoba recover emulator...", e);
+                self.recover_emulator(&paths, index).await?;
+                self.ensure_game_alive().await?;
+            } else {
+                return Err(e);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Relaunch MuMu instance and rebuild the emulator controller.
+    async fn recover_emulator(&mut self, paths: &MuMuPaths, index: u32) -> Result<()> {
+        tracing::warn!(
+            "Emulator instance {} tidak aktif; mencoba launch ulang...",
+            index
+        );
+        let info = launch_mumu(paths, index, self.config.general.auto_launch).await?;
+        self.serial = info.serial.clone();
+
+        let touch_backend = match self.config.general.input_mode {
+            xbemod_common::InputMode::Minitouch => TouchBackend::Minitouch,
+            xbemod_common::InputMode::LegacyAdb => TouchBackend::LegacyAdb,
+        };
+        let minitouch = if self.minitouch_path.as_os_str().is_empty() {
+            "tools/minitouch/minitouch".to_string()
+        } else {
+            self.minitouch_path.to_string_lossy().into_owned()
+        };
+        self.emulator = Box::new(
+            build_control(paths, &info).with_touch_backend(touch_backend, &minitouch),
+        );
+        self.needs_converge = true;
+        self.village_diamond = None;
+        Ok(())
     }
 
     /// Ensure the game is running and in the foreground; recover if not.
@@ -126,6 +228,8 @@ impl Bot {
             Duration::from_secs(120),
         )
         .await?;
+        self.needs_converge = true;
+        self.village_diamond = None;
         Ok(())
     }
 
@@ -141,7 +245,7 @@ impl Bot {
             match run_state {
                 RunState::Stopped => break,
                 RunState::Paused => {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
                     continue;
                 }
                 RunState::Running => {}
@@ -152,12 +256,12 @@ impl Bot {
                     if !should_continue {
                         break;
                     }
+                    self.sleep_responsive(self.cycle_interval).await;
                 }
                 Err(e) => {
                     tracing::error!("Main loop error: {}", e);
                     self.state = BotState::Error(e.to_string());
-                    // Brief backoff before retrying
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    self.sleep_responsive(Duration::from_secs(5)).await;
                 }
             }
         }
@@ -167,70 +271,120 @@ impl Bot {
         Ok(())
     }
 
+    async fn sleep_responsive(&self, total: Duration) {
+        let step = Duration::from_millis(500);
+        let deadline = Instant::now() + total;
+        while Instant::now() < deadline {
+            if !matches!(*self.control.lock().unwrap(), RunState::Running) {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            tokio::time::sleep(remaining.min(step)).await;
+        }
+    }
+
     /// Single iteration of the main loop.
     async fn main_loop_iteration(&mut self) -> Result<bool> {
-        // Always verify the game is alive and focused before looking at the screen.
-        self.ensure_game_alive().await?;
-
-        // 1. Capture screen via emulator ADB and save to shared folder
-        let shared_path = self
-            .config
-            .general
-            .shared_folder_path
-            .clone()
-            .unwrap_or_else(|| std::path::PathBuf::from("C:\\Users\\xbe\\Documents\\MuMuSharedFolder"))
-            .join("screenshot.png");
-        self.emulator.take_screenshot(&shared_path).await?;
-
-        // 2. Capture (read) the screen from shared folder
-        let screen = self.capture.capture(None).await?;
-
-        // 2. Detect current game state (main screen, village, attack, etc.)
-        let state = self.detect_state(&screen).await?;
-
-        // 3. Dispatch based on state
-        match state {
-            GameState::MainScreen => self.handle_main_screen(&screen).await?,
-            GameState::Village => self.handle_village(&screen).await?,
-            GameState::Attacking => self.handle_attack(&screen).await?,
-            GameState::Searching => self.handle_search(&screen).await?,
-            GameState::Unknown => {
-                tracing::warn!("Unknown game state, waiting...");
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
+        // 1. Pastikan emulator & CoC aktif
+        self.ensure_ready().await?;
+        if let Some(cont) = self.check_abort() {
+            return Ok(cont);
         }
 
-        Ok(true)
-    }
+        anyhow::ensure!(
+            !self.screenshot_path.as_os_str().is_empty(),
+            "screenshot_path belum diset pada Bot"
+        );
 
-    /// Detect the current game state from the screen.
-    async fn detect_state(&self, _screen: &xbemod_vision::Image) -> Result<GameState> {
-        // Placeholder: use template matching to detect UI elements
-        Ok(GameState::Unknown)
-    }
-
-    async fn handle_main_screen(&mut self, _screen: &xbemod_vision::Image) -> Result<()> {
-        tracing::debug!("On main screen");
+        // 2. Pastikan berada di main screen (menutup popup jika ada)
+        wait_main_screen(
+            &*self.emulator,
+            &mut *self.capture,
+            &self.screenshot_path,
+            &self.screen_cfg,
+            Duration::from_secs(120),
+        )
+        .await?;
         self.state = BotState::OnMainScreen;
-        Ok(())
-    }
+        if let Some(cont) = self.check_abort() {
+            return Ok(cont);
+        }
 
-    async fn handle_village(&mut self, _screen: &xbemod_vision::Image) -> Result<()> {
-        tracing::debug!("In village");
-        self.state = BotState::InVillage;
-        Ok(())
-    }
+        // 3. Zoom-out & center kamera saat baru start atau habis restart game
+        if self.needs_converge {
+            tracing::info!("Menyesuaikan kamera desa (zoomout & center)...");
+            let res = converge_view(self, 6, 25, 0.9, 1.2, false).await?;
+            tracing::info!(
+                "converge_view: success={} zoom={:.3} centered={} reason={}",
+                res.success,
+                res.zoom,
+                res.centered,
+                res.reason
+            );
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+            if !res.scenery.is_empty() {
+                if let Some((_, diamond)) = crate::village::scenery::get_scenery_ref(&res.scenery)
+                    .map(crate::village::scenery::resolve_ref_1080)
+                {
+                    self.village_diamond = Some(diamond);
+                }
+            }
+            self.needs_converge = false;
+        }
 
-    async fn handle_attack(&mut self, _screen: &xbemod_vision::Image) -> Result<()> {
-        tracing::debug!("Attacking");
-        self.state = BotState::Attacking;
-        Ok(())
-    }
+        // 4. Collect resources (berdasarkan cooldown)
+        let should_collect = self
+            .last_collect
+            .map(|t| t.elapsed() >= self.collect_interval)
+            .unwrap_or(true);
+        if should_collect {
+            collect_resources(self).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+            self.last_collect = Some(Instant::now());
+        }
 
-    async fn handle_search(&mut self, _screen: &xbemod_vision::Image) -> Result<()> {
-        tracing::debug!("Searching for base");
-        self.state = BotState::Searching;
-        Ok(())
+        // 5. Village report & Auto-Upgrade (berdasarkan cooldown)
+        let should_upgrade = self
+            .last_upgrade_check
+            .map(|t| t.elapsed() >= self.upgrade_interval)
+            .unwrap_or(true);
+        if should_upgrade {
+            let report = {
+                let ocr = self.auto_upgrade_ocr.borrow();
+                run_village_report(
+                    &*self.emulator,
+                    &mut *self.capture,
+                    &self.screenshot_path,
+                    &ocr,
+                    &VillageConfig::default(),
+                    &self.screen_cfg,
+                    None,
+                    false,
+                )
+                .await?
+            };
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+
+            if self.auto_upgrade_config.enabled
+                && report.ok
+                && (report.free_builders > 0 || self.auto_upgrade_config.use_builder_potion)
+            {
+                run_auto_upgrade(self).await?;
+            }
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+            self.last_upgrade_check = Some(Instant::now());
+        }
+
+        self.last_action = Instant::now();
+        Ok(true)
     }
 }
 

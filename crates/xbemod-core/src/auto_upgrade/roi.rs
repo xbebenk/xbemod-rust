@@ -110,6 +110,8 @@ pub struct AutoUpgradeRoiConfig {
     pub apprentice_confirm_btn: (i32, i32, u32, u32),
     /// Koordinat swipe scroll daftar builder: (x, y_start, y_end).
     pub list_swipe: (i32, i32, i32),
+    /// Region teks waktu pada progress bar upgrade baris ke-1 (x, y, w, h).
+    pub least_upgrade_time: (i32, i32, u32, u32),
 }
 
 impl Default for AutoUpgradeRoiConfig {
@@ -152,6 +154,7 @@ impl Default for AutoUpgradeRoiConfig {
             keep_assign_pos: (325, 480),
             apprentice_confirm_btn: (410, 530, 270, 95),
             list_swipe: (850, 580, 250),
+            least_upgrade_time: (970, 70, 80, 30),
         }
     }
 }
