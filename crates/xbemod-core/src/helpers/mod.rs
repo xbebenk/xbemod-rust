@@ -1,9 +1,6 @@
-//! Common helper utilities for xbemod-core.
+//! Common helper utilities for xbemod-core (domain-agnostic primitives).
 
+pub mod click;
 pub mod image_search;
-pub mod input;
+pub mod minitouch;
 pub mod pixels;
-
-pub use image_search::*;
-pub use input::*;
-pub use pixels::*;

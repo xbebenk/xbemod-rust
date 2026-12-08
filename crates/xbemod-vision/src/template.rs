@@ -2,7 +2,7 @@
 //! Replaces ImgLoc SearchTile / SearchMultipleTiles / FindTile.
 
 use std::borrow::Cow;
-use crate::{Image, ImageBuf, Rect};
+use crate::{Image, ImageBuf};
 use xbemod_common::{Result, XbeModError};
 
 /// Result of a single template match.

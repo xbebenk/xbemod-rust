@@ -1,6 +1,5 @@
-//! Pixel color checking and waiting utilities.
+//! Pixel color checking, waiting, and debug drawing utilities.
 
-use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
 use anyhow::Result;
 use image::Rgba;
 use std::path::Path;
@@ -25,16 +24,6 @@ pub fn check_pixel(
     let analyzer = ColorAnalyzer::new();
     let color = Rgba([rgba.0, rgba.1, rgba.2, rgba.3]);
     analyzer.color_at(screen, x as u32, y as u32, color, tolerance)
-}
-
-/// Check if gem window is open by checking a single pixel.
-pub async fn is_gem_open(screen: &Image, roi: &AutoUpgradeRoiConfig) -> bool {
-    let (gx, gy) = roi.gem_open;
-    if gx < 0 || gy < 0 {
-        return false;
-    }
-    // Use check_pixel with appropriate tolerance
-    check_pixel(screen, (gx, gy), (255, 255, 255, 255), 10)
 }
 
 /// Wait for a specific pixel to match target color within timeout.
@@ -70,4 +59,43 @@ pub async fn grab_screen(
 ) -> Result<Image> {
     emulator.take_screenshot(screenshot_path).await?;
     Ok(capture.capture(None).await?)
+}
+
+/// Draw a rectangle outline on an RGBA image with configurable thickness.
+pub fn draw_rect(
+    img: &mut Image,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    rgba: (u8, u8, u8, u8),
+    thickness: i32,
+) {
+    let (iw, ih) = img.dimensions();
+    if iw == 0 || ih == 0 || w == 0 || h == 0 || thickness <= 0 {
+        return;
+    }
+    let color = Rgba([rgba.0, rgba.1, rgba.2, rgba.3]);
+    for t in 0..thickness {
+        for dx in 0..w {
+            for yy in [y + t, y + h as i32 - 1 - t] {
+                if yy >= 0 && (yy as u32) < ih {
+                    let xx = x + dx as i32;
+                    if xx >= 0 && (xx as u32) < iw {
+                        img.put_pixel(xx as u32, yy as u32, color);
+                    }
+                }
+            }
+        }
+        for dy in 0..h {
+            for xx in [x + t, x + w as i32 - 1 - t] {
+                if xx >= 0 && (xx as u32) < iw {
+                    let yy = y + dy as i32;
+                    if yy >= 0 && (yy as u32) < ih {
+                        img.put_pixel(xx as u32, yy as u32, color);
+                    }
+                }
+            }
+        }
+    }
 }

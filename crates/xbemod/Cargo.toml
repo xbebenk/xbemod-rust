@@ -22,7 +22,6 @@ xbemod-vision = { path = "../xbemod-vision" }
 xbemod-emulator = { path = "../xbemod-emulator" }
 xbemod-core = { path = "../xbemod-core" }
 xbemod-gui = { path = "../xbemod-gui" }
-xbemod-ipc = { path = "../xbemod-ipc" }
 
 [dev-dependencies]
 

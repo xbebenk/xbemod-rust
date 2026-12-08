@@ -3,11 +3,12 @@
 use crate::auto_upgrade::models::{AutoUpgradeConfig};
 use crate::auto_upgrade::assets::AutoUpgradeAssets;
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
-use crate::helpers::{check_pixel, grab_screen, image_search::*, input::*, pixels::*, wait_for_pixel};
-use anyhow::Result;
+use crate::helpers::click::{tap, tap_rect_random, wait_ms, click_away};
+use crate::helpers::image_search::{match_in_rect, rect_bounds};
+use crate::helpers::pixels::{check_pixel, grab_screen, wait_for_pixel};use anyhow::Result;
 use std::path::Path;
 use xbemod_emulator::EmulatorControl;
-use xbemod_vision::{Image, ScreenCapture};
+use xbemod_vision::ScreenCapture;
 
 /// Cek & aktifkan Builder Apprentice (porting lengkap CheckBuilderApprentice AutoIt).
 pub async fn check_builder_apprentice(
@@ -191,7 +192,7 @@ pub async fn check_builder_apprentice(
     tap_rect_random(emulator, roi.apprentice_confirm_btn).await?;
     wait_ms(1000).await;
 
-    click_away(emulator, roi).await?;
+    click_away(emulator, roi.cancel_btn).await?;
     wait_ms(1000).await;
 
     tracing::info!("SpeedUp Upgrade, activating BuilderApprentice");

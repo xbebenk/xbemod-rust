@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use xbemod_emulator::EmulatorControl;
-use xbemod_vision::{Image, ScreenCapture, SymbolOcr, Template, TemplateMatcher};
+use xbemod_vision::{ScreenCapture, SymbolOcr, Template, TemplateMatcher};
 
 /// One parsed upgrade row: clock Y position, OCR text, confidence.
 #[derive(Debug, Clone, Default)]
@@ -16,41 +16,6 @@ pub struct UpgradeRow {
 
 /// Offset Y (relatif top-left corner tile) untuk crop nama upgrade.
 const NAME_CROP_OFFSET_Y: i32 = 8;
-
-/// Draw a rectangle outline on an RGBA image (2px thick).
-fn draw_rect(img: &mut Image, x: i32, y: i32, w: u32, h: u32, color: (u8, u8, u8)) {
-    let (iw, ih) = img.dimensions();
-    if iw == 0 || ih == 0 {
-        return;
-    }
-    let mut px = *img.get_pixel(0, 0);
-    px[0] = color.0;
-    px[1] = color.1;
-    px[2] = color.2;
-    px[3] = 255;
-    for t in 0..2 {
-        for dx in 0..w {
-            for yy in [y + t, y + h as i32 - 1 - t] {
-                if yy >= 0 && (yy as u32) < ih {
-                    let xx = x + dx as i32;
-                    if xx >= 0 && (xx as u32) < iw {
-                        img.put_pixel(xx as u32, yy as u32, px);
-                    }
-                }
-            }
-        }
-        for dy in 0..h {
-            for xx in [x + t, x + w as i32 - 1 - t] {
-                if xx >= 0 && (xx as u32) < iw {
-                    let yy = y + dy as i32;
-                    if yy >= 0 && (yy as u32) < ih {
-                        img.put_pixel(xx as u32, yy as u32, px);
-                    }
-                }
-            }
-        }
-    }
-}
 
 /// Capture the screen, find all corner icons (Y anchors), OCR each row, and save a
 /// debug image with green (corner) and blue (OCR crop) boxes.
@@ -133,21 +98,23 @@ pub async fn read_upgrade_menu(
         });
 
         for offset in 0..2 {
-            draw_rect(
+            crate::helpers::pixels::draw_rect(
                 &mut screen,
                 m.x - offset,
                 m.y - offset,
                 m.w as u32 + (offset as u32 * 2),
                 m.h as u32 + (offset as u32 * 2),
-                (0, 255, 0),
+                (0, 255, 0, 255),
+                2,
             );
-            draw_rect(
+            crate::helpers::pixels::draw_rect(
                 &mut screen,
                 730 - offset,
                 crop_y - offset,
                 220 + (offset as u32 * 2),
                 26 + (offset as u32 * 2),
-                (0, 0, 255),
+                (0, 255, 0, 255),
+                2,
             );
         }
     }

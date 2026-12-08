@@ -3,7 +3,7 @@
 //! Provides a unified EmulatorControl trait with MuMu-specific implementations,
 //! plus instance detection, launch, ADB connect, and shared-folder checks.
 
-#![warn(missing_docs)]
+//#![warn(missing_docs)]
 
 pub mod app;
 pub mod detect;
@@ -30,6 +30,10 @@ pub use window::{get_window_rect, WindowRect};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 
+pub use minitouch::{
+    adjust_click_coordinates, build_drag_script, build_drag_script_with_delay, MinitouchCaps, MinitouchDaemon
+};
+
 /// Abstract emulator control interface.
 #[async_trait]
 pub trait EmulatorControl: Send + Sync {
@@ -47,6 +51,20 @@ pub trait EmulatorControl: Send + Sync {
     fn is_foreground(&self) -> bool;
     /// Take a screenshot and save it to a file path. Returns the path saved.
     async fn take_screenshot(&self, save_path: &Path) -> anyhow::Result<PathBuf>;
+    /// Execute raw minitouch script lines (e.g. multi-touch pinch or calibrated drag).
+    async fn run_touch_script(&self, _script: &str) -> anyhow::Result<()> {
+        anyhow::bail!("run_touch_script is not supported by this emulator backend")
+    }
+}
+
+/// Touch injection backend for [`MuMuAdbControl`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TouchBackend {
+    /// Persistent minitouch socket daemon (`localabstract` + `adb forward`).
+    #[default]
+    Minitouch,
+    /// Legacy `adb shell input tap/swipe`.
+    LegacyAdb,
 }
 
 /// Runtime state of an emulator instance.

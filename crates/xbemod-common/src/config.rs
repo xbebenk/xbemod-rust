@@ -68,6 +68,8 @@ pub struct GeneralConfig {
     pub adb_path: String,
     /// Android package name of the game to run (e.g. com.supercell.clashofclans).
     pub package_name: String,
+    /// Touch input backend: "minitouch" or "legacy_adb".
+    pub input_mode: InputMode,
 }
 
 impl Default for GeneralConfig {
@@ -83,8 +85,20 @@ impl Default for GeneralConfig {
             install_dir: String::new(),
             adb_path: String::new(),
             package_name: "com.supercell.clashofclans".to_string(),
+            input_mode: InputMode::Minitouch,
         }
     }
+}
+
+/// Touch input backend used by the emulator controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    /// Fast touch injection via persistent minitouch socket daemon.
+    #[default]
+    Minitouch,
+    /// Legacy fallback via `adb shell input tap/swipe`.
+    LegacyAdb,
 }
 
 /// Attack strategy configuration.

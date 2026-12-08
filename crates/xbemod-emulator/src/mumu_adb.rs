@@ -1,12 +1,13 @@
 //! MuMu ADB-based control (primary implementation).
 //!
-//! Communicates with MuMu via `adb` executable: tap, swipe, screencap, keyevent.
+//! Communicates with MuMu via `adb` executable and persistent minitouch daemon.
 
-use crate::{EmulatorControl, EmulatorInfo};
+use crate::minitouch::{MinitouchDaemon, DEFAULT_LOCAL_MINITOUCH};
+use crate::{EmulatorControl, TouchBackend};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 
-/// MuMu emulator controlled through ADB.
+/// MuMu emulator controlled through ADB + minitouch daemon.
 pub struct MuMuAdbControl {
     /// ADB device serial (e.g. "127.0.0.1:7555").
     pub serial: String,
@@ -14,15 +15,35 @@ pub struct MuMuAdbControl {
     pub adb_path: PathBuf,
     /// Cached screen resolution.
     pub screen_size: (u32, u32),
+    /// Active touch backend (`Minitouch` or `LegacyAdb`).
+    pub touch_backend: TouchBackend,
+    /// Persistent minitouch socket daemon client.
+    pub minitouch: MinitouchDaemon,
 }
 
 impl MuMuAdbControl {
     pub fn new(serial: impl Into<String>, adb_path: impl Into<PathBuf>) -> Self {
+        let serial = serial.into();
+        let adb_path = adb_path.into();
+        let minitouch = MinitouchDaemon::new(&adb_path, &serial, DEFAULT_LOCAL_MINITOUCH);
         Self {
-            serial: serial.into(),
-            adb_path: adb_path.into(),
+            serial,
+            adb_path,
             screen_size: (860, 676),
+            touch_backend: TouchBackend::Minitouch,
+            minitouch,
         }
+    }
+
+    /// Configure the touch backend and local minitouch binary path.
+    pub fn with_touch_backend(
+        mut self,
+        backend: TouchBackend,
+        minitouch_bin: impl Into<PathBuf>,
+    ) -> Self {
+        self.touch_backend = backend;
+        self.minitouch = MinitouchDaemon::new(&self.adb_path, &self.serial, minitouch_bin);
+        self
     }
 
     /// Run an adb shell command and return stdout.
@@ -43,30 +64,18 @@ impl MuMuAdbControl {
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
-
-    /// Run an adb command (no shell) and return stdout.
-    async fn adb_cmd(&self, args: &[&str]) -> anyhow::Result<String> {
-        let mut cmd = tokio::process::Command::new(&self.adb_path);
-        cmd.arg("-s").arg(&self.serial);
-        for a in args {
-            cmd.arg(a);
-        }
-        let output = cmd.output().await.map_err(|e| anyhow::anyhow!("adb failed: {}", e))?;
-        if !output.status.success() {
-            return Err(anyhow::anyhow!(
-                "adb returned non-zero: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    }
 }
 
 #[async_trait]
 impl EmulatorControl for MuMuAdbControl {
     async fn tap(&self, x: i32, y: i32) -> anyhow::Result<()> {
-        self.adb_shell(&format!("input tap {} {}", x, y)).await?;
-        Ok(())
+        match self.touch_backend {
+            TouchBackend::Minitouch => self.minitouch.tap(x, y).await,
+            TouchBackend::LegacyAdb => {
+                self.adb_shell(&format!("input tap {} {}", x, y)).await?;
+                Ok(())
+            }
+        }
     }
 
     async fn swipe(
@@ -77,16 +86,24 @@ impl EmulatorControl for MuMuAdbControl {
         y2: i32,
         duration_ms: u32,
     ) -> anyhow::Result<()> {
-        self.adb_shell(&format!(
-            "input swipe {} {} {} {} {}",
-            x1, y1, x2, y2, duration_ms
-        ))
-        .await?;
-        Ok(())
+        match self.touch_backend {
+            TouchBackend::Minitouch => self.minitouch.swipe(x1, y1, x2, y2, duration_ms).await,
+            TouchBackend::LegacyAdb => {
+                self.adb_shell(&format!(
+                    "input swipe {} {} {} {} {}",
+                    x1, y1, x2, y2, duration_ms
+                ))
+                .await?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn run_touch_script(&self, script: &str) -> anyhow::Result<()> {
+        self.minitouch.send_script(script).await
     }
 
     async fn type_text(&self, text: &str) -> anyhow::Result<()> {
-        // adb input text does not support spaces well; use %s for spaces.
         let encoded = text.replace(' ', "%s");
         self.adb_shell(&format!("input text '{}'", encoded)).await?;
         Ok(())
@@ -102,13 +119,10 @@ impl EmulatorControl for MuMuAdbControl {
     }
 
     fn is_foreground(&self) -> bool {
-        // Heuristic: check if MuMu window is foreground via adb (not reliable cross-emulator).
-        // For now return true; DXGI path can refine this.
         true
     }
 
     async fn take_screenshot(&self, save_path: &Path) -> anyhow::Result<PathBuf> {
-        // Run: adb -s <serial> exec-out screencap -p > <save_path>
         let output = tokio::process::Command::new(&self.adb_path)
             .arg("-s")
             .arg(&self.serial)
@@ -126,7 +140,6 @@ impl EmulatorControl for MuMuAdbControl {
             ));
         }
 
-        // Write raw PNG bytes to file
         use std::fs::File;
         use std::io::Write;
         let mut file = File::create(save_path)

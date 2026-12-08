@@ -92,6 +92,14 @@ const NAV: &[&str] = &[
 
 const PROFILES_DIR: &str = "Profiles";
 
+fn to_touch_backend(mode: xbemod_common::InputMode) -> xbemod_emulator::TouchBackend {
+    match mode {
+        xbemod_common::InputMode::Minitouch => xbemod_emulator::TouchBackend::Minitouch,
+        xbemod_common::InputMode::LegacyAdb => xbemod_emulator::TouchBackend::LegacyAdb,
+    }
+}
+
+
 impl ConfigApp {
     pub fn new(cc: &eframe::CreationContext<'_>, profile: Option<Profile>) -> Self {
         apply_modern_theme(&cc.egui_ctx);
@@ -165,7 +173,13 @@ impl ConfigApp {
         let shared = resolve_shared_folder(&paths, &cfg.shared_folder_path, &self.emu.instance);
         check_shared_folder(&shared)?;
         let screenshot_path = shared.join("screenshot.png");
-        let emulator = build_control(&paths, &info);
+        let emulator = build_control(&paths, &info).with_touch_backend(
+            match cfg.input_mode {
+                xbemod_common::InputMode::Minitouch => xbemod_emulator::TouchBackend::Minitouch,
+                xbemod_common::InputMode::LegacyAdb => xbemod_emulator::TouchBackend::LegacyAdb,
+            },
+            "tools/minitouch/minitouch",
+        );
         let capture = SharedFolderCapture::new(shared);
         let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
         bot.adb_path = paths.adb.clone();
@@ -195,7 +209,7 @@ impl ConfigApp {
     fn card(&mut self, ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
         egui::Frame::group(ui.style())
             .fill(ui.visuals().panel_fill)
-            .stroke(egui::Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color))
+            .stroke(egui::Stroke::new(1.0_f32, ui.visuals().widgets.inactive.bg_stroke.color))
             .rounding(egui::Rounding::same(8.0))
             .inner_margin(egui::Margin::same(12.0))
             .show(ui, |ui| {
@@ -335,7 +349,7 @@ impl ConfigApp {
         self.card(ui, "Actions", |s, ui| {
             if ui.button("Collect Resources").clicked() {
                 s.vision_status = match s.make_action_bot() {
-                    Ok(mut b) => match s.rt.block_on(xbemod_core::collect_resources(&mut b)) {
+                    Ok(mut b) => match s.rt.block_on(xbemod_core::village::collect_resources(&mut b)) {
                         Ok(()) => "collect: ok".to_string(),
                         Err(e) => format!("collect error: {}", e),
                     },
@@ -366,7 +380,7 @@ impl ConfigApp {
                         Ok(mut b) => s.rt.block_on(async {
                             b.emulator.take_screenshot(&b.screenshot_path).await?;
                             let img = b.capture.capture(None).await?;
-                            let vs = xbemod_core::get_village_size(&img);
+                            let vs = xbemod_core::village::size::get_village_size(&img);
                             Ok::<String, anyhow::Error>(format!(
                                 "size={:.2} zoom={:.3} scenery={}",
                                 vs.size, vs.zoom, vs.scenery
@@ -381,7 +395,7 @@ impl ConfigApp {
                         Ok(mut b) => s.rt.block_on(async {
                             b.emulator.take_screenshot(&b.screenshot_path).await?;
                             let img = b.capture.capture(None).await?;
-                            let st = xbemod_core::find_stone(&img);
+                            let st = xbemod_core::village::objects::find_stone(&img);
                             Ok::<String, anyhow::Error>(format!(
                                 "scenery={} at ({},{}) conf={:.2}",
                                 st.scenery, st.x, st.y, st.confidence
@@ -401,7 +415,7 @@ impl ConfigApp {
                         Ok(mut b) => s.rt.block_on(async {
                             b.emulator.take_screenshot(&b.screenshot_path).await?;
                             let img = b.capture.capture(None).await?;
-                            let tr = xbemod_core::find_tree(&img, &code);
+                            let tr = xbemod_core::village::objects::find_tree(&img, &code);
                             Ok::<String, anyhow::Error>(format!(
                                 "tree at ({},{}) conf={:.2}",
                                 tr.x, tr.y, tr.confidence
@@ -423,7 +437,7 @@ impl ConfigApp {
                         let font = std::path::PathBuf::from("assets")
                             .join("ocr_symbols").join("coc-upgrademenu-name");
                         s.rt.block_on(async {
-                            let rows = xbemod_core::read_upgrade_menu(
+                            let rows = xbemod_core::vision_test::read_upgrade_menu(
                                 &*b.emulator,
                                 &mut *b.capture,
                                 &b.screenshot_path,
@@ -499,6 +513,25 @@ impl ConfigApp {
         self.card(ui, "Emulator", |s, ui| {
             s.emulator_tab(ui);
         });
+        self.card(ui, "Input", |s, ui| {
+            egui::ComboBox::new("input_mode", "Touch Backend")
+                .selected_text(match s.config.general.input_mode {
+                    xbemod_common::InputMode::Minitouch => "Minitouch (Daemon)",
+                    xbemod_common::InputMode::LegacyAdb => "Legacy ADB (input tap/swipe)",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut s.config.general.input_mode,
+                        xbemod_common::InputMode::Minitouch,
+                        "Minitouch (Daemon)",
+                    );
+                    ui.selectable_value(
+                        &mut s.config.general.input_mode,
+                        xbemod_common::InputMode::LegacyAdb,
+                        "Legacy ADB (input tap/swipe)",
+                    );
+                });
+        });
     }
 
     fn emu_paths(&self) -> Option<MuMuPaths> {
@@ -540,6 +573,7 @@ impl ConfigApp {
             cfg.package_name.clone()
         };
         let auto = cfg.auto_launch;
+        let input_mode = cfg.input_mode;
         let shared_override = cfg.shared_folder_path.clone();
         let instance_str = self.emu.instance.clone();
 
@@ -567,7 +601,13 @@ impl ConfigApp {
                     let shared = resolve_shared_folder(&paths, &shared_override, &instance_str);
                     check_shared_folder(&shared)?;
                     let screenshot_path = shared.join("screenshot.png");
-                    let emulator = build_control(&paths, &info);
+                    let emulator = build_control(&paths, &info).with_touch_backend(
+                        match input_mode {
+                            xbemod_common::InputMode::Minitouch => xbemod_emulator::TouchBackend::Minitouch,
+                            xbemod_common::InputMode::LegacyAdb => xbemod_emulator::TouchBackend::LegacyAdb,
+                        },
+                        "tools/minitouch/minitouch",
+                    );
                     let capture = SharedFolderCapture::new(shared);
                     let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
                     bot.control = control;

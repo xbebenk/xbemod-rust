@@ -3,7 +3,7 @@
 //! Tabs mirror the AutoIt GUI: General, Attack, Search, Upgrade, Donate,
 //! Notify (placeholder), Scheduler, Advanced, Profiles, Logs.
 
-#![warn(missing_docs)]
+//#![warn(missing_docs)]
 
 pub mod app;
 pub mod theme;

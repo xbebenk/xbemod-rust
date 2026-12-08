@@ -2,9 +2,8 @@
 //! Replaces PixelSearch / ColorCheck functionality.
 
 use crate::{Image, Rect};
-use xbemod_common::{Result, XbeModError};
 use image::{
-    GenericImageView, ImageBuffer, Luma, Pixel, Rgba,
+    ImageBuffer, Luma, Pixel, Rgba,
 };
 
 /// Analyzes colors within image regions.

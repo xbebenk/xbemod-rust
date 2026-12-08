@@ -3,7 +3,7 @@
 //! This crate defines the core domain model used across all other crates:
 //! profiles, configuration, resources, troop definitions, and the error type.
 
-#![warn(missing_docs)]
+//#![warn(missing_docs)]
 
 pub mod config;
 pub mod error;

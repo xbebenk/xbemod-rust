@@ -3,7 +3,7 @@
 //! Clean-room implementation that replaces MyBot.run.dll / ImgLoc functionality
 //! without depending on any external compiled DLL.
 
-#![warn(missing_docs)]
+//#![warn(missing_docs)]
 
 pub mod capture;
 pub mod color;

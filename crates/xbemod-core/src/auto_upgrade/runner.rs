@@ -11,19 +11,10 @@ use crate::auto_upgrade::models::{ResourceType, UpgradeCategory};
 use crate::auto_upgrade::scoring::{can_use_builder, check_resource_for_upgrade};
 use crate::auto_upgrade::vision::find_upgrade_rows;
 use crate::bot::{Bot, RunState};
-use crate::minitouch_swipe;
+use crate::helpers::minitouch::minitouch_swipe;
 use anyhow::Result;
 use std::time::Duration;
 use tokio::time::sleep;
-
-/// Hero keywords untuk routing ke do_upgrade_hero.
-const HERO_KEYWORDS: [&str; 6] = ["Barbarian", "Queen", "Warden", "Champion", "Prince", "Duke"];
-
-/// Cek apakah nama kandidat mengandung hero keyword.
-#[inline]
-fn is_hero(name: &str) -> bool {
-    HERO_KEYWORDS.iter().any(|k| name.contains(k))
-}
 
 /// Cek apakah nama kandidat adalah Town Hall.
 #[inline]

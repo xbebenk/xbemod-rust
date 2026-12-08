@@ -1,7 +1,7 @@
 //! Data models & configuration untuk Auto-Upgrade.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// Jenis sumber daya yang dipakai untuk upgrade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

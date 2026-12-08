@@ -1,19 +1,20 @@
 //! Execution actions untuk auto-upgrade: do_upgrade, do_upgrade_hero, apprentice, potion, dll.
 
+use crate::village::report::{run_village_report, VillageConfig, VillageReport};
 use crate::auto_upgrade::models::{
     AutoUpgradeConfig, UpgradeCandidate, UpgradeSession,
 };
 use crate::auto_upgrade::assets::AutoUpgradeAssets;
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
-use crate::helpers::{image_search::*, input::*, pixels::*};
+use crate::helpers::click::{click_away, tap, tap_rect_center, tap_rect_random, wait_ms};
+use crate::helpers::image_search::{match_in_rect, rect_bounds};
+use crate::helpers::pixels::{check_pixel, grab_screen, wait_for_pixel};
 use anyhow::Result;
 use image::Rgba;
 use std::path::Path;
 use std::cell::RefMut;
-use std::time::Duration;
-use tokio::time::sleep;
 use xbemod_emulator::EmulatorControl;
-use xbemod_vision::{ColorAnalyzer, Image, ScreenCapture, SymbolOcr, Template, TemplateMatcher};
+use xbemod_vision::{ColorAnalyzer, Image, ScreenCapture, SymbolOcr};
 
 /// Buka builder menu utama & verifikasi benar-benar terbuka.
 pub async fn open_main_builder(
@@ -65,19 +66,19 @@ pub async fn refresh_village_report(
     capture: &mut dyn ScreenCapture,
     screenshot_path: &std::path::Path,
     mut ocr: RefMut<'_, SymbolOcr>,
-) -> Result<crate::village_report::VillageReport> {
+) -> Result<VillageReport> {
     let prev_conf = ocr.min_confidence;
     let prev_invert = ocr.invert;
     ocr.min_confidence = 0.5;
     ocr.invert = true;
 
     let screen_cfg = crate::screen::CoCScreenConfig::default();
-    let res = crate::village_report::run_village_report(
+    let res = run_village_report(
         emulator,
         capture,
         screenshot_path,
         &mut *ocr,
-        &crate::village_report::VillageConfig::default(),
+        &VillageConfig::default(),
         &screen_cfg,
         None,
         false,
@@ -195,7 +196,7 @@ pub async fn do_upgrade(
             candidate.click_x,
             candidate.click_y
         );
-        click_away(emu, roi).await?;
+        click_away(emu, roi.cancel_btn).await?;
         return Ok(false);
     }
 
@@ -220,7 +221,7 @@ pub async fn do_upgrade(
     let screen = grab_screen(emu, capture, screenshot_path).await?;
     if is_gem_open(&screen, roi).await {
         tracing::warn!("Gem window terbuka, batal upgrade");
-        click_away(emu, roi).await?;
+        click_away(emu, roi.cancel_btn).await?;
         return Ok(false);
     }
 
@@ -263,6 +264,15 @@ pub async fn check_builder_potion(
     Ok(())
 }
 
+/// Cek apakah jendela Gem terbuka melalui satu pixel ROI auto-upgrade.
+pub async fn is_gem_open(screen: &Image, roi: &AutoUpgradeRoiConfig) -> bool {
+    let (gx, gy) = roi.gem_open;
+    if gx < 0 || gy < 0 {
+        return false;
+    }
+    check_pixel(screen, (gx, gy), (255, 255, 255, 255), 10)
+}
+
 /// Helper: baca builder count dari village report.
 pub async fn read_builder_count(
     _screen: &Image,
@@ -270,21 +280,4 @@ pub async fn read_builder_count(
     _roi: &AutoUpgradeRoiConfig,
 ) -> (u32, u32) {
     (0, 0)
-}
-
-/// Helper: cek warna 1 pixel dengan batas layar aman.
-#[inline]
-fn check_pixel(
-    screen: &Image,
-    pos: (i32, i32),
-    rgba: (u8, u8, u8, u8),
-    tolerance: u8,
-) -> bool {
-    let (x, y) = pos;
-    if x < 0 || y < 0 || (x as u32) >= screen.width() || (y as u32) >= screen.height() {
-        return false;
-    }
-    let analyzer = ColorAnalyzer::new();
-    let color = Rgba([rgba.0, rgba.1, rgba.2, rgba.3]);
-    analyzer.color_at(screen, x as u32, y as u32, color, tolerance)
 }

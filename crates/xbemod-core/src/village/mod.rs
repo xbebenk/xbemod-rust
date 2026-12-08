@@ -1,10 +1,16 @@
 //! Village management: collect, upgrade, CC, obstacles, shield.
 
 use crate::bot::Bot;
-use crate::village_size::{get_village_size, is_inside_diamond};
+use self::scenery::is_inside_diamond;
+use self::size::get_village_size;
 use anyhow::Result;
 use std::path::Path;
 use xbemod_vision::{Template, TemplateMatcher};
+pub mod report;
+pub mod size;
+pub mod objects;
+pub mod scenery;
+pub mod view;
 
 /// Zoom out the village view using a minitouch pinch-in script.
 ///
@@ -101,20 +107,32 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
             tracing::warn!("collect: template {} tidak ada", path.display());
             continue;
         }
-        let tmpl = Template::load(&path)?;
-        // find_all urut confidence desc; ambil match pertama yang di dalam diamond.
-        let pick = matcher.find_all(&screen, &tmpl).into_iter().find(|m| {
-            let (cx, cy) = m.center();
-            is_inside_diamond(cx, cy, diamond)
-        });
-        if let Some(m) = pick {
-            let (cx, cy) = m.center();
-            if targets
-                .iter()
-                .any(|(_, x, y, _)| (x - cx).pow(2) + (y - cy).pow(2) < 20 * 20)
-            {
+        let tmpl = match Template::load(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("collect: gagal load {}: {}", path.display(), e);
                 continue;
             }
+        };
+
+        let pick = matcher
+            .find_all(&screen, &tmpl)
+            .into_iter()
+            .filter(|m| {
+                let (cx, cy) = m.center();
+                is_inside_diamond(cx, cy, diamond)
+            })
+            .max_by(|a, b| a.confidence.total_cmp(&b.confidence));
+
+        if let Some(m) = pick {
+            let (cx, cy) = m.center();
+            tracing::info!(
+                "collect: pilih {} di ({},{}) conf={:.2}",
+                name,
+                cx,
+                cy,
+                m.confidence
+            );
             targets.push((name.to_string(), cx, cy, m.confidence));
         } else {
             tracing::info!("collect: {} tidak ada match dalam diamond", name);

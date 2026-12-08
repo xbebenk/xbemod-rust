@@ -3,19 +3,22 @@
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use xbemod_common::{Profile, Result as CommonResult};
+use xbemod_common::Profile;
+use xbemod_core::auto_upgrade::assets::AutoUpgradeAssets;
+use xbemod_core::{Bot, CoCScreenConfig};
 use xbemod_emulator::{
     build_control, check_shared_folder, detect_mumu_paths, ensure_app_foreground, launch_mumu,
     resolve_shared_folder, MuMuPaths, EmulatorControl,
 };
 use xbemod_vision::{Image, ScreenCapture, SharedFolderCapture, SymbolOcr};
-use xbemod_core::{Bot, CoCScreenConfig, RunState, wait_main_screen};
 
-/// Re-export commonly used auto-upgrade types
-pub use xbemod_core::auto_upgrade::assets::AutoUpgradeAssets;
-pub use xbemod_core::auto_upgrade::models::{AutoUpgradeConfig, UpgradeSession};
-pub use xbemod_core::auto_upgrade::roi::AutoUpgradeRoiConfig;
-pub use xbemod_core::auto_upgrade::vision::find_upgrade_rows;
+/// Map profile `InputMode` to emulator `TouchBackend`.
+pub fn to_touch_backend(mode: xbemod_common::InputMode) -> xbemod_emulator::TouchBackend {
+    match mode {
+        xbemod_common::InputMode::Minitouch => xbemod_emulator::TouchBackend::Minitouch,
+        xbemod_common::InputMode::LegacyAdb => xbemod_emulator::TouchBackend::LegacyAdb,
+    }
+}
 
 /// OCR font paths.
 #[derive(Clone, Debug)]
@@ -38,15 +41,14 @@ impl OcrFonts {
     }
 }
 
-/// Load all OCR fonts into a SymbolOcr instance.
-pub fn load_ocr_fonts() -> Result<SymbolOcr> {
-    let mut ocr = SymbolOcr::new();
+/// Load all OCR fonts into an existing [`SymbolOcr`] instance.
+pub fn load_ocr_fonts_into(ocr: &mut SymbolOcr) -> Result<()> {
     let fonts = OcrFonts::default();
     ocr.load_font("coc-ms", &fonts.coc_ms)?;
     ocr.load_font("coc-Builders", &fonts.coc_builders)?;
     ocr.load_font("coc-upgrademenu-name", &fonts.coc_upgrademenu_name)?;
     ocr.load_font("coc-upgrademenu-cost", &fonts.coc_upgrademenu_cost)?;
-    Ok(ocr)
+    Ok(())
 }
 
 /// Helper terpusat untuk load profile, deteksi path MuMu, dan parse instance index.
@@ -100,7 +102,10 @@ pub async fn setup_bot(
     let (package, shared, screenshot_path) =
         prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
 
-    let emulator = build_control(&paths, &info);
+    let emulator = build_control(&paths, &info).with_touch_backend(
+        to_touch_backend(profile.config.general.input_mode),
+        "tools/minitouch/minitouch",
+    );
     let capture = SharedFolderCapture::new(shared);
 
     let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
@@ -108,20 +113,13 @@ pub async fn setup_bot(
     bot.serial = info.serial;
     bot.package = package;
     bot.screenshot_path = screenshot_path;
-    bot.screen_cfg = xbemod_core::CoCScreenConfig::default();
+    bot.screen_cfg = CoCScreenConfig::default();
     bot.minitouch_path = PathBuf::from("tools").join("minitouch").join("minitouch");
 
-    // Load auto-upgrade assets
     bot.auto_upgrade_assets = AutoUpgradeAssets::load(Path::new("assets/templates/auto_upgrade"));
-
-    // Load OCR fonts for auto-upgrade
     {
         let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
-        let fonts = OcrFonts::default();
-        ocr.load_font("coc-ms", &fonts.coc_ms)?;
-        ocr.load_font("coc-Builders", &fonts.coc_builders)?;
-        ocr.load_font("coc-upgrademenu-name", &fonts.coc_upgrademenu_name)?;
-        ocr.load_font("coc-upgrademenu-cost", &fonts.coc_upgrademenu_cost)?;
+        load_ocr_fonts_into(&mut ocr)?;
     }
 
     Ok(bot)
@@ -139,7 +137,10 @@ pub async fn capture_fresh_screen(
     let (_package, shared, screenshot_path) =
         prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
 
-    let emulator = build_control(&paths, &info);
+    let emulator = build_control(&paths, &info).with_touch_backend(
+        to_touch_backend(profile.config.general.input_mode),
+        "tools/minitouch/minitouch",
+    );
     emulator.take_screenshot(&screenshot_path).await?;
     let mut capture = SharedFolderCapture::new(shared);
     Ok(capture.capture(None).await?)

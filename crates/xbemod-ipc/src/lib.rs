@@ -3,7 +3,7 @@
 //! Coordinates multiple bot instances running on different profiles using
 //! Windows named pipes for IPC.
 
-#![warn(missing_docs)]
+//#![warn(missing_docs)]
 
 pub mod manager;
 pub mod protocol;

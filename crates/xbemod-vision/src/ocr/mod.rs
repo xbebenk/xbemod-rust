@@ -6,7 +6,6 @@
 
 use crate::{Image, ImageBuf, Rect};
 use xbemod_common::{Result, XbeModError};
-use image::GenericImageView;
 use std::collections::HashMap;
 
 /// OCR result with recognized text and average confidence.
@@ -344,7 +343,7 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
 
             if let Some(&(ch, _, _, score)) = candidates.first() {
                 let conf = score.clamp(0.0, 1.0);
-                let top3: Vec<String> = candidates
+                let _top3: Vec<String> = candidates
                     .iter()
                     .take(3)
                     .map(|(c, tw, th, s)| format!("'{}'({}x{})={:.3}", c, tw, th, s))
@@ -470,19 +469,6 @@ fn binarize_high(img: &image::GrayImage) -> image::GrayImage {
     out
 }
 
-/// Binarize a grayscale image (gray >= 128 -> 255, else 0).
-fn binarize(img: &image::GrayImage) -> image::GrayImage {
-    let (w, h) = img.dimensions();
-    let mut out = image::GrayImage::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let v = if img.get_pixel(x, y).0[0] >= 128 { 255u8 } else { 0u8 };
-            out.put_pixel(x, y, image::Luma([v]));
-        }
-    }
-    out
-}
-
 /// Crop an image to the bounding box of bright pixels (max channel >= 230).
 fn tight_crop_bright(img: &Image) -> ImageBuf {
     let (w, h) = img.dimensions();
@@ -507,48 +493,6 @@ fn tight_crop_bright(img: &Image) -> ImageBuf {
         return img.clone();
     }
     image::imageops::crop_imm(img, min_x, min_y, max_x - min_x + 1, max_y - min_y + 1).to_image()
-}
-
-/// Compare two images using normalized cross-correlation on grayscale.
-fn compare_template(a: &Image, b: &Image) -> f32 {
-    let (aw, ah) = a.dimensions();
-    let (bw, bh) = b.dimensions();
-    if aw == 0 || ah == 0 || bw == 0 || bh == 0 {
-        return 0.0;
-    }
-    let b_resized = image::imageops::resize(b, aw, ah, image::imageops::FilterType::Triangle);
-    let ga = image::imageops::grayscale(a);
-    let gb = image::imageops::grayscale(&b_resized);
-
-    let mut sum_a = 0.0f32;
-    let mut sum_b = 0.0f32;
-    let mut sum_aa = 0.0f32;
-    let mut sum_bb = 0.0f32;
-    let mut sum_ab = 0.0f32;
-    let n = (aw * ah) as f32;
-
-    for y in 0..ah {
-        for x in 0..aw {
-            let va = ga.get_pixel(x, y).0[0] as f32;
-            let vb = gb.get_pixel(x, y).0[0] as f32;
-            sum_a += va;
-            sum_b += vb;
-            sum_aa += va * va;
-            sum_bb += vb * vb;
-            sum_ab += va * vb;
-        }
-    }
-
-    let mean_a = sum_a / n;
-    let mean_b = sum_b / n;
-    let cov = sum_ab - n * mean_a * mean_b;
-    let var_a = sum_aa - n * mean_a * mean_a;
-    let var_b = sum_bb - n * mean_b * mean_b;
-    let denom = (var_a * var_b).max(0.0).sqrt();
-    if denom < 1e-6 {
-        return 0.0;
-    }
-    (cov / denom).clamp(0.0, 1.0)
 }
 
 /// Parse symbol char from filename stem.
@@ -580,8 +524,9 @@ mod tests {
                 a.put_pixel(x, y, image::Rgba([v, v, v, 255]));
             }
         }
-        let b = a.clone();
-        let conf = compare_template(&a, &b);
+        let ga = max_channel_gray(&a);
+        let gb = ga.clone();
+        let conf = zncc(&ga, &gb, 0, 0);
         assert!((conf - 1.0).abs() < 1e-4);
     }
 

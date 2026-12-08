@@ -7,33 +7,30 @@
 //!   xbemod --profile MyVillage gui
 //!   xbemod --list-profiles
 
+use crate::setup::prepare_app_and_shared;
 use anyhow::{anyhow, Result};
 use clap::{Args, Parser, Subcommand};
 use std::future::Future;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing_appender::rolling;
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 use xbemod_common::{list_profiles, Profile};
-use crate::setup::prepare_app_and_shared;
-use xbemod_core::{
-    converge_view, get_village_size, minitouch_swipe, run_village_report, wait_main_screen, Bot, CoCScreenConfig,
-    RunState, VillageConfig,
-};
+use xbemod_core::village::collect_resources;
+use xbemod_core::village::objects::{find_stone, find_tree};
+use xbemod_core::village::report::{run_village_report, VillageConfig};
+use xbemod_core::village::size::get_village_size;
+use xbemod_core::village::view::converge_view;
+use xbemod_core::{wait_main_screen, Bot, CoCScreenConfig, RunState};
 use xbemod_emulator::{
-    build_control, check_shared_folder, detect_mumu_paths, detect_settings, ensure_app_foreground,
-    get_window_rect, launch_mumu, list_mumu_instances, rename_instance, resolve_shared_folder,
-    set_density, set_font_scale, set_renderer, set_resolution, set_window, stop_instance,
-    EmulatorControl, EmulatorState, MuMuPaths, RendererMode,
+    build_control, check_shared_folder, detect_mumu_paths, detect_settings, get_window_rect,
+    launch_mumu, list_mumu_instances, rename_instance, resolve_shared_folder, set_density,
+    set_font_scale, set_renderer, set_resolution, set_window, stop_instance, EmulatorState,
+    RendererMode,
 };
-use xbemod_core::auto_upgrade::{
-    AutoUpgradeAssets, AutoUpgradeConfig, AutoUpgradeRoiConfig, UpgradeSession,
-    check_resource_for_upgrade, close_builder_menu, do_upgrade, find_upgrade_rows, open_main_builder,
-};
-use xbemod_vision::{Image, ScreenCapture, SharedFolderCapture, SymbolOcr};
-
+use xbemod_vision::{SharedFolderCapture, SymbolOcr};
 mod commands;
 mod setup;
 
@@ -444,7 +441,10 @@ async fn village_report(
     let (_package, shared, screenshot_path) =
         crate::setup::prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
 
-    let emulator = build_control(&paths, &info);
+    let emulator = build_control(&paths, &info).with_touch_backend(
+        crate::setup::to_touch_backend(profile.config.general.input_mode),
+        "tools/minitouch/minitouch",
+    );
     let mut capture = SharedFolderCapture::new(shared);
 
     let mut ocr = SymbolOcr::new();
@@ -584,7 +584,10 @@ async fn run_headless(
     let control = Arc::new(Mutex::new(RunState::Running));
     spawn_cli_commands(Arc::clone(&control));
 
-    let emulator = build_control(&paths, &info);
+    let emulator = build_control(&paths, &info).with_touch_backend(
+        crate::setup::to_touch_backend(profile.config.general.input_mode),
+        "tools/minitouch/minitouch",
+    );
     let mut capture = SharedFolderCapture::new(shared);
 
     tracing::info!("Waiting for main screen...");
@@ -726,7 +729,7 @@ async fn collect_cmd(
     instance_override: Option<String>,
 ) -> Result<()> {
     let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
-    xbemod_core::collect_resources(&mut bot).await?;
+    collect_resources(&mut bot).await?;
     Ok(())
 }
 
@@ -756,7 +759,7 @@ async fn find_stone_cmd(
     instance_override: Option<String>,
 ) -> Result<()> {
     let screen = crate::setup::capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
-    let stone = xbemod_core::find_stone(&screen);
+    let stone = find_stone(&screen);
     if stone.scenery.is_empty() {
         println!("findstone: no stone found");
         return Ok(());
@@ -776,7 +779,7 @@ async fn find_tree_cmd(
     scenery: String,
 ) -> Result<()> {
     let screen = crate::setup::capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
-    let tree = xbemod_core::find_tree(&screen, &scenery);
+    let tree = find_tree(&screen, &scenery);
     if tree.template.is_empty() {
         println!("findtree: no tree found for scenery '{}'", scenery);
         return Ok(());

@@ -128,30 +128,6 @@ fn read_number_chars(
     }
 }
 
-fn draw_rect(img: &mut Image, x: i32, y: i32, w: u32, h: u32, color: Rgba<u8>) {
-    let (iw, ih) = img.dimensions();
-    for dx in 0..w {
-        for yy in [y, y + h as i32 - 1] {
-            if yy >= 0 && (yy as u32) < ih {
-                let xx = x + dx as i32;
-                if xx >= 0 && (xx as u32) < iw {
-                    img.put_pixel(xx as u32, yy as u32, color);
-                }
-            }
-        }
-    }
-    for dy in 0..h {
-        for xx in [x, x + w as i32 - 1] {
-            if xx >= 0 && (xx as u32) < iw {
-                let yy = y + dy as i32;
-                if yy >= 0 && (yy as u32) < ih {
-                    img.put_pixel(xx as u32, yy as u32, color);
-                }
-            }
-        }
-    }
-}
-
 fn read_builders(ocr: &SymbolOcr, img: &Image, r: Region, font: &str, invert: bool) -> (u32, u32) {
     let cropped = crop(img, r, invert);
     match ocr.recognize(&cropped, font) {
@@ -253,7 +229,7 @@ pub async fn run_village_report(
         let mut ov = crop(&img, cfg.gold, false);
         let h = ov.height();
         for (_ch, x, w) in &gold_boxes {
-            draw_rect(&mut ov, *x, 0, *w, h, Rgba([255, 0, 0, 255]));
+            crate::helpers::pixels::draw_rect(&mut ov, *x, 0, *w, h, (255, 0, 0, 255), 1);
         }
         let _ = ov.save(dbg.join("gold_overlay.png"));
     }

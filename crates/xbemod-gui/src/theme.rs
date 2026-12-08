@@ -20,29 +20,29 @@ pub fn apply_modern_theme(ctx: &egui::Context) {
 
     visuals.window_rounding = Rounding::same(10.0);
     visuals.menu_rounding = Rounding::same(8.0);
-    visuals.window_stroke = Stroke::new(1.0, border_subtle);
+    visuals.window_stroke = Stroke::new(1.0_f32, border_subtle);
 
     visuals.widgets.noninteractive.bg_fill = bg_base;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border_subtle);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(180, 184, 204));
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border_subtle);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(180, 184, 204));
     visuals.widgets.noninteractive.rounding = Rounding::same(6.0);
 
     visuals.widgets.inactive.bg_fill = bg_surface;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, border_subtle);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(225, 228, 240));
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border_subtle);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(225, 228, 240));
     visuals.widgets.inactive.rounding = Rounding::same(6.0);
 
     visuals.widgets.hovered.bg_fill = bg_hover;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, accent);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, accent);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
     visuals.widgets.hovered.rounding = Rounding::same(6.0);
 
     visuals.widgets.active.bg_fill = bg_active;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent);
     visuals.widgets.active.rounding = Rounding::same(6.0);
 
     visuals.selection.bg_fill = accent.linear_multiply(0.35);
-    visuals.selection.stroke = Stroke::new(1.0, accent);
+    visuals.selection.stroke = Stroke::new(1.0_f32, accent);
 
     ctx.set_visuals(visuals);
 

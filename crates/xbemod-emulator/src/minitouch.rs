@@ -1,35 +1,102 @@
-//! Minitouch-based touch injection via ADB.
-//!
-//! Minitouch is a small binary pushed to the Android device that replays a
-//! script file of touch events. This is faster and more reliable than
-//! `adb shell input` for multi-touch gestures like pinch/zoom.
-//!
-//! Usage:
-//!   1. Push minitouch binary to /data/local/tmp/minitouch (+ chmod 755).
-//!   2. Push the script file to /data/local/tmp/<name>.minitouch.
-//!   3. Run: adb shell /data/local/tmp/minitouch -i -f <remote_script>.
-//!
-//! Script format (one command per line):
-//!   r              — reset (release all touches)
-//!   d <id> <x> <y> <pressure>  — touch down
-//!   m <id> <x> <y> <pressure>  — move
-//!   u <id>         — touch up
-//!   c              — commit (flush batch)
-//!   w <ms>         — wait milliseconds
+//! Minitouch-based touch injection via ADB (one-shot scripts + persistent socket daemon).
 
 use anyhow::{anyhow, Result};
-use std::path::Path;
-use tokio::process::Command;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
 
 /// Default on-device path for the minitouch binary.
 pub const MINITOUCH_REMOTE_PATH: &str = "/data/local/tmp/minitouch";
 /// Default on-device directory for script files.
 pub const MINITOUCH_REMOTE_DIR: &str = "/data/local/tmp";
+/// Default local path to minitouch binary.
+pub const DEFAULT_LOCAL_MINITOUCH: &str = "tools/minitouch/minitouch";
+/// Default landscape game height (1080x760).
+const GAME_HEIGHT: i32 = 760;
+
+/// Device capabilities reported by minitouch header (`^ <contacts> <max_x> <max_y> <max_pressure>`).
+#[derive(Debug, Clone, Copy)]
+pub struct MinitouchCaps {
+    pub max_contacts: u32,
+    pub max_x: i32,
+    pub max_y: i32,
+    pub max_pressure: i32,
+}
+
+impl Default for MinitouchCaps {
+    fn default() -> Self {
+        Self {
+            max_contacts: 10,
+            max_x: 760,
+            max_y: 1080,
+            max_pressure: 100,
+        }
+    }
+}
+
+/// Mapping koordinat MyBot (MumuAdjustClickCoordinates): rotasi 90°, tanpa scale.
+/// game (1080x760) -> device (760x1080): `dev = (GAME_HEIGHT - y, x)`.
+#[inline]
+pub fn adjust_click_coordinates(x: i32, y: i32) -> (i32, i32) {
+    (GAME_HEIGHT - y, x)
+}
+
+/// Bangun script drag single-finger (device-space) dari `(sx, sy)` ke `(ex, ey)`.
+/// Timing MyBot: start 250, move 10, end `stop_delay_ms`; pressure 100; loops = max(dist/15, 1).
+pub fn build_drag_script_with_delay(
+    sx: i32,
+    sy: i32,
+    ex: i32,
+    ey: i32,
+    stop_delay_ms: u32,
+) -> String {
+    let dist = (((ex - sx) * (ex - sx) + (ey - sy) * (ey - sy)) as f32).sqrt();
+    let loops = (dist / 15.0).max(1.0) as i32;
+
+    let mut s = String::new();
+    s.push_str("r\n");
+    s.push_str(&format!("d 0 {} {} 100\nc\nw 250\n", sx, sy));
+    for i in 1..=loops {
+        let (x, y, wait) = if i == loops {
+            (ex, ey, stop_delay_ms)
+        } else {
+            let x = sx + (ex - sx) * i / loops;
+            let y = sy + (ey - sy) * i / loops;
+            (x, y, 10)
+        };
+        s.push_str(&format!("m 0 {} {} 100\nc\nw {}\n", x, y, wait));
+    }
+    s.push_str("u 0\nc\nw 1000\n");
+    s
+}
+
+/// Bangun script drag single-finger dengan stop delay standar MyBot (1000 ms).
+#[inline]
+pub fn build_drag_script(sx: i32, sy: i32, ex: i32, ey: i32) -> String {
+    build_drag_script_with_delay(sx, sy, ex, ey, 1000)
+}
+
+/// Hitung total delay `w <ms>` di dalam sebuah script minitouch.
+pub fn estimate_script_duration_ms(script: &str) -> u64 {
+    script
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("w "))
+        .filter_map(|rest| rest.trim().parse::<u64>().ok())
+        .sum()
+}
 
 /// Push the minitouch binary to the device and chmod 755.
 pub async fn push_binary(adb: &Path, serial: &str, local_bin: &Path) -> Result<()> {
     if !local_bin.exists() {
-        return Err(anyhow!("minitouch binary not found at {}", local_bin.display()));
+        return Err(anyhow!(
+            "minitouch binary not found at '{}' (switch input_mode to 'legacy_adb' in profile config if minitouch is unavailable)",
+            local_bin.display()
+        ));
     }
     tracing::info!("minitouch: pushing {} -> {}", local_bin.display(), MINITOUCH_REMOTE_PATH);
     let push = Command::new(adb)
@@ -38,7 +105,10 @@ pub async fn push_binary(adb: &Path, serial: &str, local_bin: &Path) -> Result<(
         .await
         .map_err(|e| anyhow!("adb push minitouch failed: {}", e))?;
     if !push.status.success() {
-        return Err(anyhow!("adb push minitouch failed: {}", String::from_utf8_lossy(&push.stderr)));
+        return Err(anyhow!(
+            "adb push minitouch failed: {}",
+            String::from_utf8_lossy(&push.stderr)
+        ));
     }
     let chmod = Command::new(adb)
         .args(["-s", serial, "shell", "chmod", "755", MINITOUCH_REMOTE_PATH])
@@ -46,16 +116,16 @@ pub async fn push_binary(adb: &Path, serial: &str, local_bin: &Path) -> Result<(
         .await
         .map_err(|e| anyhow!("adb chmod minitouch failed: {}", e))?;
     if !chmod.status.success() {
-        return Err(anyhow!("adb chmod minitouch failed: {}", String::from_utf8_lossy(&chmod.stderr)));
+        return Err(anyhow!(
+            "adb chmod minitouch failed: {}",
+            String::from_utf8_lossy(&chmod.stderr)
+        ));
     }
     tracing::info!("minitouch: binary ready at {}", MINITOUCH_REMOTE_PATH);
     Ok(())
 }
 
 /// Push a script file to the device and run minitouch with `-i -f`.
-///
-/// `local_script` is the local path to the script file. `remote_name` is the
-/// filename to use on-device (e.g. "ZoomOut.minitouch").
 pub async fn run_script(
     adb: &Path,
     serial: &str,
@@ -95,4 +165,338 @@ pub async fn run_script(
     }
     tracing::info!("minitouch: script done");
     Ok(())
+}
+
+struct MinitouchSession {
+    stream: TcpStream,
+    caps: MinitouchCaps,
+    port: u16,
+    adb_path: PathBuf,
+    serial: String,
+    child: Option<Child>,
+}
+
+impl Drop for MinitouchSession {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.start_kill();
+        }
+        let _ = std::process::Command::new(&self.adb_path)
+            .args(["-s", &self.serial, "forward", "--remove", &format!("tcp:{}", self.port)])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Persistent minitouch socket daemon client (lazy-connect + auto-reconnect).
+pub struct MinitouchDaemon {
+    adb_path: PathBuf,
+    serial: String,
+    local_bin: PathBuf,
+    socket_name: String,
+    session: Mutex<Option<MinitouchSession>>,
+}
+
+impl MinitouchDaemon {
+    pub fn new(
+        adb_path: impl Into<PathBuf>,
+        serial: impl Into<String>,
+        local_bin: impl Into<PathBuf>,
+    ) -> Self {
+        let serial = serial.into();
+        let sanitized: String = serial
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let socket_name = format!("xbemod_mt_{}", sanitized);
+        Self {
+            adb_path: adb_path.into(),
+            serial,
+            local_bin: local_bin.into(),
+            socket_name,
+            session: Mutex::new(None),
+        }
+    }
+
+    /// Tap at game-space coordinates `(x, y)` via minitouch daemon.
+    pub async fn tap(&self, x: i32, y: i32) -> Result<()> {
+        let (dx, dy) = adjust_click_coordinates(x, y);
+        let mut guard = self.session.lock().await;
+        let caps = self.ensure_connected(&mut guard).await?;
+        let (tx, ty) = Self::map_device_coords(dx, dy, caps);
+        let p = caps.max_pressure.min(100).max(1);
+        let cmd = format!("r\nd 0 {} {} {}\nc\nw 25\nu 0\nc\n", tx, ty, p);
+        self.write_and_wait(&mut guard, &cmd, 25).await
+    }
+
+    /// Swipe from `(x1, y1)` to `(x2, y2)` in game-space via minitouch daemon.
+    pub async fn swipe(&self, x1: i32, y1: i32, x2: i32, y2: i32, stop_delay_ms: u32) -> Result<()> {
+        let (dx1, dy1) = adjust_click_coordinates(x1, y1);
+        let (dx2, dy2) = adjust_click_coordinates(x2, y2);
+        let mut guard = self.session.lock().await;
+        let caps = self.ensure_connected(&mut guard).await?;
+        let (sx, sy) = Self::map_device_coords(dx1, dy1, caps);
+        let (ex, ey) = Self::map_device_coords(dx2, dy2, caps);
+        let script = build_drag_script_with_delay(sx, sy, ex, ey, stop_delay_ms);
+        let wait_ms = estimate_script_duration_ms(&script);
+        self.write_and_wait(&mut guard, &script, wait_ms).await
+    }
+
+    /// Execute an arbitrary device-space minitouch script via the daemon.
+    pub async fn send_script(&self, script: &str) -> Result<()> {
+        let mut guard = self.session.lock().await;
+        let _ = self.ensure_connected(&mut guard).await?;
+        let mut normalized = script.to_string();
+        if !normalized.ends_with('\n') {
+            normalized.push('\n');
+        }
+        let wait_ms = estimate_script_duration_ms(&normalized);
+        self.write_and_wait(&mut guard, &normalized, wait_ms).await
+    }
+
+    fn map_device_coords(dx: i32, dy: i32, caps: MinitouchCaps) -> (i32, i32) {
+        // Jika device melaporkan resolusi virtual besar (mis. 0..32767), skalakan proporsional.
+        if caps.max_x > 2000 && caps.max_y > 2000 {
+            let sx = ((dx as f32 / 760.0) * caps.max_x as f32).round() as i32;
+            let sy = ((dy as f32 / 1080.0) * caps.max_y as f32).round() as i32;
+            return (sx.clamp(0, caps.max_x), sy.clamp(0, caps.max_y));
+        }
+        (dx, dy)
+    }
+
+    async fn write_and_wait(
+        &self,
+        guard: &mut Option<MinitouchSession>,
+        payload: &str,
+        wait_ms: u64,
+    ) -> Result<()> {
+        for attempt in 0..2 {
+            let _ = self.ensure_connected(guard).await?;
+            let sess = guard.as_mut().expect("session connected");
+            match sess.stream.write_all(payload.as_bytes()).await {
+                Ok(()) => {
+                    if let Err(e) = sess.stream.flush().await {
+                        tracing::warn!("minitouch flush error (attempt {}): {}", attempt + 1, e);
+                        *guard = None;
+                        continue;
+                    }
+                    if wait_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                    }
+                    return Ok(());
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "minitouch write error (attempt {}), reconnecting: {}",
+                        attempt + 1,
+                        e
+                    );
+                    *guard = None;
+                }
+            }
+        }
+        Err(anyhow!(
+            "minitouch daemon write failed after reconnect; periksa emulator atau ubah input_mode = \"legacy_adb\" di config"
+        ))
+    }
+
+    async fn ensure_connected(&self, guard: &mut Option<MinitouchSession>) -> Result<MinitouchCaps> {
+        if let Some(sess) = guard.as_ref() {
+            return Ok(sess.caps);
+        }
+        let sess = self.connect_or_spawn().await?;
+        let caps = sess.caps;
+        *guard = Some(sess);
+        Ok(caps)
+    }
+
+    async fn ensure_remote_binary(&self) -> Result<()> {
+        let exists = Command::new(&self.adb_path)
+            .args(["-s", &self.serial, "shell", "ls", MINITOUCH_REMOTE_PATH])
+            .output()
+            .await
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !exists {
+            push_binary(&self.adb_path, &self.serial, &self.local_bin).await?;
+        }
+        Ok(())
+    }
+
+    async fn connect_or_spawn(&self) -> Result<MinitouchSession> {
+        if self.adb_path.as_os_str().is_empty() || self.serial.is_empty() {
+            return Err(anyhow!(
+                "minitouch daemon requires valid adb_path and serial (or set input_mode = \"legacy_adb\")"
+            ));
+        }
+
+        self.ensure_remote_binary().await?;
+
+        let port = pick_free_local_port()?;
+        let forward = Command::new(&self.adb_path)
+            .args([
+                "-s",
+                &self.serial,
+                "forward",
+                &format!("tcp:{}", port),
+                &format!("localabstract:{}", self.socket_name),
+            ])
+            .output()
+            .await
+            .map_err(|e| anyhow!("adb forward failed: {}", e))?;
+        if !forward.status.success() {
+            return Err(anyhow!(
+                "adb forward failed ({}): {}; coba input_mode = \"legacy_adb\"",
+                forward.status,
+                String::from_utf8_lossy(&forward.stderr).trim()
+            ));
+        }
+
+        // 1. Coba sambung jika daemon dengan socket ini sudah berjalan di device.
+        if let Ok((stream, caps)) = try_connect_and_handshake(port).await {
+            tracing::info!(
+                "minitouch daemon attached: sock={} port={} caps={}x{} pressure={}",
+                self.socket_name, port, caps.max_x, caps.max_y, caps.max_pressure
+            );
+            return Ok(MinitouchSession {
+                stream,
+                caps,
+                port,
+                adb_path: self.adb_path.clone(),
+                serial: self.serial.clone(),
+                child: None,
+            });
+        }
+
+        // 2. Belum berjalan -> spawn daemon baru.
+        let mut child = Command::new(&self.adb_path)
+            .args([
+                "-s",
+                &self.serial,
+                "shell",
+                MINITOUCH_REMOTE_PATH,
+                "-n",
+                &self.socket_name,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| {
+                anyhow!(
+                    "gagal spawn minitouch daemon: {} (ubah input_mode = \"legacy_adb\" di config untuk fallback)",
+                    e
+                )
+            })?;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                let mut err_msg = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    use tokio::io::AsyncReadExt;
+                    let _ = stderr.read_to_string(&mut err_msg).await;
+                }
+                let _ = Command::new(&self.adb_path)
+                    .args(["-s", &self.serial, "forward", "--remove", &format!("tcp:{}", port)])
+                    .output()
+                    .await;
+                return Err(anyhow!(
+                    "minitouch daemon exited immediately ({}): {} — periksa device/binary atau ubah input_mode = \"legacy_adb\" di config",
+                    status,
+                    err_msg.trim()
+                ));
+            }
+
+            if let Ok((stream, caps)) = try_connect_and_handshake(port).await {
+                tracing::info!(
+                    "minitouch daemon started: sock={} port={} caps={}x{} pressure={}",
+                    self.socket_name, port, caps.max_x, caps.max_y, caps.max_pressure
+                );
+                return Ok(MinitouchSession {
+                    stream,
+                    caps,
+                    port,
+                    adb_path: self.adb_path.clone(),
+                    serial: self.serial.clone(),
+                    child: Some(child),
+                });
+            }
+
+            if tokio::time::Instant::now() >= deadline {
+                let _ = child.start_kill();
+                let _ = Command::new(&self.adb_path)
+                    .args(["-s", &self.serial, "forward", "--remove", &format!("tcp:{}", port)])
+                    .output()
+                    .await;
+                return Err(anyhow!(
+                    "timed out connecting to minitouch daemon (sock={}); ubah input_mode = \"legacy_adb\" di config untuk fallback",
+                    self.socket_name
+                ));
+            }
+
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+fn pick_free_local_port() -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| anyhow!("failed to bind ephemeral port for minitouch forward: {}", e))?;
+    Ok(listener.local_addr()?.port())
+}
+
+async fn try_connect_and_handshake(port: u16) -> Result<(TcpStream, MinitouchCaps)> {
+    let stream = tokio::time::timeout(
+        Duration::from_millis(400),
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map_err(|_| anyhow!("connect timeout"))?
+    .map_err(|e| anyhow!("connect error: {}", e))?;
+
+    let _ = stream.set_nodelay(true);
+    let mut reader = BufReader::new(stream);
+    let mut caps = MinitouchCaps::default();
+    let mut line = String::new();
+    let mut got_header = false;
+
+    let read_res = tokio::time::timeout(Duration::from_millis(800), async {
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).await?;
+            if n == 0 {
+                return Err(anyhow!("EOF before minitouch banner"));
+            }
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("^ ") {
+                let parts: Vec<i32> = rest
+                    .split_whitespace()
+                    .filter_map(|p| p.parse::<i32>().ok())
+                    .collect();
+                if parts.len() >= 4 {
+                    caps = MinitouchCaps {
+                        max_contacts: parts[0].max(1) as u32,
+                        max_x: parts[1],
+                        max_y: parts[2],
+                        max_pressure: parts[3],
+                    };
+                }
+                got_header = true;
+            } else if trimmed.starts_with("$ ") || trimmed == "$" {
+                break;
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await;
+
+    match read_res {
+        Ok(Ok(())) if got_header => Ok((reader.into_inner(), caps)),
+        Ok(Ok(())) => Err(anyhow!("missing minitouch capability line")),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(anyhow!("handshake timeout")),
+    }
 }

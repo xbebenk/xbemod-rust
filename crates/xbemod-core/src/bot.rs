@@ -2,11 +2,6 @@
 //!
 //! Orchestrates the main loop using VisionSystem + EmulatorControl.
 
-use crate::auto_upgrade::models::{
-    AutoUpgradeConfig, UpgradeSession,
-};
-use crate::auto_upgrade::assets::AutoUpgradeAssets;
-use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
 use crate::screen::{wait_main_screen, CoCScreenConfig};
 use crate::state::BotState;
 use anyhow::Result;

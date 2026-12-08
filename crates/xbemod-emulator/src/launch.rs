@@ -186,11 +186,19 @@ pub async fn set_window(
 
 /// Build an ADB control handle from resolved paths and instance info.
 pub fn build_control(paths: &MuMuPaths, info: &EmulatorInfo) -> MuMuAdbControl {
-    MuMuAdbControl {
-        serial: info.serial.clone(),
-        adb_path: paths.adb.clone(),
-        screen_size: info.screen_size,
-    }
+    let mut ctl = MuMuAdbControl::new(&info.serial, &paths.adb);
+    ctl.screen_size = info.screen_size;
+    ctl
+}
+
+/// Build an ADB control handle with explicit touch backend & minitouch binary path.
+pub fn build_control_with_backend(
+    paths: &MuMuPaths,
+    info: &EmulatorInfo,
+    backend: crate::TouchBackend,
+    minitouch_bin: impl Into<std::path::PathBuf>,
+) -> MuMuAdbControl {
+    build_control(paths, info).with_touch_backend(backend, minitouch_bin)
 }
 
 #[cfg(test)]
