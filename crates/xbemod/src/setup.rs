@@ -12,7 +12,9 @@ use xbemod_vision::{Image, ScreenCapture, SharedFolderCapture, SymbolOcr};
 use xbemod_core::{Bot, CoCScreenConfig, RunState, wait_main_screen};
 
 /// Re-export commonly used auto-upgrade types
+pub use xbemod_core::auto_upgrade::assets::AutoUpgradeAssets;
 pub use xbemod_core::auto_upgrade::models::{AutoUpgradeConfig, UpgradeSession};
+pub use xbemod_core::auto_upgrade::roi::AutoUpgradeRoiConfig;
 pub use xbemod_core::auto_upgrade::vision::find_upgrade_rows;
 
 /// OCR font paths.
@@ -86,6 +88,7 @@ pub async fn prepare_app_and_shared(
 }
 
 /// Setup a Bot (launch/foreground app, shared folder, capture) for one-shot commands.
+/// Also loads auto-upgrade assets and OCR fonts.
 pub async fn setup_bot(
     profile_name: String,
     profiles_dir: PathBuf,
@@ -107,6 +110,20 @@ pub async fn setup_bot(
     bot.screenshot_path = screenshot_path;
     bot.screen_cfg = xbemod_core::CoCScreenConfig::default();
     bot.minitouch_path = PathBuf::from("tools").join("minitouch").join("minitouch");
+
+    // Load auto-upgrade assets
+    bot.auto_upgrade_assets = AutoUpgradeAssets::load(Path::new("assets/templates/auto_upgrade"));
+
+    // Load OCR fonts for auto-upgrade
+    {
+        let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+        let fonts = OcrFonts::default();
+        ocr.load_font("coc-ms", &fonts.coc_ms)?;
+        ocr.load_font("coc-Builders", &fonts.coc_builders)?;
+        ocr.load_font("coc-upgrademenu-name", &fonts.coc_upgrademenu_name)?;
+        ocr.load_font("coc-upgrademenu-cost", &fonts.coc_upgrademenu_cost)?;
+    }
+
     Ok(bot)
 }
 

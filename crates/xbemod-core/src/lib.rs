@@ -20,9 +20,11 @@ pub use state::*;
 pub use screen::*;
 pub use village_report::*;
 pub use attack_csv::*;
-pub use vision_test::*;
 pub use auto_upgrade::*;
 pub use helpers::*;
+
+// Re-export specific vision_test functions needed by GUI
+pub use vision_test::{read_upgrade_menu, UpgradeRow};
 
 #[cfg(test)]
 mod tests {
