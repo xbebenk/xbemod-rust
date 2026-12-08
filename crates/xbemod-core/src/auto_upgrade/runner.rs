@@ -1,11 +1,12 @@
 //! Runner utama auto-upgrade: state machine ported from MyBot SearchUpgrade.
 
 use crate::auto_upgrade::actions::{
-    check_builder_apprentice, check_builder_potion, close_builder_menu, do_upgrade,
+    check_builder_potion, close_builder_menu, do_upgrade,
     find_th_in_upgrade_progress, is_goblin_builder,
     is_least_upgrade_time_over_one_day, is_second_goblin_hat, open_main_builder,
     refresh_village_report,
 };
+use crate::auto_upgrade::apprentice::check_builder_apprentice;
 use crate::auto_upgrade::models::{ResourceType, UpgradeCategory};
 use crate::auto_upgrade::scoring::{can_use_builder, check_resource_for_upgrade};
 use crate::auto_upgrade::vision::find_upgrade_rows;

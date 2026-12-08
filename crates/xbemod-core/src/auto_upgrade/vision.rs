@@ -1,9 +1,11 @@
 //! Vision helpers untuk auto-upgrade: deteksi baris upgrade, OCR nama & biaya.
 
 use crate::auto_upgrade::models::{
-    AutoUpgradeAssets, AutoUpgradeConfig, AutoUpgradeRoiConfig, ResourceType, UpgradeCandidate,
+    AutoUpgradeConfig, ResourceType, UpgradeCandidate,
     UpgradeCategory, UpgradeScore, UpgradeSession,
 };
+use crate::auto_upgrade::assets::AutoUpgradeAssets;
+use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
 use anyhow::Result;
 use std::path::Path;
 use xbemod_emulator::EmulatorControl;

@@ -3,9 +3,10 @@
 //! Orchestrates the main loop using VisionSystem + EmulatorControl.
 
 use crate::auto_upgrade::models::{
-    AutoUpgradeAssets, AutoUpgradeConfig, AutoUpgradeRoiConfig,
-    UpgradeSession,
+    AutoUpgradeConfig, UpgradeSession,
 };
+use crate::auto_upgrade::assets::AutoUpgradeAssets;
+use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
 use crate::screen::{wait_main_screen, CoCScreenConfig};
 use crate::state::BotState;
 use anyhow::Result;
@@ -55,9 +56,9 @@ pub struct Bot {
     /// Auto-Upgrade OCR engine (RefCell for interior mutability).
     pub auto_upgrade_ocr: RefCell<SymbolOcr>,
     /// Auto-Upgrade ROI config.
-    pub auto_upgrade_roi: crate::auto_upgrade::models::AutoUpgradeRoiConfig,
+    pub auto_upgrade_roi: crate::auto_upgrade::roi::AutoUpgradeRoiConfig,
     /// Auto-Upgrade loaded assets.
-    pub auto_upgrade_assets: crate::auto_upgrade::models::AutoUpgradeAssets,
+    pub auto_upgrade_assets: crate::auto_upgrade::assets::AutoUpgradeAssets,
     /// Auto-Upgrade config.
     pub auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig,
     /// Auto-Upgrade session state (RefCell for interior mutability).
@@ -88,8 +89,8 @@ impl Bot {
             screen_cfg: CoCScreenConfig::default(),
             minitouch_path: PathBuf::new(),
             auto_upgrade_ocr: RefCell::new(SymbolOcr::new()),
-            auto_upgrade_roi: crate::auto_upgrade::models::AutoUpgradeRoiConfig::default(),
-            auto_upgrade_assets: crate::auto_upgrade::models::AutoUpgradeAssets::default(),
+            auto_upgrade_roi: crate::auto_upgrade::roi::AutoUpgradeRoiConfig::default(),
+            auto_upgrade_assets: crate::auto_upgrade::assets::AutoUpgradeAssets::default(),
             auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig::default(),
             auto_upgrade_session: RefCell::new(crate::auto_upgrade::models::UpgradeSession::default()),
         }

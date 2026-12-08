@@ -1,0 +1,157 @@
+//! ROI (Region of Interest) configuration untuk Auto-Upgrade.
+
+use serde::{Deserialize, Serialize};
+
+/// ROI relative untuk OCR biaya & ikon sumber daya per baris (relatif terhadap m.y corner).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceCostOcrConfig {
+    /// Offset (dx, dy, w, h) ikon gold relatif m.y
+    pub gold_icon: (i32, i32, u32, u32),
+    /// Offset (dx, dy, w, h) teks cost gold
+    pub gold_cost: (i32, i32, u32, u32),
+    /// Offset (dx, dy, w, h) ikon elixir
+    pub elixir_icon: (i32, i32, u32, u32),
+    /// Offset (dx, dy, w, h) teks cost elixir
+    pub elixir_cost: (i32, i32, u32, u32),
+    /// Offset (dx, dy, w, h) ikon dark elixir
+    pub dark_icon: (i32, i32, u32, u32),
+    /// Offset (dx, dy, w, h) teks cost dark
+    pub dark_cost: (i32, i32, u32, u32),
+}
+
+impl Default for ResourceCostOcrConfig {
+    fn default() -> Self {
+        Self {
+            gold_icon: (1042, 29, 26, 24),
+            gold_cost: (925, 30, 118, 22),
+            elixir_icon: (1042, 29, 26, 24),
+            elixir_cost: (925, 30, 118, 22),
+            dark_icon: (1042, 29, 26, 24),
+            dark_cost: (925, 30, 118, 22),
+        }
+    }
+}
+
+/// ROI terpusat (1080x760) untuk auto-upgrade.
+/// SEMUA KOORDINAT PLACEHOLDER — PERLU KALIBRASI MANUAL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoUpgradeRoiConfig {
+    /// Pixel cek warna oranye tombol Builder di main screen (x, y).
+    pub builder_btn_pixel: (i32, i32),
+    /// Warna oranye tombol Builder (0xFCC610).
+    pub builder_btn_orange: (u8, u8, u8, u8),
+    /// Pixel X merah di pojok kanan atas menu builder (x, y).
+    pub builder_close_pixel: (i32, i32),
+    /// Warna X merah tutup menu builder (0xD0151A).
+    pub builder_close_red: (u8, u8, u8, u8),
+    /// Pencarian corner anchor (x0,y0,x1,y1).
+    pub corner_search: (i32, i32, i32, i32),
+    /// Crop nama upgrade (x,y,w,h) — y akan ditambah m.y + NAME_CROP_OFFSET_Y.
+    pub name_crop: (i32, i32, u32, u32),
+    /// OCR biaya & ikon resource per baris (relative to m.y).
+    pub resource_cost: ResourceCostOcrConfig,
+    /// Badge Gear (relative to m.y) — (x, y_offset, w, h).
+    pub gear_badge: (i32, i32, u32, u32),
+    /// Badge New (relative to m.y) — (x, y_offset, w, h).
+    pub new_badge: (i32, i32, u32, u32),
+    /// Titik klik baris upgrade (relative to m.y) — (x, y_offset).
+    pub row_click: (i32, i32),
+    /// Tombol Upgrade di popup konfirmasi (x,y,w,h).
+    pub upgrade_btn: (i32, i32, u32, u32),
+    /// Tombol Konfirmasi (x,y,w,h).
+    pub confirm_btn: (i32, i32, u32, u32),
+    /// Tombol Batal (x,y,w,h).
+    pub cancel_btn: (i32, i32, u32, u32),
+    /// Dialog peringatan TH (x,y,w,h).
+    pub th_warning: (i32, i32, u32, u32),
+    /// Deteksi gem terbuka (x,y) single pixel.
+    pub gem_open: (i32, i32),
+    /// Tombol Builder utama di main screen (x,y).
+    pub builder_btn: (i32, i32),
+    /// Badge Goblin Builder hijau (x,y) single pixel.
+    pub goblin_badge: (i32, i32),
+    /// Topi Goblin Builder ke-2 oranye (x,y) single pixel.
+    pub goblin_hat_2nd: (i32, i32),
+    /// Progress bar builder teratas untuk apprentice (x,y,w,h).
+    pub apprentice_progress: (i32, i32, u32, u32),
+    /// Posisi klik badge apprentice di builder menu (x,y).
+    pub apprentice_badge_pos: (i32, i32),
+    /// Posisi klik "Keep Assign" (x,y).
+    pub keep_assign_pos: (i32, i32),
+    /// Tombol Magic Items (x,y).
+    pub magic_items_btn: (i32, i32),
+    /// Tombol Builder Potion (x,y).
+    pub builder_potion_btn: (i32, i32),
+    /// Region Hero Hall upgrade window (x,y,w,h).
+    pub hero_hall_upgrade_region: (i32, i32, u32, u32),
+    /// Warna Goblin hijau (0xCBE953).
+    pub goblin_green: (u8, u8, u8, u8),
+    /// Warna topi Goblin oranye (0xD79146).
+    pub goblin_hat_orange: (u8, u8, u8, u8),
+    /// Warna hijau apprentice progress (0x6FB131).
+    pub apprentice_green: (u8, u8, u8, u8),
+    /// Toleransi warna pixel check.
+    pub tolerance: u8,
+    /// Region ikon Builder Apprentice di menu builder (x, y, w, h).
+    pub apprentice_icon_region: (i32, i32, u32, u32),
+    /// Region teks/indikator "Available" Apprentice (x, y, w, h).
+    pub apprentice_available_region: (i32, i32, u32, u32),
+    /// Pixel cek window Builder Apprentice / Helper Hut terbuka (x, y).
+    pub apprentice_window_pixel: (i32, i32),
+    /// Warna window Builder Apprentice (0x635550).
+    pub apprentice_window_color: (u8, u8, u8, u8),
+    /// Region tombol Assign Apprentice di dalam Helper Hut (x, y, w, h).
+    pub apprentice_assign_region: (i32, i32, u32, u32),
+    /// Pixel cek tombol Confirm hijau muncul (x, y).
+    pub apprentice_confirm_pixel: (i32, i32),
+    /// Warna tombol Confirm Apprentice hijau (0x8BD43A).
+    pub apprentice_confirm_green: (u8, u8, u8, u8),
+    /// Rect tombol Confirm Apprentice untuk klik acak (x, y, w, h).
+    pub apprentice_confirm_btn: (i32, i32, u32, u32),
+    /// Koordinat swipe scroll daftar builder: (x, y_start, y_end).
+    pub list_swipe: (i32, i32, i32),
+}
+
+impl Default for AutoUpgradeRoiConfig {
+    fn default() -> Self {
+        Self {
+            builder_btn_pixel: (1046, 646),
+            builder_btn_orange: (0xF9, 0xCD, 0x0D, 255),
+            builder_btn: (1055, 685),
+            builder_close_pixel: (1054, 42),
+            builder_close_red: (0xCF, 0x1B, 0x24, 255),
+            corner_search: (1030, 40, 1080, 720),
+            name_crop: (730, 8, 190, 26),
+            resource_cost: ResourceCostOcrConfig::default(),
+            gear_badge: (725, 35, 50, 22),
+            new_badge: (725, 35, 50, 22),
+            row_click: (850, 28),
+            upgrade_btn: (695, 605, 185, 70),
+            confirm_btn: (540, 620, 120, 50),
+            cancel_btn: (1035, 10, 40, 40),
+            th_warning: (340, 180, 400, 140),
+            gem_open: (540, 300),
+            goblin_badge: (995, 620),
+            goblin_hat_2nd: (950, 700),
+            apprentice_badge_pos: (880, 200),
+            magic_items_btn: (800, 650),
+            builder_potion_btn: (750, 550),
+            hero_hall_upgrade_region: (340, 180, 400, 200),
+            goblin_green: (0xCB, 0xE9, 0x53, 255),
+            goblin_hat_orange: (0xD7, 0x91, 0x46, 255),
+            tolerance: 20,
+            apprentice_progress: (669, 75, 40, 20),
+            apprentice_green: (0x83, 0xCC, 0x38, 255),
+            apprentice_icon_region: (600, 230, 60, 60),
+            apprentice_available_region: (550, 240, 100, 100),
+            apprentice_window_pixel: (1014, 102),
+            apprentice_window_color: (0xE8, 0x21, 0x25, 255),
+            apprentice_assign_region: (905, 280, 115, 60),
+            apprentice_confirm_pixel: (545, 595),
+            apprentice_confirm_green: (0x8B, 0xD4, 0x3B, 255),
+            keep_assign_pos: (325, 480),
+            apprentice_confirm_btn: (410, 530, 270, 95),
+            list_swipe: (850, 580, 250),
+        }
+    }
+}

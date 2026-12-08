@@ -17,6 +17,7 @@ use std::time::Duration;
 use tracing_appender::rolling;
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 use xbemod_common::{list_profiles, Profile};
+use crate::setup::prepare_app_and_shared;
 use xbemod_core::{
     converge_view, get_village_size, minitouch_swipe, run_village_report, wait_main_screen, Bot, CoCScreenConfig,
     RunState, VillageConfig,
@@ -32,6 +33,9 @@ use xbemod_core::auto_upgrade::{
     check_resource_for_upgrade, close_builder_menu, do_upgrade, find_upgrade_rows, open_main_builder,
 };
 use xbemod_vision::{Image, ScreenCapture, SharedFolderCapture, SymbolOcr};
+
+mod commands;
+mod setup;
 
 #[derive(Parser)]
 #[command(name = "xbemod", about = "xbeMod Clash of Clans Bot", long_about = None)]
@@ -251,50 +255,12 @@ fn main() -> Result<()> {
             block_on_async(collect_cmd(cli.profile, cli.profiles_dir, cli.instance))
         }
         Commands::TestUpgrades => {
-            block_on_async(test_upgrades_cmd(cli.profile, cli.profiles_dir, cli.instance))
+            block_on_async(commands::test_upgrades_cmd(cli.profile, cli.profiles_dir, cli.instance))
         }
         Commands::TestUpgradeFlow => {
-            block_on_async(test_upgrade_flow_cmd(cli.profile, cli.profiles_dir, cli.instance))
+            block_on_async(commands::test_upgrade_flow_cmd(cli.profile, cli.profiles_dir, cli.instance))
         }
     }
-}
-
-/// Helper terpusat untuk load profile, deteksi path MuMu, dan parse instance index.
-async fn resolve_target(
-    profile_name: String,
-    profiles_dir: PathBuf,
-    instance_override: Option<String>,
-) -> Result<(Profile, MuMuPaths, u32, String)> {
-    let profile = Profile::load(profiles_dir.join(&profile_name))?;
-    let cfg = &profile.config.general;
-    let paths = detect_mumu_paths(&cfg.install_dir, &cfg.adb_path)?;
-    let instance_str = instance_override.unwrap_or_else(|| cfg.instance.clone());
-    let index: u32 = instance_str
-        .trim()
-        .parse()
-        .map_err(|_| anyhow!("invalid instance index '{}' (expected a number)", instance_str))?;
-    Ok((profile, paths, index, instance_str))
-}
-
-/// Helper terpusat untuk memastikan game foreground + memvalidasi shared folder.
-async fn prepare_app_and_shared(
-    profile: &Profile,
-    paths: &MuMuPaths,
-    serial: &str,
-    instance_str: &str,
-) -> Result<(String, PathBuf, PathBuf)> {
-    let cfg = &profile.config.general;
-    let package = if cfg.package_name.is_empty() {
-        xbemod_emulator::DEFAULT_PACKAGE.to_string()
-    } else {
-        cfg.package_name.clone()
-    };
-    ensure_app_foreground(&paths.adb, serial, &package, Duration::from_secs(120)).await?;
-
-    let shared = resolve_shared_folder(paths, &cfg.shared_folder_path, instance_str);
-    check_shared_folder(&shared)?;
-    let screenshot_path = shared.join("screenshot.png");
-    Ok((package, shared, screenshot_path))
 }
 
 async fn list_instances(
@@ -343,7 +309,7 @@ async fn set_reso(
     height: u32,
     dpi: u32,
 ) -> Result<()> {
-    let (_p, paths, index, _) = resolve_target(profile_name, profiles_dir, instance_override).await?;
+    let (_p, paths, index, _) = crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
     set_resolution(&paths, index, width, height, dpi).await?;
     println!("Instance {} resolution set to {}x{} @ {} dpi.", index, width, height, dpi);
     Ok(())
@@ -355,7 +321,7 @@ async fn set_render(
     instance_override: Option<String>,
     mode: String,
 ) -> Result<()> {
-    let (_p, paths, index, _) = resolve_target(profile_name, profiles_dir, instance_override).await?;
+    let (_p, paths, index, _) = crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
     let parsed = match mode.to_lowercase().as_str() {
         "vk" | "vulkan" => RendererMode::Vk,
         "dx" | "directx" => RendererMode::Dx,
@@ -373,7 +339,7 @@ async fn set_dpi(
     dpi: u32,
     font: bool,
 ) -> Result<()> {
-    let (_p, paths, index, _) = resolve_target(profile_name, profiles_dir, instance_override).await?;
+    let (_p, paths, index, _) = crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
     if font {
         set_font_scale(&paths, index, dpi).await?;
         println!(
@@ -393,7 +359,7 @@ async fn rename(
     instance_override: Option<String>,
     name: String,
 ) -> Result<()> {
-    let (_p, paths, index, _) = resolve_target(profile_name, profiles_dir, instance_override).await?;
+    let (_p, paths, index, _) = crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
     rename_instance(&paths, index, &name).await?;
     println!("Instance {} renamed to '{}'.", index, name);
     Ok(())
@@ -408,7 +374,7 @@ async fn set_win(
     width: u32,
     height: u32,
 ) -> Result<()> {
-    let (_p, paths, index, _) = resolve_target(profile_name, profiles_dir, instance_override).await?;
+    let (_p, paths, index, _) = crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
     set_window(&paths, index, x, y, width, height).await?;
     println!("Instance {} window set to pos ({},{}) size {}x{}.", index, x, y, width, height);
     Ok(())
@@ -419,7 +385,7 @@ async fn emulator_info(
     profiles_dir: PathBuf,
     instance_override: Option<String>,
 ) -> Result<()> {
-    let (_p, paths, index, _) = resolve_target(profile_name, profiles_dir, instance_override).await?;
+    let (_p, paths, index, _) = crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
     let s = detect_settings(&paths, index).await?;
     let running = s.state == EmulatorState::Running;
     let win = if running {
@@ -443,7 +409,7 @@ async fn emulator_info(
             None => println!("window:           <not available>"),
         }
     } else {
-        println!("window:           <skipped (instance not running)>");
+        println!("window:           <not available>");
     }
     println!(
         "shared folder:    {}",
@@ -473,10 +439,10 @@ async fn village_report(
     ocr_debug: bool,
 ) -> Result<()> {
     let (profile, paths, index, instance_str) =
-        resolve_target(profile_name, profiles_dir, instance_override).await?;
+        crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
     let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
     let (_package, shared, screenshot_path) =
-        prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
+        crate::setup::prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
 
     let emulator = build_control(&paths, &info);
     let mut capture = SharedFolderCapture::new(shared);
@@ -518,7 +484,7 @@ async fn stop(
     profiles_dir: PathBuf,
     instance_override: Option<String>,
 ) -> Result<()> {
-    let (_p, paths, index, _) = resolve_target(profile_name, profiles_dir, instance_override).await?;
+    let (_p, paths, index, _) = crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
     stop_instance(&paths, index).await?;
     println!("Instance {} stopped.", index);
     Ok(())
@@ -583,7 +549,7 @@ async fn run_headless(
 ) -> Result<()> {
     tracing::info!("Starting headless bot for profile '{}'", profile_name);
     let (profile, paths, index, instance_str) =
-        resolve_target(profile_name, profiles_dir, instance_override).await?;
+        crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
 
     let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
     tracing::info!(
@@ -728,31 +694,6 @@ fn run_gui(profile_name: String, profiles_dir: PathBuf) -> Result<()> {
     Ok(())
 }
 
-/// Setup a Bot (launch/foreground app, shared folder, capture) for one-shot commands.
-async fn setup_bot(
-    profile_name: String,
-    profiles_dir: PathBuf,
-    instance_override: Option<String>,
-) -> Result<Bot> {
-    let (profile, paths, index, instance_str) =
-        resolve_target(profile_name, profiles_dir, instance_override).await?;
-    let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
-    let (package, shared, screenshot_path) =
-        prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
-
-    let emulator = build_control(&paths, &info);
-    let capture = SharedFolderCapture::new(shared);
-
-    let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
-    bot.adb_path = paths.adb;
-    bot.serial = info.serial;
-    bot.package = package;
-    bot.screenshot_path = screenshot_path;
-    bot.screen_cfg = CoCScreenConfig::default();
-    bot.minitouch_path = PathBuf::from("tools").join("minitouch").join("minitouch");
-    Ok(bot)
-}
-
 /// Shared handler untuk perintah `zoomout` dan `centerbase`.
 async fn run_converge_cmd(
     label: &str,
@@ -761,7 +702,7 @@ async fn run_converge_cmd(
     instance_override: Option<String>,
     args: ConvergeArgs,
 ) -> Result<()> {
-    let mut bot = setup_bot(profile_name, profiles_dir, instance_override).await?;
+    let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
     let res = converge_view(
         &mut bot,
         args.max_iters,
@@ -784,210 +725,9 @@ async fn collect_cmd(
     profiles_dir: PathBuf,
     instance_override: Option<String>,
 ) -> Result<()> {
-    let mut bot = setup_bot(profile_name, profiles_dir, instance_override).await?;
+    let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
     xbemod_core::collect_resources(&mut bot).await?;
     Ok(())
-}
-
-/// Read the builder upgrade menu using corner icon as Y anchor.
-async fn test_upgrades_cmd(
-    profile_name: String,
-    profiles_dir: PathBuf,
-    instance_override: Option<String>,
-) -> Result<()> {
-    let mut bot = setup_bot(profile_name, profiles_dir, instance_override).await?;
-
-    // Load auto-upgrade assets & ROI config
-    let assets = AutoUpgradeAssets::load(Path::new("assets/templates/auto_upgrade"));
-    let roi = AutoUpgradeRoiConfig::default();
-
-    // OCR engine for upgrade names
-    let mut ocr = SymbolOcr::new();
-    ocr.load_font(
-        "coc-upgrademenu-name",
-        Path::new("assets/ocr_symbols/coc-upgrademenu-name"),
-    )?;
-    ocr.load_font(
-        "coc-upgrademenu-cost",
-        Path::new("assets/ocr_symbols/coc-upgrademenu-cost"),
-    )?;
-
-    // Screenshot once
-    bot.emulator.take_screenshot(&bot.screenshot_path).await?;
-    let mut screen = bot.capture.capture(None).await?;
-
-    // Run find_upgrade_rows
-    let mut session = UpgradeSession::default();
-    let config = AutoUpgradeConfig::default();
-    let (candidates, _) = find_upgrade_rows(
-        &*bot.emulator,
-        &mut *bot.capture,
-        &bot.screenshot_path,
-        &assets,
-        &roi,
-        &mut ocr,
-        &mut session,
-        &config,
-        0, 0, 0, // gold, elixir, dark (dummy for scoring)
-    )
-    .await?;
-
-    // Print results
-    for c in &candidates {
-        println!(
-            "[baris] {} | {:?} | {} | {:?} | {:?}",
-            c.name, c.resource, c.cost, c.score, c.category
-        );
-    }
-
-    // Debug image with colored boxes
-    let dbg_dir = Path::new("Logs").join("upgrade_crops");
-    let _ = std::fs::create_dir_all(&dbg_dir);
-
-    // Re-run to get corners for debug draw (or we could return corners from find_upgrade_rows)
-    // For now, let's save a simple debug image with candidate info
-    for c in &candidates {
-        // Draw corner anchor (green) - we don't have corner x,y in candidate, skip for now
-        // Draw name crop (blue)
-        let crop_y = (c.anchor_y + 8).max(0) as u32;
-        let (ncx, _ncy, ncw, nch) = AutoUpgradeRoiConfig::default().name_crop;
-        draw_rect(
-            &mut screen,
-            ncx,
-            crop_y as i32,
-            ncw,
-            nch,
-            (0, 0, 255),
-        );
-
-        // Draw cost crop (yellow) - at (925, anchor_y + 30, 118, 22)
-        let cost_y = c.anchor_y + 30;
-        draw_rect(
-            &mut screen,
-            925,
-            cost_y,
-            118,
-            22,
-            (255, 255, 0),
-        );
-
-        // Draw resource icon crop (magenta) - at (1040, anchor_y + 27, 30, 29)
-        let icon_y = c.anchor_y + 27;
-        draw_rect(
-            &mut screen,
-            1040,
-            icon_y,
-            30,
-            29,
-            (255, 0, 255),
-        );
-    }
-
-    let out = dbg_dir.join("rows.png");
-    if let Err(e) = screen.save(&out) {
-        tracing::warn!("test_upgrades_cmd: gagal simpan {}: {}", out.display(), e);
-    } else {
-        tracing::info!("test_upgrades_cmd: debug disimpan ke {}", out.display());
-    }
-
-    Ok(())
-}
-
-async fn test_upgrade_flow_cmd(
-    profile_name: String,
-    profiles_dir: PathBuf,
-    instance_override: Option<String>,
-) -> Result<()> {
-    let mut bot = setup_bot(profile_name, profiles_dir, instance_override).await?;
-
-    // Pastikan bot dalam state Running (runner.rs cek is_bot_running)
-    if let Ok(mut state) = bot.control.lock() {
-        *state = xbemod_core::bot::RunState::Running;
-    }
-
-    // Aktifkan config auto-upgrade & isi TH level (>= 9 supaya Apprentice jalan)
-    bot.auto_upgrade_config.enabled = true;
-    bot.auto_upgrade_config.town_hall_level = 14; // sesuaikan TH akun tesmu
-    // bot.auto_upgrade_config.test_mode = true; // buka komen ini kalau cuma mau tes klik tanpa beneran upgrade
-
-    // Wait for main screen
-    wait_main_screen(
-        &*bot.emulator,
-        &mut *bot.capture,
-        &bot.screenshot_path,
-        &bot.screen_cfg,
-        Duration::from_secs(180),
-    )
-    .await?;
-
-    {
-        let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
-        let base = PathBuf::from("assets").join("ocr_symbols");
-        ocr.load_font("coc-ms", &base.join("coc-ms"))?;
-        ocr.load_font("coc-Builders", &base.join("coc-Builders"))?;
-        ocr.load_font("coc-upgrademenu-name", &base.join("coc-upgrademenu-name"))?;
-        ocr.load_font("coc-upgrademenu-cost", &base.join("coc-upgrademenu-cost"))?;
-        bot.auto_upgrade_assets =
-        AutoUpgradeAssets::load(Path::new("assets/templates/auto_upgrade"));
-    }
-
-    // Jalankan entry asli auto-upgrade dari runner.rs
-    xbemod_core::auto_upgrade::run_auto_upgrade(&mut bot).await?;
-
-    Ok(())
-}
-
-/// Draw a rectangle outline on an RGBA image (2px thick).
-fn draw_rect(img: &mut Image, x: i32, y: i32, w: u32, h: u32, color: (u8, u8, u8)) {
-    let (iw, ih) = img.dimensions();
-    if iw == 0 || ih == 0 {
-        return;
-    }
-    let mut px = *img.get_pixel(0, 0);
-    px[0] = color.0;
-    px[1] = color.1;
-    px[2] = color.2;
-    px[3] = 255;
-    for t in 0..2 {
-        for dx in 0..w {
-            for yy in [y + t, y + h as i32 - 1 - t] {
-                if yy >= 0 && (yy as u32) < ih {
-                    let xx = x + dx as i32;
-                    if xx >= 0 && (xx as u32) < iw {
-                        img.put_pixel(xx as u32, yy as u32, px);
-                    }
-                }
-            }
-        }
-        for dy in 0..h {
-            for xx in [x + t, x + w as i32 - 1 - t] {
-                if xx >= 0 && (xx as u32) < iw {
-                    let yy = y + dy as i32;
-                    if yy >= 0 && (yy as u32) < ih {
-                        img.put_pixel(xx as u32, yy as u32, px);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Launch/foreground the configured instance and capture one fresh screenshot.
-async fn capture_fresh_screen(
-    profile_name: String,
-    profiles_dir: PathBuf,
-    instance_override: Option<String>,
-) -> Result<Image> {
-    let (profile, paths, index, instance_str) =
-        resolve_target(profile_name, profiles_dir, instance_override).await?;
-    let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
-    let (_package, shared, screenshot_path) =
-        prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
-
-    let emulator = build_control(&paths, &info);
-    emulator.take_screenshot(&screenshot_path).await?;
-    let mut capture = SharedFolderCapture::new(shared);
-    Ok(capture.capture(None).await?)
 }
 
 /// Capture the main screen once and measure the village size.
@@ -996,7 +736,7 @@ async fn get_village_size_cmd(
     profiles_dir: PathBuf,
     instance_override: Option<String>,
 ) -> Result<()> {
-    let screen = capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
+    let screen = crate::setup::capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
     let vs = get_village_size(&screen);
     if vs.scenery.is_empty() {
         println!("getvillagesize: no stone found (scenery unknown)");
@@ -1015,7 +755,7 @@ async fn find_stone_cmd(
     profiles_dir: PathBuf,
     instance_override: Option<String>,
 ) -> Result<()> {
-    let screen = capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
+    let screen = crate::setup::capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
     let stone = xbemod_core::find_stone(&screen);
     if stone.scenery.is_empty() {
         println!("findstone: no stone found");
@@ -1035,7 +775,7 @@ async fn find_tree_cmd(
     instance_override: Option<String>,
     scenery: String,
 ) -> Result<()> {
-    let screen = capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
+    let screen = crate::setup::capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
     let tree = xbemod_core::find_tree(&screen, &scenery);
     if tree.template.is_empty() {
         println!("findtree: no tree found for scenery '{}'", scenery);
