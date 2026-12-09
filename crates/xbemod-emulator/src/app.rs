@@ -1,4 +1,4 @@
-//! Android app (game) lifecycle helpers over ADB.
+﻿//! Android app (game) lifecycle helpers over ADB.
 //!
 //! Used to ensure the game is running and in the foreground before the bot
 //! starts capturing the screen. All steps are logged verbosely so failures are
@@ -7,7 +7,6 @@
 use anyhow::{anyhow, Result};
 use std::path::Path;
 use std::time::Duration;
-use tokio::process::Command;
 
 /// Default Clash of Clans package name.
 pub const DEFAULT_PACKAGE: &str = "com.supercell.clashofclans";
@@ -16,7 +15,7 @@ pub const DEFAULT_PACKAGE: &str = "com.supercell.clashofclans";
 /// without treating a non-zero exit as an error (pidof/grep use non-zero for
 /// "not found").
 async fn adb_shell_raw(adb: &Path, serial: &str, cmd: &str) -> Result<(bool, String, String)> {
-    let output = Command::new(adb)
+    let output = crate::adb_command(adb)
         .arg("-s")
         .arg(serial)
         .arg("shell")

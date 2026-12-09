@@ -27,6 +27,44 @@ pub use settings::{
 pub use shared::{check_shared_folder, resolve_shared_folder};
 pub use window::{get_window_rect, WindowRect};
 
+/// Dedicated ADB server port used by `xbemod-rust` so its daemon never collides
+/// with port 5037 used by other tools (e.g. MyBot.run or older adb binaries).
+pub const DEFAULT_ADB_SERVER_PORT: &str = "5039";
+
+/// Return the ADB server port (`XBEMOD_ADB_SERVER_PORT`, else `ANDROID_ADB_SERVER_PORT`, else `5039`).
+pub fn adb_server_port() -> String {
+    std::env::var("XBEMOD_ADB_SERVER_PORT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("ANDROID_ADB_SERVER_PORT")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| DEFAULT_ADB_SERVER_PORT.to_string())
+}
+
+/// Build an async `tokio::process::Command` for `adb` bound to our isolated ADB server port.
+pub fn adb_command(adb: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(adb);
+    cmd.env("ANDROID_ADB_SERVER_PORT", adb_server_port());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
+/// Build a sync `std::process::Command` for `adb` bound to our isolated ADB server port.
+pub fn adb_std_command(adb: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(adb);
+    cmd.env("ANDROID_ADB_SERVER_PORT", adb_server_port());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 
@@ -152,4 +190,5 @@ mod tests {
         assert!(info.is_running);
     }
 }
+
 

@@ -1,4 +1,4 @@
-//! MuMu ADB-based control (primary implementation).
+﻿//! MuMu ADB-based control (primary implementation).
 //!
 //! Communicates with MuMu via `adb` executable and persistent minitouch daemon.
 
@@ -129,7 +129,7 @@ impl MuMuAdbControl {
 
     /// Run an adb shell command and return stdout.
     async fn adb_shell(&self, cmd: &str) -> anyhow::Result<String> {
-        let output = tokio::process::Command::new(&self.adb_path)
+        let output = crate::adb_command(&self.adb_path)
             .arg("-s")
             .arg(&self.serial)
             .arg("shell")
@@ -248,6 +248,33 @@ impl EmulatorControl for MuMuAdbControl {
             };
             if !emu_running {
                 self.relaunch().await?;
+            } else if !self.serial.is_empty() {
+                let state_ok = crate::adb_command(&self.adb_path)
+                    .args(["-s", &self.serial, "get-state"])
+                    .output()
+                    .await
+                    .map(|o| {
+                        o.status.success()
+                            && String::from_utf8_lossy(&o.stdout).trim() == "device"
+                    })
+                    .unwrap_or(false);
+                if !state_ok {
+                    tracing::warn!(
+                        "ADB connection to {} lost on port {}; reconnecting...",
+                        self.serial,
+                        crate::adb_server_port()
+                    );
+                    if let Err(e) = crate::verify_adb_ready(
+                        &paths,
+                        &self.serial,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                    {
+                        tracing::warn!("ADB reconnect failed ({}); relaunching...", e);
+                        self.relaunch().await?;
+                    }
+                }
             }
         }
         Ok(())
@@ -296,7 +323,7 @@ impl EmulatorControl for MuMuAdbControl {
             return Ok(save_path.to_path_buf());
         }
 
-        let output = tokio::process::Command::new(&self.adb_path)
+        let output = crate::adb_command(&self.adb_path)
             .arg("-s")
             .arg(&self.serial)
             .arg("exec-out")
