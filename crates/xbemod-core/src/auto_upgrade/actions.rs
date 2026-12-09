@@ -251,15 +251,15 @@ pub async fn check_builder_potion(
     assets: &AutoUpgradeAssets,
     roi: &AutoUpgradeRoiConfig,
     config: &AutoUpgradeConfig,
-) -> Result<()> {
+) -> Result<bool> {
     if !config.use_builder_potion {
-        return Ok(());
+        return Ok(false);
     }
 
     let screen = grab_screen(emulator, capture, screenshot_path).await?;
     if !is_least_upgrade_time_over_one_day(&screen, assets, roi).await {
         tracing::info!("Skip Builder Potion: least upgrade time <= 1 hari");
-        return Ok(());
+        return Ok(false);
     }
 
     tracing::info!("Aktifkan Builder Potion");
@@ -271,8 +271,9 @@ pub async fn check_builder_potion(
     wait_ms(500).await;
 
     tap_rect_center(emulator, roi.cancel_btn).await?;
+    wait_ms(500).await;
 
-    Ok(())
+    Ok(true)
 }
 
 /// Cek apakah jendela Gem terbuka melalui satu pixel ROI auto-upgrade.

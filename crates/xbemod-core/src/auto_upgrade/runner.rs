@@ -148,9 +148,10 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         }
     }
 
-    // 7. Check builder potion if free == 0, lalu refresh report hanya jika potion dicek
+    // 7. Check builder potion if free == 0, lalu refresh report hanya jika potion aktif
+    let mut builder_menu_open = true;
     if free_builders == 0 {
-        check_builder_potion(
+        let potion_used = check_builder_potion(
             &*bot.emulator,
             &mut *bot.capture,
             &bot.screenshot_path,
@@ -159,12 +160,49 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
             &config,
         )
         .await?;
+        if potion_used {
+            builder_menu_open = false;
+            let refreshed = refresh_village_report(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                bot.auto_upgrade_ocr.borrow_mut(),
+            )
+            .await?;
+            gold = refreshed.gold;
+            elixir = refreshed.elixir;
+            dark = refreshed.dark;
+            free_builders = refreshed.free_builders;
+            tracing::info!(
+                "Post-potion village report: G{} E{} D{} builders {}/{}",
+                gold,
+                elixir,
+                dark,
+                free_builders,
+                refreshed.total_builders
+            );
+        }
     }
 
     // 8. Verify can_use_builder & minimum gold
     if !can_use_builder(free_builders as i32, &config) || gold < config.smart_min_gold {
         tracing::warn!("Builder/resource tidak cukup, abort");
-        close_builder_menu(&*bot.emulator, &bot.auto_upgrade_roi).await?;
+        if builder_menu_open {
+            close_builder_menu(&*bot.emulator, &bot.auto_upgrade_roi).await?;
+        }
+        return Ok(());
+    }
+
+    if !builder_menu_open
+        && !open_main_builder(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &bot.auto_upgrade_roi,
+        )
+        .await?
+    {
+        tracing::warn!("Gagal buka ulang builder menu setelah Builder Potion, abort");
         return Ok(());
     }
 

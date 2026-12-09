@@ -105,3 +105,54 @@ impl Default for AutoUpgradeConfig {
         }
     }
 }
+
+impl From<&xbemod_common::UpgradeConfig> for AutoUpgradeConfig {
+    fn from(cfg: &xbemod_common::UpgradeConfig) -> Self {
+        Self {
+            enabled: cfg.enabled,
+            test_mode: false,
+            town_hall_level: cfg.town_hall_level,
+            chk_rush_th: cfg.chk_rush_th,
+            upgrade_other_defenses: cfg.upgrade_other_defenses,
+            hero_priority: cfg.hero_priority,
+            use_wall_reserve_builder: cfg.use_wall_reserve_builder,
+            upgrade_wall_save_builder: cfg.upgrade_wall_save_builder,
+            hero_reserved_builder: cfg.hero_reserved_builder,
+            use_builder_potion: cfg.use_builder_potion,
+            use_hero_books: cfg.use_hero_books,
+            hero_min_upgrade_days: cfg.hero_min_upgrade_days,
+            smart_min_gold: cfg.smart_min_gold,
+            smart_min_elixir: cfg.smart_min_elixir,
+            smart_min_dark: cfg.smart_min_dark,
+            ignore_gold: cfg.ignore_gold,
+            ignore_elixir: cfg.ignore_elixir,
+            ignore_dark: cfg.ignore_dark,
+            ignored_upgrades: cfg.ignored_upgrades.iter().cloned().collect(),
+            essential_upgrades: Vec::new(),
+            other_defenses: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_from_common_upgrade_config() {
+        let mut src = xbemod_common::UpgradeConfig::default();
+        src.enabled = false;
+        src.town_hall_level = 14;
+        src.use_builder_potion = true;
+        src.smart_min_gold = 250_000;
+        src.ignored_upgrades = vec!["Wall".to_string(), "Mortar".to_string()];
+
+        let dst = AutoUpgradeConfig::from(&src);
+        assert!(!dst.enabled);
+        assert_eq!(dst.town_hall_level, 14);
+        assert!(dst.use_builder_potion);
+        assert_eq!(dst.smart_min_gold, 250_000);
+        assert!(dst.ignored_upgrades.contains("Wall"));
+        assert!(dst.ignored_upgrades.contains("Mortar"));
+    }
+}

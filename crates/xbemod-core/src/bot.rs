@@ -107,6 +107,8 @@ impl Bot {
         capture: Box<dyn ScreenCapture>,
     ) -> Self {
         let config = profile.config.clone();
+        let auto_upgrade_config =
+            crate::auto_upgrade::models::AutoUpgradeConfig::from(&config.upgrade);
         Self {
             profile,
             config,
@@ -122,7 +124,7 @@ impl Bot {
             auto_upgrade_ocr: RefCell::new(SymbolOcr::new()),
             auto_upgrade_roi: crate::auto_upgrade::roi::AutoUpgradeRoiConfig::default(),
             auto_upgrade_assets: crate::auto_upgrade::assets::AutoUpgradeAssets::default(),
-            auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig::default(),
+            auto_upgrade_config,
             auto_upgrade_session: RefCell::new(crate::auto_upgrade::models::UpgradeSession::default()),
 
             needs_converge: true,
@@ -324,10 +326,24 @@ impl Bot {
                 return Ok(cont);
             }
 
-            if self.auto_upgrade_config.enabled
-                && report.ok
-                && (report.free_builders > 0 || self.auto_upgrade_config.use_builder_potion)
-            {
+            if !self.auto_upgrade_config.enabled {
+                tracing::info!("Skip auto-upgrade: nonaktif di konfigurasi");
+            } else if !report.ok {
+                tracing::warn!(
+                    "Skip auto-upgrade: village report gagal membaca total builder (ok=false)"
+                );
+            } else if report.free_builders == 0 && !self.auto_upgrade_config.use_builder_potion {
+                tracing::info!(
+                    "Skip auto-upgrade: builders 0/{} (use_builder_potion=false)",
+                    report.total_builders
+                );
+            } else {
+                if report.free_builders == 0 {
+                    tracing::info!(
+                        "Builders 0/{}, masuk auto-upgrade untuk cek Builder Potion/Apprentice",
+                        report.total_builders
+                    );
+                }
                 run_auto_upgrade(self).await?;
             }
             if let Some(cont) = self.check_abort() {
@@ -376,6 +392,23 @@ impl Bot {
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
             }
+        }
+
+        if self.switch_accounts.len() <= 1 {
+            let collect_rem = self
+                .last_collect
+                .map(|t| self.collect_interval.saturating_sub(t.elapsed()).as_secs())
+                .unwrap_or(0);
+            let upgrade_rem = self
+                .last_upgrade_check
+                .map(|t| self.upgrade_interval.saturating_sub(t.elapsed()).as_secs())
+                .unwrap_or(0);
+            tracing::info!(
+                "Iterasi selesai (tidur {}s; collect berikutnya ~{}s, cek upgrade berikutnya ~{}s)",
+                self.cycle_interval.as_secs(),
+                collect_rem,
+                upgrade_rem
+            );
         }
 
         self.last_action = Instant::now();
