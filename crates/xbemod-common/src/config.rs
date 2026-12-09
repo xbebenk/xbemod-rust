@@ -189,6 +189,42 @@ pub struct DeadBaseConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpgradeConfig {
+    /// Enable automatic building/hero upgrades during bot loop.
+    pub enabled: bool,
+    /// Town Hall level (used e.g. for Builder Apprentice >= TH9 and TH checks).
+    pub town_hall_level: u8,
+    /// Rush Town Hall scoring mode.
+    pub chk_rush_th: bool,
+    /// Include other defenses in auto-upgrade scoring.
+    pub upgrade_other_defenses: bool,
+    /// Prioritize heroes above normal buildings.
+    pub hero_priority: bool,
+    /// Allow spending the builder reserved for walls on low-cost upgrades.
+    pub use_wall_reserve_builder: bool,
+    /// Keep 1 builder reserved for wall upgrades.
+    pub upgrade_wall_save_builder: bool,
+    /// Number of builders reserved exclusively for hero upgrades.
+    pub hero_reserved_builder: i32,
+    /// Activate Builder Potion when 0 builders are free and min upgrade time > 1d.
+    pub use_builder_potion: bool,
+    /// Use Books of Heroes when upgrading heroes.
+    pub use_hero_books: bool,
+    /// Minimum upgrade duration (days) to trigger hero books.
+    pub hero_min_upgrade_days: u32,
+    /// Minimum gold to keep in storage after starting an upgrade.
+    pub smart_min_gold: u64,
+    /// Minimum elixir to keep in storage after starting an upgrade.
+    pub smart_min_elixir: u64,
+    /// Minimum dark elixir to keep in storage after starting an upgrade.
+    pub smart_min_dark: u64,
+    /// Skip upgrades costing gold.
+    pub ignore_gold: bool,
+    /// Skip upgrades costing elixir.
+    pub ignore_elixir: bool,
+    /// Skip upgrades costing dark elixir.
+    pub ignore_dark: bool,
+    /// Keywords/names of upgrades to ignore.
+    pub ignored_upgrades: Vec<String>,
     /// Ordered building priority list.
     pub priority: Vec<String>,
     /// Hero upgrade toggles.
@@ -204,6 +240,24 @@ pub struct UpgradeConfig {
 impl Default for UpgradeConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
+            town_hall_level: 0,
+            chk_rush_th: false,
+            upgrade_other_defenses: false,
+            hero_priority: true,
+            use_wall_reserve_builder: false,
+            upgrade_wall_save_builder: false,
+            hero_reserved_builder: 0,
+            use_builder_potion: false,
+            use_hero_books: false,
+            hero_min_upgrade_days: 0,
+            smart_min_gold: 0,
+            smart_min_elixir: 0,
+            smart_min_dark: 0,
+            ignore_gold: false,
+            ignore_elixir: false,
+            ignore_dark: false,
+            ignored_upgrades: Vec::new(),
             priority: vec![
                 "TownHall".to_string(),
                 "EagleArtillery".to_string(),

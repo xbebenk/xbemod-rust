@@ -1,4 +1,4 @@
-﻿//! Settings tab & Upgrades tab UI covering all BotConfig fields.
+//! Settings tab & Upgrades tab UI covering all BotConfig fields.
 
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as icons;
@@ -22,6 +22,155 @@ const SETTINGS_TABS: &[(&str, &str)] = &[
 impl ConfigApp {
     pub(crate) fn upgrades_tab(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            self.card_with_icon(
+                ui,
+                icons::SLIDERS,
+                "Auto-Upgrade Controls",
+                Some("Core auto-upgrade behavior, Town Hall level & potions"),
+                |s, ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.enabled,
+                            "Enable Auto-Upgrade",
+                        );
+                        ui.add_space(12.0);
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.upgrade.town_hall_level)
+                                .range(0..=17)
+                                .prefix("TH Level: "),
+                        );
+                        ui.add_space(12.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.chk_rush_th,
+                            "Rush TH",
+                        );
+                        ui.add_space(12.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.hero_priority,
+                            "Hero Priority",
+                        );
+                        ui.add_space(12.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.upgrade_other_defenses,
+                            "Other Defenses",
+                        );
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.use_builder_potion,
+                            "Use Builder Potion",
+                        );
+                        ui.add_space(12.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.use_hero_books,
+                            "Use Hero Books",
+                        );
+                        ui.add_space(12.0);
+                        ui.add_enabled(
+                            s.config.upgrade.use_hero_books,
+                            egui::DragValue::new(&mut s.config.upgrade.hero_min_upgrade_days)
+                                .range(0..=30)
+                                .prefix("Hero Min Days: "),
+                        );
+                    });
+                },
+            );
+
+            self.card_with_icon(
+                ui,
+                icons::SHIELD,
+                "Builder Reserves & Resource Limits",
+                Some("Minimum resources to keep & builder reserve rules"),
+                |s, ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.upgrade_wall_save_builder,
+                            "Save Builder for Walls",
+                        );
+                        ui.add_space(12.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.use_wall_reserve_builder,
+                            "Use Wall Reserve Builder",
+                        );
+                        ui.add_space(12.0);
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.upgrade.hero_reserved_builder)
+                                .range(0..=6)
+                                .prefix("Hero Reserved: "),
+                        );
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.upgrade.smart_min_gold)
+                                .range(0..=50_000_000)
+                                .speed(10_000.0)
+                                .prefix("Min Gold: "),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.upgrade.smart_min_elixir)
+                                .range(0..=50_000_000)
+                                .speed(10_000.0)
+                                .prefix("Min Elixir: "),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.upgrade.smart_min_dark)
+                                .range(0..=1_000_000)
+                                .speed(1_000.0)
+                                .prefix("Min Dark: "),
+                        );
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.ignore_gold,
+                            "Ignore Gold",
+                        );
+                        ui.add_space(12.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.ignore_elixir,
+                            "Ignore Elixir",
+                        );
+                        ui.add_space(12.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.ignore_dark,
+                            "Ignore Dark",
+                        );
+                    });
+                },
+            );
+
+            self.card_with_icon(
+                ui,
+                icons::HAMMER,
+                "Ignored Upgrades",
+                Some("Buildings or hero keywords to skip"),
+                |s, ui| {
+                    widgets::string_list_editor(
+                        ui,
+                        "ignored_upgrades",
+                        &mut s.config.upgrade.ignored_upgrades,
+                        &mut s.list_drafts,
+                        "Keyword (e.g. Wall, Mortar, Queen)",
+                        &["Wall", "Barbarian", "Queen", "Warden", "Champion", "Collector", "Mine"],
+                    );
+                },
+            );
+
             self.card_with_icon(
                 ui,
                 icons::HAMMER,
