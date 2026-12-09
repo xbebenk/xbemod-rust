@@ -224,6 +224,9 @@ impl Bot {
         self.emulator.ensure_ready().await?;
 
         if let Err(e) = self.ensure_game_alive().await {
+            if crate::control::is_stopped_error(&e) || self.run_state() == RunState::Stopped {
+                return Err(e);
+            }
             tracing::warn!("ensure_game_alive gagal ({}), mencoba recover emulator...", e);
             self.emulator.relaunch().await?;
             self.needs_converge = true;
@@ -280,7 +283,8 @@ impl Bot {
                 RunState::Running => {}
             }
 
-            match self.main_loop_iteration().await {
+            let ctrl = self.control.clone();
+            match crate::control::scope_control(ctrl, self.main_loop_iteration()).await {
                 Ok(should_continue) => {
                     if !should_continue {
                         break;
@@ -304,6 +308,10 @@ impl Bot {
                     }
                 }
                 Err(e) => {
+                    if crate::control::is_stopped_error(&e) || self.run_state() == RunState::Stopped {
+                        tracing::info!("Bot stopped cleanly during active routine.");
+                        break;
+                    }
                     tracing::error!("Error in main loop iteration: {e:#}");
                     self.just_switched_account = false;
                     self.sleep_responsive(Duration::from_secs(5)).await;

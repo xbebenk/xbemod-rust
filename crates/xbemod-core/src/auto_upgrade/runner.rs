@@ -10,23 +10,16 @@ use crate::auto_upgrade::apprentice::check_builder_apprentice;
 use crate::auto_upgrade::models::{ResourceType, UpgradeCategory};
 use crate::auto_upgrade::scoring::{can_use_builder, check_resource_for_upgrade};
 use crate::auto_upgrade::vision::find_upgrade_rows;
-use crate::bot::{Bot, RunState};
+use crate::bot::Bot;
 
 use crate::village::view::converge_view;
 use anyhow::Result;
 use std::time::Duration;
-use tokio::time::sleep;
 
 /// Cek apakah nama kandidat adalah Town Hall.
 #[inline]
 fn is_town_hall(name: &str) -> bool {
     name.contains("Town")
-}
-
-/// Cek apakah bot masih running (tanpa panic jika Mutex poisoned).
-#[inline]
-fn is_bot_running(bot: &Bot) -> bool {
-    matches!(bot.control.lock().as_deref(), Ok(RunState::Running))
 }
 
 /// Main entry: jalankan auto-upgrade loop.
@@ -36,12 +29,32 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         tracing::info!("Auto-upgrade disabled, skip");
         return Ok(());
     }
-    if !is_bot_running(bot) {
-        tracing::warn!("Bot not running, skip auto-upgrade");
-        return Ok(());
-    }
+    crate::control::check_control_or(&bot.control).await?;
 
     tracing::info!("=== Auto-Upgrade START ===");
+    tracing::info!(
+        "Auto-Upgrade config: th={} rush={} priority={} heroes=[K:{} Q:{} W:{} C:{}] walls={}(max {}) lab={}(prio {}) pets={}",
+        config.town_hall_level,
+        config.chk_rush_th,
+        config.priority.len(),
+        config.heroes.king,
+        config.heroes.queen,
+        config.heroes.warden,
+        config.heroes.champion,
+        config.walls.enabled,
+        config.walls.max_level,
+        config.lab.enabled,
+        config.lab.priority.len(),
+        config.pet_house.enabled,
+    );
+    if config.hero_priority
+        && !config.heroes.king
+        && !config.heroes.queen
+        && !config.heroes.warden
+        && !config.heroes.champion
+    {
+        tracing::info!("Semua toggle hero (K/Q/W/C) nonaktif; hero akan di-skip saat scan");
+    }
 
     // Reset session
     {
@@ -60,6 +73,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                 &mut *bot.capture,
                 &bot.screenshot_path,
                 &bot.auto_upgrade_roi,
+                &bot.screen_cfg,
             )
             .await?
             {
@@ -72,7 +86,14 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                     &config,
                 )
                 .await?;
-                close_builder_menu(&*bot.emulator, &bot.auto_upgrade_roi).await?;
+                close_builder_menu(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                    &bot.auto_upgrade_roi,
+                    &bot.screen_cfg,
+                )
+                .await?;
             }
             tracing::info!("=== Auto-Upgrade DONE (goblin) ===");
             return Ok(());
@@ -104,6 +125,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         &mut *bot.capture,
         &bot.screenshot_path,
         &bot.auto_upgrade_roi,
+        &bot.screen_cfg,
     )
     .await?
     {
@@ -188,7 +210,14 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     if !can_use_builder(free_builders as i32, &config) || gold < config.smart_min_gold {
         tracing::warn!("Builder/resource tidak cukup, abort");
         if builder_menu_open {
-            close_builder_menu(&*bot.emulator, &bot.auto_upgrade_roi).await?;
+            close_builder_menu(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.auto_upgrade_roi,
+                &bot.screen_cfg,
+            )
+            .await?;
         }
         return Ok(());
     }
@@ -199,6 +228,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
             &mut *bot.capture,
             &bot.screenshot_path,
             &bot.auto_upgrade_roi,
+            &bot.screen_cfg,
         )
         .await?
     {
@@ -228,10 +258,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     let mut last_bottom: Option<(ResourceType, u64)> = None;
 
     'scroll: for scroll_idx in 1..=15 {
-        if !is_bot_running(bot) {
-            tracing::warn!("Bot stopped, exit scroll loop");
-            break;
-        }
+        crate::control::check_control_or(&bot.control).await?;
 
         tracing::info!("--- Scroll iteration {}/15 ---", scroll_idx);
 
@@ -240,7 +267,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
             tracing::info!("Skip 1st scroll (drag up)");
             let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
             let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
-            wait_ms(500).await;
+            crate::control::sleep_control(Duration::from_millis(500)).await?;
         }
 
         // Find upgrade rows
@@ -280,9 +307,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
 
         // Iterate candidates
         for candidate in candidates {
-            if !is_bot_running(bot) {
-                break 'scroll;
-            }
+            crate::control::check_control_or(&bot.control).await?;
 
             // Skip TownHall if found_new_upgrade
             if is_town_hall(&candidate.name) && bot.auto_upgrade_session.borrow().found_new_upgrade
@@ -356,12 +381,13 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                 }
 
                 // Masih ada builder tersisa: buka ulang menu builder & scan dari atas lagi
-                wait_ms(500).await;
+                crate::control::sleep_control(Duration::from_millis(500)).await?;
                 if !open_main_builder(
                     &*bot.emulator,
                     &mut *bot.capture,
                     &bot.screenshot_path,
                     &bot.auto_upgrade_roi,
+                    &bot.screen_cfg,
                 )
                 .await?
                 {
@@ -372,7 +398,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                 last_bottom = None;
                 continue 'scroll;
             }
-            
+
             if config.test_mode {
                 tracing::info!("[TEST MODE] Pilih kandidat selesai, berhenti sebelum upgrade.");
                 break 'scroll;
@@ -383,12 +409,19 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         if scroll_idx < 15 {
             let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
             let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
-            wait_ms(800).await;
+            crate::control::sleep_control(Duration::from_millis(800)).await?;
         }
     }
 
     // 11. Close & cleanup
-    close_builder_menu(&*bot.emulator, &bot.auto_upgrade_roi).await?;
+    close_builder_menu(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.auto_upgrade_roi,
+        &bot.screen_cfg,
+    )
+    .await?;
 
     // Final village report
     refresh_village_report(
@@ -399,17 +432,25 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     )
     .await?;
 
-    // Zoom out kembali ke posisi normal (pastikan bot masih running)
-    if is_bot_running(bot) {
-        // Sesuaikan nilai (max_iters, tol, zmin, zmax) dengan yang biasa kamu pakai saat memanggil converge_view
-        let res = converge_view(bot, 6, 25, 0.9, 1.2, false).await?;
-        tracing::info!(
-            "Post-upgrade converge_view: success={} zoom={:.3} reason={}",
-            res.success,
-            res.zoom,
-            res.reason
-        );
+    crate::control::check_control_or(&bot.control).await?;
+
+    // Lab & Pet House hooks (sesuai toggle di UpgradeConfig)
+    if config.lab.enabled {
+        crate::village::upgrade_lab(bot).await?;
     }
+    if config.pet_house.enabled {
+        crate::village::upgrade_pet_house(bot).await?;
+    }
+
+    // Zoom out kembali ke posisi normal
+    crate::control::check_control_or(&bot.control).await?;
+    let res = converge_view(bot, 6, 25, 0.9, 1.2, false).await?;
+    tracing::info!(
+        "Post-upgrade converge_view: success={} zoom={:.3} reason={}",
+        res.success,
+        res.zoom,
+        res.reason
+    );
 
     tracing::info!("=== Auto-Upgrade COMPLETE ===");
     Ok(())
@@ -432,10 +473,4 @@ fn apply_upgrade_cost(
         _ => {}
     }
     *free_builders = free_builders.saturating_sub(1);
-}
-
-/// Helper wait.
-#[inline]
-async fn wait_ms(ms: u64) {
-    sleep(Duration::from_millis(ms)).await;
 }

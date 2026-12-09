@@ -5,6 +5,7 @@
 pub mod attack_csv;
 pub mod auto_upgrade;
 pub mod bot;
+pub mod control;
 pub mod helpers;
 pub mod screen;
 pub mod state;
@@ -12,7 +13,7 @@ pub mod village;
 pub mod vision_test;
 
 pub use bot::{Bot, BotTelemetry, GameState, RunState};
-pub use screen::{wait_main_screen, CoCScreenConfig};
+pub use screen::{detect_screen, dismiss_screen_step, inspect_screen, wait_main_screen, CoCScreenConfig, MainKind, ScreenStep};
 pub use state::BotState;
 
 #[cfg(test)]

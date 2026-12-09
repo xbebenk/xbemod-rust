@@ -184,7 +184,7 @@ pub async fn run_village_report(
             }
             tracing::info!("Hero Journey popup detected; dismissing at ({},{}).", tap.0, tap.1);
             emulator.tap(tap.0, tap.1).await?;
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+            crate::control::sleep_control(Duration::from_millis(1500)).await?;
             emulator.take_screenshot(screenshot_path).await?;
             img = capture.capture(None).await?;
         }

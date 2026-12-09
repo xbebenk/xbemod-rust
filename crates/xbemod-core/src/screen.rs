@@ -1,19 +1,24 @@
-//! Game screen detection via pixel checks.
+//! Game screen detection & shared navigation helpers via pixel checks.
 //!
 //! Clash of Clans loads in stages (Supercell logo -> loading bar -> main
-//! screen). Pixel checks at fixed coordinates let the bot know which stage it
-//! is in. All coordinates/colors live in [`CoCScreenConfig`] so they can be
-//! tweaked in one place if the game UI changes. A `tolerance` handles minor
-//! color differences across emulator/renderer settings.
+//! screen) and may display popups, drawers, or sub-windows at any time.
+//! All coordinates/colors live in [`CoCScreenConfig`] so they can be tweaked
+//! or calibrated in one place. Uncalibrated placeholders use
+//! [`PixelPoint::todo`] (alpha = 0) and are safely ignored until filled in.
 
 use std::path::Path;
 use std::time::Duration;
+use image::Rgba;
 use xbemod_common::{Result, XbeModError};
 use xbemod_emulator::EmulatorControl;
 use xbemod_vision::{ColorAnalyzer, Image, ScreenCapture};
-use image::Rgba;
+use crate::helpers::click::tap_rect_random;
+use crate::helpers::image_search::Rect;
 
 /// A single pixel check: coordinate + expected color.
+///
+/// Pixels with `color.0[3] == 0` (created via [`PixelPoint::todo`]) are treated
+/// as uncalibrated placeholders and skipped during matching.
 #[derive(Debug, Clone, Copy)]
 pub struct PixelPoint {
     pub x: u32,
@@ -21,9 +26,34 @@ pub struct PixelPoint {
     pub color: Rgba<u8>,
 }
 
-/// Coordinates and colors for the three loading stages.
+impl PixelPoint {
+    /// Active calibrated RGB pixel check (alpha = 255).
+    pub const fn rgb(x: u32, y: u32, r: u8, g: u8, b: u8) -> Self {
+        Self {
+            x,
+            y,
+            color: Rgba([r, g, b, 255]),
+        }
+    }
+
+    /// Uncalibrated placeholder pixel check (alpha = 0, skipped by `all_match`).
+    pub const fn todo(x: u32, y: u32) -> Self {
+        Self {
+            x,
+            y,
+            color: Rgba([0, 0, 0, 0]),
+        }
+    }
+
+    /// Returns `true` if this point has been calibrated (`alpha != 0`).
+    pub const fn is_calibrated(self) -> bool {
+        self.color.0[3] != 0
+    }
+}
+
+/// Coordinates and colors for all Clash of Clans screens/modals (1080x760).
 ///
-/// Edit these values here if the game UI changes.
+/// Edit these values here if the game UI changes or while calibrating pages.
 #[derive(Debug, Clone)]
 pub struct CoCScreenConfig {
     /// Supercell logo stage: white on logo, black above it.
@@ -32,40 +62,132 @@ pub struct CoCScreenConfig {
     pub loading: [PixelPoint; 2],
     /// Main screen: cyan profile button, silver chat tab.
     pub main: [PixelPoint; 2],
-    /// "Welcome Back" window: red title bar, white window bar.
-    pub welcome: [PixelPoint; 2],
-    /// Coordinates of the "Okay" button on the Welcome Back window.
-    pub welcome_ok: (u32, u32),
-    /// Gold Pass popup: two pixel checks.
-    pub goldpass: [PixelPoint; 2],
-    /// Coordinates of the button to dismiss the Gold Pass popup.
-    pub goldpass_ok: (u32, u32),
-    /// Snack Pack popup: two pixel checks.
-    pub snackpack: [PixelPoint; 2],
-    /// Coordinates of the button to dismiss the Snack Pack popup.
-    pub snackpack_ok: (u32, u32),
-    /// Snack Pack popup: two pixel checks.
-    pub snackpack_collect: [PixelPoint; 2],
-    /// Coordinates of the button to dismiss the Snack Pack popup.
-    pub snackpack_collect_ok: (u32, u32),
-    /// Problem popup (e.g. disconnected): greyed screen at two points.
-    pub problem: [PixelPoint; 2],
-    /// Coordinates of the "Okay" button on the problem popup.
-    pub problem_ok: (u32, u32),
-    /// chest page, open chest bonus
-    pub chestpage: [PixelPoint; 2],
-    /// coord to tap open chest
-    pub chestpage_ok: (u32, u32),
-    /// chest page, open chest bonus
-    pub chestpage_collect: [PixelPoint; 2],
-    /// coord to tap open chest
-    pub chestpage_collect_ok: (u32, u32),
     /// Main-screen discriminator: normal village color at (1060,60).
     pub main_mode: PixelPoint,
     /// Main-screen discriminator: builder base color at (1060,60).
     pub builder_mode: PixelPoint,
-    /// Profile/Settings modal close button (red X at 975,118).
-    pub settings_close: PixelPoint,
+
+    /// "Welcome Back" window: red title bar, white window bar.
+    pub welcome: [PixelPoint; 2],
+    /// Rect/coord of the "Okay" button on the Welcome Back window.
+    pub welcome_ok: Rect,
+
+    /// Gold Pass popup: two pixel checks.
+    pub goldpass: [PixelPoint; 2],
+    /// Rect/coord of the button to dismiss the Gold Pass popup.
+    pub goldpass_ok: Rect,
+
+    /// Snack Pack popup: two pixel checks.
+    pub snackpack: [PixelPoint; 2],
+    /// Rect/coord of the button to open/dismiss the Snack Pack popup.
+    pub snackpack_ok: Rect,
+
+    /// Snack Pack collect screen: two pixel checks.
+    pub snackpack_collect: [PixelPoint; 2],
+    /// Rect/coord of the button to collect/dismiss Snack Pack.
+    pub snackpack_collect_ok: Rect,
+
+    /// Problem popup (e.g. disconnected): greyed screen at two points.
+    pub problem: [PixelPoint; 2],
+    /// Rect/coord of the "Okay" button on the problem popup.
+    pub problem_ok: Rect,
+
+    /// Chest page: open chest bonus.
+    pub chestpage: [PixelPoint; 2],
+    /// Rect/coord to tap open chest.
+    pub chestpage_ok: Rect,
+
+    /// Chest page collect button.
+    pub chestpage_collect: [PixelPoint; 2],
+    /// Rect/coord to tap collect chest.
+    pub chestpage_collect_ok: Rect,
+
+    /// Profile button on main screen to open Profile/Settings modal.
+    pub profile_btn: (u32, u32),
+    /// Profile/Settings modal checks (red X at 975,118 + 2nd anchor).
+    pub settings_modal: [PixelPoint; 2],
+    /// Close button (red X) rect/coord on Profile/Settings modal.
+    pub settings_close: Rect,
+    /// Settings tab inside the Profile/Settings modal.
+    pub settings_tab: PixelPoint,
+    /// Supercell ID "Switch Account" button inside the Settings tab.
+    pub switch_account_btn: PixelPoint,
+
+    /// Supercell ID account list drawer (slides out on top of Settings).
+    pub supercell_drawer: [PixelPoint; 2],
+    /// Rect/coord to close/back out of the Supercell ID drawer.
+    pub supercell_drawer_close: Rect,
+
+    /// Left chat drawer open over the village.
+    pub chat_drawer: [PixelPoint; 2],
+    /// Rect to close the chat drawer (arrow/tab on right edge of drawer).
+    pub chat_drawer_close: Rect,
+
+    /// Wider global/clan chat drawer open over the village.
+    pub globalchat_drawer: [PixelPoint; 2],
+    /// Rect to close the global chat drawer.
+    pub globalchat_drawer_close: Rect,
+
+    /// Shop window open (e.g. accidental click on Shop).
+    pub shop_window: [PixelPoint; 2],
+    /// Rect/coord to close the Shop window.
+    pub shop_window_close: Rect,
+
+    /// Live attack / scouting page (End Battle + gold icon).
+    pub attack_page: [PixelPoint; 2],
+    /// Rect of End Battle / close button on Attack page.
+    pub attack_page_close: Rect,
+
+    /// Post-battle / visit screen with "Return Home" button.
+    pub return_home: [PixelPoint; 2],
+    /// Rect of the "Return Home" button.
+    pub return_home_ok: Rect,
+
+    /// Post-defense summary ("While you were away!") screen.
+    pub post_defense: [PixelPoint; 2],
+    /// Rect of the "Okay" / dismiss button on post-defense screen.
+    pub post_defense_ok: Rect,
+
+    /// Top-right Builder upgrade dropdown menu.
+    pub builder_menu: [PixelPoint; 2],
+    /// Rect/coord of red X to close the Builder menu.
+    pub builder_menu_close: Rect,
+
+    /// Building upgrade detail/confirmation popup (opened from BuilderMenu item).
+    pub upgrade_window: [PixelPoint; 2],
+    /// Rect to close/cancel the UpgradeWindow popup.
+    pub upgrade_window_close: Rect,
+
+    /// Events window open.
+    pub event_window: [PixelPoint; 2],
+    /// Rect/coord to close the Events window.
+    pub event_window_close: Rect,
+
+    /// Daily / Season Challenges window open.
+    pub dailychallenge_window: [PixelPoint; 2],
+    /// Rect/coord to close the Daily Challenge window.
+    pub dailychallenge_window_close: Rect,
+
+    /// Multiplayer / Attack mode selection window.
+    pub multiplayer_window: [PixelPoint; 2],
+    /// Outside click-away rect to dismiss Multiplayer window (no close X).
+    pub multiplayer_window_close: Rect,
+
+    /// Army training / overview window.
+    pub army_window: [PixelPoint; 2],
+    /// Rect to close the Army window.
+    pub army_window_close: Rect,
+
+    /// Start Attack / Find Now confirmation popup.
+    pub start_attack_window: [PixelPoint; 2],
+    /// Rect to close the Start Attack confirmation popup.
+    pub start_attack_window_close: Rect,
+
+    /// Magic Items window open.
+    pub magic_item_window: [PixelPoint; 2],
+    /// Rect/coord to close the Magic Items window.
+    pub magic_item_window_close: Rect,
+
     /// Per-channel RGB tolerance for every pixel check.
     pub tolerance: u8,
 }
@@ -74,61 +196,167 @@ impl Default for CoCScreenConfig {
     fn default() -> Self {
         Self {
             logo: [
-                PixelPoint { x: 520, y: 360, color: Rgba([0xFF, 0xFF, 0xFF, 255]) }, // check putih di logo supercell
-                PixelPoint { x: 520, y: 130, color: Rgba([0x00, 0x00, 0x00, 255]) }, // check hitam di background
+                PixelPoint::rgb(520, 360, 0xFF, 0xFF, 0xFF), // check putih di logo supercell
+                PixelPoint::rgb(520, 130, 0x00, 0x00, 0x00), // check hitam di background
             ],
             loading: [
-                PixelPoint { x: 404, y: 680, color: Rgba([0xAD, 0x2D, 0xBD, 255]) }, // check ungu di awal progressbar
-                PixelPoint { x: 561, y: 661, color: Rgba([0xFF, 0xFF, 0xFF, 255]) }, // check putih huruf d (loading)
+                PixelPoint::rgb(404, 680, 0xAD, 0x2D, 0xBD), // check ungu di awal progressbar
+                PixelPoint::rgb(561, 661, 0xFF, 0xFF, 0xFF), // check putih huruf d (loading)
             ],
             main: [
-                PixelPoint { x: 31, y: 20, color: Rgba([0x1F, 0xDC, 0xFE, 255]) }, // check cyan di profile button
-                PixelPoint { x: 60, y: 340, color: Rgba([0xF7, 0xEF, 0xD0, 255]) }, // check silver di chat tab
+                PixelPoint::rgb(31, 20, 0x1F, 0xDC, 0xFE),  // check cyan di profile button
+                PixelPoint::rgb(60, 340, 0xF7, 0xEF, 0xD0), // check silver di chat tab
             ],
+            main_mode: PixelPoint::rgb(1060, 60, 0xB8, 0x30, 0xD1), // purple normal village
+            builder_mode: PixelPoint::rgb(1060, 60, 0xA7, 0x44, 0xF5), // purple builder base
+
             welcome: [
-                PixelPoint { x: 812, y: 162, color: Rgba([0xC3, 0x37, 0x26, 255]) }, // check red window title
-                PixelPoint { x: 812, y: 600, color: Rgba([0xE7, 0xE8, 0xE1, 255]) }, // check white window bar
+                PixelPoint::rgb(812, 162, 0xC3, 0x37, 0x26), // check red window title
+                PixelPoint::rgb(812, 600, 0xE7, 0xE8, 0xE1), // check white window bar
             ],
-            welcome_ok: (550, 600), // Okay button on Welcome Back Window
+            welcome_ok: (550, 600, 0, 0),
+
             goldpass: [
-                PixelPoint { x: 935, y: 155, color: Rgba([0xF4, 0x15, 0x1D, 255]) }, // check red button
-                PixelPoint { x: 952, y: 136, color: Rgba([0x5D, 0x55, 0x52, 255]) }, // check grey border
+                PixelPoint::rgb(935, 155, 0xF4, 0x15, 0x1D), // check red button
+                PixelPoint::rgb(952, 136, 0x5D, 0x55, 0x52), // check grey border
             ],
-            goldpass_ok: (920, 150), // GoldPass dismiss-button coordinate.
+            goldpass_ok: (920, 150, 0, 0),
+
             snackpack: [
-                PixelPoint { x: 865, y: 415, color: Rgba([0xFC, 0xFB, 0xFC, 255]) }, // knife
-                PixelPoint { x: 528, y: 248, color: Rgba([0x9F, 0x86, 0x63, 255]) }, // snackpack handle
+                PixelPoint::rgb(865, 415, 0xFC, 0xFB, 0xFC), // knife
+                PixelPoint::rgb(528, 248, 0x9F, 0x86, 0x63), // snackpack handle
             ],
-            snackpack_ok: (355, 430), // Snack Pack dismiss-button coordinate.
+            snackpack_ok: (355, 430, 0, 0), // click 5x, delay 500ms, sleep 10s
+
             snackpack_collect: [
-                PixelPoint { x: 600, y: 266, color: Rgba([0x78, 0xB9, 0xD9, 255]) }, // info icon on center of page
-                PixelPoint { x: 520, y: 610, color: Rgba([0x88, 0xD4, 0x3B, 255]) }, // 8BD43B
+                PixelPoint::rgb(600, 266, 0x78, 0xB9, 0xD9), // info icon on center
+                PixelPoint::rgb(520, 610, 0x88, 0xD4, 0x3B), // green button
             ],
-            snackpack_collect_ok: (520, 600), // Snack Pack dismiss-button coordinate.
+            snackpack_collect_ok: (520, 600, 0, 0),
+
             problem: [
-                PixelPoint { x: 335, y: 305, color: Rgba([0x1C, 0x1B, 0x1B, 255]) }, // check gray
-                PixelPoint { x: 750, y: 305, color: Rgba([0x1C, 0x1B, 0x1B, 255]) }, // check gray
+                PixelPoint::rgb(335, 305, 0x1C, 0x1B, 0x1B), // check gray
+                PixelPoint::rgb(750, 305, 0x1C, 0x1B, 0x1B), // check gray
             ],
-            problem_ok: (355, 430), // problemaffect
+            problem_ok: (355, 430, 0, 0),
+
             chestpage: [
-                PixelPoint { x: 165, y: 155, color: Rgba([0x79, 0x51, 0x2C, 255]) }, // check pilar kiri, warna krem
-                PixelPoint { x: 822, y: 152, color: Rgba([0x99, 0x66, 0x31, 255]) }, // check pilar kanan, warna krem
+                PixelPoint::rgb(165, 155, 0x79, 0x51, 0x2C), // pilar kiri krem
+                PixelPoint::rgb(822, 152, 0x99, 0x66, 0x31), // pilar kanan krem
             ],
-            chestpage_ok: (355, 430), // open chest
+            chestpage_ok: (355, 430, 0, 0), // click 5x, delay 500ms, sleep 10s
+
             chestpage_collect: [
-                PixelPoint { x: 550, y: 650, color: Rgba([0xDE, 0xA5, 0x79, 255]) }, // check lantai krem, dibawah button collect
-                PixelPoint { x: 550, y: 622, color: Rgba([0x88, 0xD4, 0x3B, 255]) }, // check warna hijau di button collect
+                PixelPoint::rgb(550, 650, 0xDE, 0xA5, 0x79), // lantai krem
+                PixelPoint::rgb(550, 622, 0x88, 0xD4, 0x3B), // hijau button collect
             ],
-            chestpage_collect_ok: (550, 610), // click collect
-            main_mode: PixelPoint { x: 1060, y: 60, color: Rgba([0xB8, 0x30, 0xD1, 255]) }, // check purple main (normal village)
-            builder_mode: PixelPoint { x: 1060, y: 60, color: Rgba([0xA7, 0x44, 0xF5, 255]) }, // check purple builder base (night)
-            settings_close: PixelPoint { x: 975, y: 118, color: Rgba([0xDE, 0x21, 0x25, 255]) }, // red X button on Settings modal
+            chestpage_collect_ok: (550, 610, 0, 0),
+
+            profile_btn: (50, 50),
+            settings_modal: [
+                PixelPoint::rgb(975, 118, 0xDE, 0x21, 0x25), // red X button on Settings modal
+                PixelPoint::todo(0, 0),                      // TODO: calibrate 2nd pixel on Settings modal
+            ],
+            settings_close: (975, 118, 0, 0),
+            settings_tab: PixelPoint::rgb(875, 85, 0xE7, 0xE8, 0xE1),
+            switch_account_btn: PixelPoint::rgb(725, 178, 0x32, 0x8C, 0xFF),
+
+            supercell_drawer: [
+                PixelPoint::rgb(687, 304, 0xFF, 0xFF, 0xFF), // drawer white header/ready pixel
+                PixelPoint::rgb(885, 275, 0x2F, 0xF3, 0xC6), // 2nd anchor on Supercell ID drawer
+            ],
+            supercell_drawer_close: (1045, 35, 0, 0),
+
+            chat_drawer: [
+                PixelPoint::rgb(460, 375, 0xEB, 0x8A, 0x3B), // chat close button
+                PixelPoint::rgb(5, 375, 0x42, 0x3B, 0x39),   // chat left border
+            ],
+            chat_drawer_close: (440, 310, 50, 80),
+
+            globalchat_drawer: [
+                PixelPoint::rgb(660, 375, 0xE6, 0x86, 0x3E), // global chat close button
+                PixelPoint::rgb(300, 30, 0x41, 0x3B, 0x38),  // global chat top border
+            ],
+            globalchat_drawer_close: (635, 205, 50, 80),
+
+            shop_window: [
+                PixelPoint::rgb(1035, 65, 0xD0, 0x18, 0x1D), // red close button
+                PixelPoint::rgb(15, 101, 0xE9, 0xE9, 0xE8),  // left border under menu
+            ],
+            shop_window_close: (1035, 45, 0, 0),
+
+            attack_page: [
+                PixelPoint::rgb(24, 610, 0xD0, 0x0D, 0x0D),  // left end battle button
+                PixelPoint::rgb(1065, 31, 0xFF, 0xFF, 0x3E), // yellow gold icon
+            ],
+            attack_page_close: (20, 580, 120, 40),
+
+            return_home: [
+                PixelPoint::rgb(590, 675, 0x6D, 0xBB, 0x20), // hijau di button return home
+                PixelPoint::rgb(980, 490, 0xFA, 0xF4, 0xEC), // putih di badge bonus
+            ],
+            return_home_ok: (460, 625, 160, 65),
+
+            post_defense: [
+                PixelPoint::rgb(25, 640, 0xD3, 0xC6, 0x96),
+                PixelPoint::rgb(120, 640, 0xD3, 0xC7, 0x96),
+            ],
+            post_defense_ok: (20, 635, 100, 100),
+
+            builder_menu: [
+                PixelPoint::rgb(1054, 42, 0xCF, 0x1B, 0x24), // red X top-right BuilderMenu
+                PixelPoint::rgb(663, 330, 0x62, 0x44, 0x31), // left border of BuilderMenu
+            ],
+            builder_menu_close: (1054, 42, 0, 0),
+
+            upgrade_window: [
+                PixelPoint::rgb(1020, 102, 0xE8, 0x21, 0x25), // red on X button
+                PixelPoint::rgb(40, 80, 0x63, 0x55, 0x4F),    // left border
+            ],
+            upgrade_window_close: (990, 65, 45, 45),
+
+            event_window: [
+                PixelPoint::rgb(980, 74, 0xE9, 0x11, 0x15), // red X
+                PixelPoint::rgb(80, 75, 0x42, 0x3E, 0x36),  // left border
+            ],
+            event_window_close: (980, 55, 0, 0),
+
+            dailychallenge_window: [
+                PixelPoint::rgb(1038, 62, 0xCE, 0x18, 0x1F), // red X
+                PixelPoint::rgb(35, 45, 0xAD, 0xCB, 0xD6),   // left border
+            ],
+            dailychallenge_window_close: (1035, 45, 0, 0),
+
+            multiplayer_window: [
+                PixelPoint::rgb(275, 555, 0xF9, 0xAE, 0x2B), // find match button
+                PixelPoint::rgb(662, 70, 0x6E, 0x66, 0x5B),  // right border of multiplayer window
+            ],
+            multiplayer_window_close: (880, 320, 120, 120), // click away outside right border
+
+            army_window: [
+                PixelPoint::todo(995, 155), // TODO: cek ulang koordinat red X #CF1C25 (rect 980,140,30,30)
+                PixelPoint::todo(70, 630),  // TODO: aktifkan 0x52,0x33,0x2C bareng pixel 1
+            ],
+            army_window_close: (980, 140, 30, 30),
+
+            start_attack_window: [
+                PixelPoint::rgb(940, 192, 0xE0, 0x21, 0x25), // red X
+                PixelPoint::rgb(815, 505, 0x8B, 0xD4, 0x3B), // green find now button
+            ],
+            start_attack_window_close: (920, 160, 40, 40),
+
+            magic_item_window: [
+                PixelPoint::rgb(1032, 167, 0xF4, 0x24, 0x28), // red X
+                PixelPoint::rgb(35, 185, 0x60, 0x52, 0x4A),   // left border
+            ],
+            magic_item_window_close: (1020, 165, 0, 0),
+
             tolerance: 20,
         }
     }
 }
 
-/// High-level loading stage detected from the screen.
+/// High-level screen/page state detected from a single frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenStep {
     /// Supercell logo.
@@ -149,10 +377,40 @@ pub enum ScreenStep {
     ChestPage,
     /// Chest page collect button.
     ChestPageCollect,
-    /// Main screen (ready).
-    MainScreen,
+    /// Supercell ID account list drawer (over SettingsModal).
+    SupercellIdDrawer,
     /// Profile/Settings modal left open (can be dismissed via close X).
     SettingsModal,
+    /// Magic Items modal.
+    MagicItemWindow,
+    /// Building upgrade detail/confirmation popup (over BuilderMenu or village).
+    UpgradeWindow,
+    /// Top-right Builder upgrade dropdown menu.
+    BuilderMenu,
+    /// Start Attack / Find Now confirmation popup.
+    StartAttackWindow,
+    /// Multiplayer / Attack mode selection window.
+    MultiplayerWindow,
+    /// Army training / overview window.
+    ArmyWindow,
+    /// Events window.
+    EventWindow,
+    /// Daily / Season Challenges window.
+    DailyChallengeWindow,
+    /// Shop window open.
+    ShopWindow,
+    /// Wider global/clan chat drawer open.
+    GlobalChatDrawer,
+    /// Left chat tab drawer open.
+    ChatDrawer,
+    /// Live attack / scouting page (End Battle).
+    AttackPage,
+    /// Post-battle / visit screen with Return Home button.
+    ReturnHome,
+    /// Post-defense summary ("While you were away!").
+    PostDefense,
+    /// Main screen (ready).
+    MainScreen,
     /// No known stage matched.
     Unknown,
 }
@@ -168,24 +426,37 @@ pub enum MainKind {
     Unknown,
 }
 
+/// Match all calibrated `PixelPoint`s (`alpha != 0`).
+/// Returns `false` if no calibrated points exist in `points`.
 fn all_match(analyzer: &ColorAnalyzer, img: &Image, points: &[PixelPoint], tolerance: u8) -> bool {
-    points
-        .iter()
-        .all(|p| analyzer.color_at(img, p.x, p.y, p.color, tolerance))
+    let mut checked = 0usize;
+    for p in points {
+        if !p.is_calibrated() {
+            continue;
+        }
+        checked += 1;
+        if !analyzer.color_at(img, p.x, p.y, p.color, tolerance) {
+            return false;
+        }
+    }
+    checked > 0
 }
 
 fn hex(c: Rgba<u8>) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
-/// Log every pixel check for a stage: coordinate, expected vs actual, match.
+/// Log every calibrated pixel check for a stage: coordinate, expected vs actual, match.
 fn log_stage(analyzer: &ColorAnalyzer, img: &Image, name: &str, points: &[PixelPoint], tol: u8) {
     for p in points {
+        if !p.is_calibrated() {
+            continue;
+        }
         match analyzer.pixel_color(img, p.x, p.y) {
             Some(actual) => {
                 let m = analyzer.color_at(img, p.x, p.y, p.color, tol);
                 tracing::debug!(
-                    "pixel[{:<8}] ({:>4},{:>4}) expected {} actual {} match={}",
+                    "pixel[{:<21}] ({:>4},{:>4}) expected {} actual {} match={}",
                     name,
                     p.x,
                     p.y,
@@ -196,7 +467,7 @@ fn log_stage(analyzer: &ColorAnalyzer, img: &Image, name: &str, points: &[PixelP
             }
             None => {
                 tracing::warn!(
-                    "pixel[{:<8}] ({:>4},{:>4}) out of bounds (expected {})",
+                    "pixel[{:<21}] ({:>4},{:>4}) out of bounds (expected {})",
                     name,
                     p.x,
                     p.y,
@@ -207,40 +478,75 @@ fn log_stage(analyzer: &ColorAnalyzer, img: &Image, name: &str, points: &[PixelP
     }
 }
 
-/// Log all stage pixel checks for one captured frame.
+/// Log all calibrated stage pixel checks for one captured frame.
 pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) {
     log_stage(analyzer, img, "logo", &cfg.logo, cfg.tolerance);
     log_stage(analyzer, img, "loading", &cfg.loading, cfg.tolerance);
+    log_stage(analyzer, img, "problem", &cfg.problem, cfg.tolerance);
+    log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
+    log_stage(analyzer, img, "return_home", &cfg.return_home, cfg.tolerance);
     log_stage(analyzer, img, "welcome", &cfg.welcome, cfg.tolerance);
     log_stage(analyzer, img, "goldpass", &cfg.goldpass, cfg.tolerance);
     log_stage(analyzer, img, "snackpack", &cfg.snackpack, cfg.tolerance);
-    log_stage(analyzer, img,"snackpack_collect",&cfg.snackpack_collect,cfg.tolerance);
-    log_stage(analyzer, img, "problem", &cfg.problem, cfg.tolerance);
+    log_stage(analyzer, img, "snackpack_collect", &cfg.snackpack_collect, cfg.tolerance);
     log_stage(analyzer, img, "chestpage", &cfg.chestpage, cfg.tolerance);
     log_stage(analyzer, img, "chestpage_collect", &cfg.chestpage_collect, cfg.tolerance);
+    log_stage(analyzer, img, "supercell_drawer", &cfg.supercell_drawer, cfg.tolerance);
+    log_stage(analyzer, img, "settings", &cfg.settings_modal, cfg.tolerance);
+    log_stage(analyzer, img, "magic_item_window", &cfg.magic_item_window, cfg.tolerance);
+    log_stage(analyzer, img, "upgrade_window", &cfg.upgrade_window, cfg.tolerance);
+    log_stage(analyzer, img, "builder_menu", &cfg.builder_menu, cfg.tolerance);
+    log_stage(analyzer, img, "start_attack_window", &cfg.start_attack_window, cfg.tolerance);
+    log_stage(analyzer, img, "multiplayer_window", &cfg.multiplayer_window, cfg.tolerance);
+    log_stage(analyzer, img, "army_window", &cfg.army_window, cfg.tolerance);
+    log_stage(analyzer, img, "event_window", &cfg.event_window, cfg.tolerance);
+    log_stage(analyzer, img, "dailychallenge_window", &cfg.dailychallenge_window, cfg.tolerance);
+    log_stage(analyzer, img, "shop_window", &cfg.shop_window, cfg.tolerance);
+    log_stage(analyzer, img, "globalchat_drawer", &cfg.globalchat_drawer, cfg.tolerance);
+    log_stage(analyzer, img, "chat_drawer", &cfg.chat_drawer, cfg.tolerance);
+    log_stage(analyzer, img, "attack_page", &cfg.attack_page, cfg.tolerance);
     log_stage(analyzer, img, "main", &cfg.main, cfg.tolerance);
     log_stage(analyzer, img, "mode", &[cfg.main_mode, cfg.builder_mode], cfg.tolerance);
-    log_stage(analyzer, img, "settings", &[cfg.settings_close], cfg.tolerance);
 }
 
 /// Determine which main screen is showing (normal village vs builder base).
 pub fn detect_main_kind(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> MainKind {
-    if analyzer.color_at(img, cfg.main_mode.x, cfg.main_mode.y, cfg.main_mode.color, cfg.tolerance) {
+    if cfg.main_mode.is_calibrated()
+        && analyzer.color_at(
+            img,
+            cfg.main_mode.x,
+            cfg.main_mode.y,
+            cfg.main_mode.color,
+            cfg.tolerance,
+        )
+    {
         MainKind::Normal
-    } else if analyzer.color_at(img, cfg.builder_mode.x, cfg.builder_mode.y, cfg.builder_mode.color, cfg.tolerance) {
+    } else if cfg.builder_mode.is_calibrated()
+        && analyzer.color_at(
+            img,
+            cfg.builder_mode.x,
+            cfg.builder_mode.y,
+            cfg.builder_mode.color,
+            cfg.tolerance,
+        )
+    {
         MainKind::Builder
     } else {
         MainKind::Unknown
     }
 }
 
-/// Classify the current screen into a loading stage.
+/// Classify the current screen in Z-order priority (topmost overlays/modals first).
 pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenStep {
     if is_problem_affect(analyzer, img, cfg) {
         ScreenStep::Problem
+    } else if is_post_defense(analyzer, img, cfg) {
+        ScreenStep::PostDefense
+    } else if is_return_home(analyzer, img, cfg) {
+        ScreenStep::ReturnHome
     } else if is_welcome_page(analyzer, img, cfg) {
         ScreenStep::Welcome
-     } else if is_goldpass_page(analyzer, img, cfg) {
+    } else if is_goldpass_page(analyzer, img, cfg) {
         ScreenStep::GoldPass
     } else if is_snackpack_collect_page(analyzer, img, cfg) {
         ScreenStep::SnackPackCollect
@@ -250,17 +556,96 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::ChestPageCollect
     } else if is_chest_page(analyzer, img, cfg) {
         ScreenStep::ChestPage
+    } else if is_supercell_drawer(analyzer, img, cfg) {
+        ScreenStep::SupercellIdDrawer
+    } else if is_settings_modal(analyzer, img, cfg) {
+        ScreenStep::SettingsModal
+    } else if is_magic_item_window(analyzer, img, cfg) {
+        ScreenStep::MagicItemWindow
+    } else if is_upgrade_window(analyzer, img, cfg) {
+        ScreenStep::UpgradeWindow
+    } else if is_builder_menu(analyzer, img, cfg) {
+        ScreenStep::BuilderMenu
+    } else if is_start_attack_window(analyzer, img, cfg) {
+        ScreenStep::StartAttackWindow
+    } else if is_multiplayer_window(analyzer, img, cfg) {
+        ScreenStep::MultiplayerWindow
+    } else if is_army_window(analyzer, img, cfg) {
+        ScreenStep::ArmyWindow
+    } else if is_event_window(analyzer, img, cfg) {
+        ScreenStep::EventWindow
+    } else if is_dailychallenge_window(analyzer, img, cfg) {
+        ScreenStep::DailyChallengeWindow
+    } else if is_shop_window(analyzer, img, cfg) {
+        ScreenStep::ShopWindow
+    } else if is_globalchat_drawer(analyzer, img, cfg) {
+        ScreenStep::GlobalChatDrawer
+    } else if is_chat_drawer(analyzer, img, cfg) {
+        ScreenStep::ChatDrawer
+    } else if is_attack_page(analyzer, img, cfg) {
+        ScreenStep::AttackPage
     } else if is_main_screen(analyzer, img, cfg) {
         ScreenStep::MainScreen
     } else if is_loading(analyzer, img, cfg) {
         ScreenStep::Loading
     } else if is_logo(analyzer, img, cfg) {
         ScreenStep::Logo
-    } else if is_settings_modal(analyzer, img, cfg) {
-        ScreenStep::SettingsModal
     } else {
         ScreenStep::Unknown
     }
+}
+
+/// Return all calibrated screens matching `img` (useful to detect pixel collisions).
+pub fn matching_screens(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> Vec<ScreenStep> {
+    let mut hits = Vec::new();
+    if is_problem_affect(analyzer, img, cfg) { hits.push(ScreenStep::Problem); }
+    if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
+    if is_return_home(analyzer, img, cfg) { hits.push(ScreenStep::ReturnHome); }
+    if is_welcome_page(analyzer, img, cfg) { hits.push(ScreenStep::Welcome); }
+    if is_goldpass_page(analyzer, img, cfg) { hits.push(ScreenStep::GoldPass); }
+    if is_snackpack_collect_page(analyzer, img, cfg) { hits.push(ScreenStep::SnackPackCollect); }
+    if is_snackpack_page(analyzer, img, cfg) { hits.push(ScreenStep::SnackPack); }
+    if is_chest_page_collect(analyzer, img, cfg) { hits.push(ScreenStep::ChestPageCollect); }
+    if is_chest_page(analyzer, img, cfg) { hits.push(ScreenStep::ChestPage); }
+    if is_supercell_drawer(analyzer, img, cfg) { hits.push(ScreenStep::SupercellIdDrawer); }
+    if is_settings_modal(analyzer, img, cfg) { hits.push(ScreenStep::SettingsModal); }
+    if is_magic_item_window(analyzer, img, cfg) { hits.push(ScreenStep::MagicItemWindow); }
+    if is_upgrade_window(analyzer, img, cfg) { hits.push(ScreenStep::UpgradeWindow); }
+    if is_builder_menu(analyzer, img, cfg) { hits.push(ScreenStep::BuilderMenu); }
+    if is_start_attack_window(analyzer, img, cfg) { hits.push(ScreenStep::StartAttackWindow); }
+    if is_multiplayer_window(analyzer, img, cfg) { hits.push(ScreenStep::MultiplayerWindow); }
+    if is_army_window(analyzer, img, cfg) { hits.push(ScreenStep::ArmyWindow); }
+    if is_event_window(analyzer, img, cfg) { hits.push(ScreenStep::EventWindow); }
+    if is_dailychallenge_window(analyzer, img, cfg) { hits.push(ScreenStep::DailyChallengeWindow); }
+    if is_shop_window(analyzer, img, cfg) { hits.push(ScreenStep::ShopWindow); }
+    if is_globalchat_drawer(analyzer, img, cfg) { hits.push(ScreenStep::GlobalChatDrawer); }
+    if is_chat_drawer(analyzer, img, cfg) { hits.push(ScreenStep::ChatDrawer); }
+    if is_attack_page(analyzer, img, cfg) { hits.push(ScreenStep::AttackPage); }
+    if is_main_screen(analyzer, img, cfg) { hits.push(ScreenStep::MainScreen); }
+    if is_loading(analyzer, img, cfg) { hits.push(ScreenStep::Loading); }
+    if is_logo(analyzer, img, cfg) { hits.push(ScreenStep::Logo); }
+    hits
+}
+
+/// Inspect a captured frame for GUI Vision Tester and diagnostics.
+pub fn inspect_screen(
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> (ScreenStep, MainKind, Vec<ScreenStep>) {
+    let analyzer = ColorAnalyzer::new();
+    log_all_pixels(&analyzer, img, cfg);
+    let step = detect_screen(&analyzer, img, cfg);
+    let kind = if step == ScreenStep::MainScreen {
+        detect_main_kind(&analyzer, img, cfg)
+    } else {
+        MainKind::Unknown
+    };
+    let matches = matching_screens(&analyzer, img, cfg);
+    (step, kind, matches)
 }
 
 /// Supercell logo stage.
@@ -294,7 +679,11 @@ pub fn is_snackpack_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenC
 }
 
 /// Snack Pack collect screen.
-pub fn is_snackpack_collect_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+pub fn is_snackpack_collect_page(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
     all_match(analyzer, img, &cfg.snackpack_collect, cfg.tolerance)
 }
 
@@ -323,18 +712,470 @@ pub fn is_normal_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCo
     is_main_screen(analyzer, img, cfg) && detect_main_kind(analyzer, img, cfg) == MainKind::Normal
 }
 
-/// Profile/Settings modal (red close X button).
+/// Profile/Settings modal.
 pub fn is_settings_modal(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    analyzer.color_at(
-        img,
-        cfg.settings_close.x,
-        cfg.settings_close.y,
-        cfg.settings_close.color,
-        cfg.tolerance,
-    )
+    all_match(analyzer, img, &cfg.settings_modal, cfg.tolerance)
 }
 
-/// Wait until the main screen is reached, capturing periodically.
+/// Supercell ID account list drawer.
+pub fn is_supercell_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.supercell_drawer, cfg.tolerance)
+}
+
+/// Left chat drawer open.
+pub fn is_chat_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.chat_drawer, cfg.tolerance)
+}
+
+/// Wider global/clan chat drawer open.
+pub fn is_globalchat_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.globalchat_drawer, cfg.tolerance)
+}
+
+/// Shop window open.
+pub fn is_shop_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.shop_window, cfg.tolerance)
+}
+
+/// Live attack / scouting page open.
+pub fn is_attack_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.attack_page, cfg.tolerance)
+}
+
+/// Return Home screen after battle/visit.
+pub fn is_return_home(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.return_home, cfg.tolerance)
+}
+
+/// Post-defense ("While you were away!") screen.
+pub fn is_post_defense(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.post_defense, cfg.tolerance)
+}
+
+/// Top-right Builder upgrade dropdown menu.
+pub fn is_builder_menu(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.builder_menu, cfg.tolerance)
+}
+
+/// Building upgrade detail/confirmation popup.
+pub fn is_upgrade_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.upgrade_window, cfg.tolerance)
+}
+
+/// Events window.
+pub fn is_event_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.event_window, cfg.tolerance)
+}
+
+/// Daily / Season Challenges window.
+pub fn is_dailychallenge_window(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    all_match(analyzer, img, &cfg.dailychallenge_window, cfg.tolerance)
+}
+
+/// Multiplayer / Attack mode selection window.
+pub fn is_multiplayer_window(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    all_match(analyzer, img, &cfg.multiplayer_window, cfg.tolerance)
+}
+
+/// Army training / overview window.
+pub fn is_army_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.army_window, cfg.tolerance)
+}
+
+/// Start Attack / Find Now confirmation popup.
+pub fn is_start_attack_window(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    all_match(analyzer, img, &cfg.start_attack_window, cfg.tolerance)
+}
+
+/// Magic Items window.
+pub fn is_magic_item_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.magic_item_window, cfg.tolerance)
+}
+
+/// Capture a fresh screenshot (when `screenshot_path` is non-empty) and read it.
+pub async fn capture_screen(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+) -> Result<Image> {
+    if !screenshot_path.as_os_str().is_empty() {
+        emulator.take_screenshot(screenshot_path).await?;
+    }
+    capture.capture(None).await
+}
+
+async fn tap_if_calibrated(
+    emulator: &dyn EmulatorControl,
+    label: &str,
+    rect: Rect,
+) -> Result<bool> {
+    if rect == (0, 0, 0, 0) {
+        tracing::warn!("{}: dismiss rect (0,0,0,0) belum dikalibrasi", label);
+        return Ok(false);
+    }
+    tracing::info!("{} detected; tapping rect {:?}.", label, rect);
+    tap_rect_random(emulator, rect)
+        .await
+        .map_err(|e| XbeModError::Capture(e.to_string()))?;
+    Ok(true)
+}
+
+async fn tap_multi_and_wait(
+    emulator: &dyn EmulatorControl,
+    label: &str,
+    rect: Rect,
+    taps: usize,
+    tap_delay: Duration,
+    post_wait: Duration,
+) -> Result<bool> {
+    if rect == (0, 0, 0, 0) {
+        tracing::warn!("{}: dismiss rect (0,0,0,0) belum dikalibrasi", label);
+        return Ok(false);
+    }
+    tracing::info!(
+        "{} detected; tapping rect {:?} {}x then waiting {}s.",
+        label,
+        rect,
+        taps,
+        post_wait.as_secs()
+    );
+    for i in 0..taps {
+        crate::control::check_control().await?;
+        tap_rect_random(emulator, rect)
+            .await
+            .map_err(|e| XbeModError::Capture(e.to_string()))?;
+        if i + 1 < taps {
+            // `tap_rect_random` sudah sleep TAP_DELAY_MS (300ms); tambah sisa delay jika perlu.
+            let extra = tap_delay.saturating_sub(Duration::from_millis(
+                crate::helpers::click::TAP_DELAY_MS,
+            ));
+            if !extra.is_zero() {
+                crate::control::sleep_control(extra).await?;
+            }
+        }
+    }
+    crate::control::sleep_control(post_wait).await?;
+    Ok(true)
+}
+
+/// Perform the dismiss/close action for a detected [`ScreenStep`].
+///
+/// Returns `Ok(true)` if an input action was sent, or `Ok(false)` when no
+/// tap was performed (already `MainScreen`, still loading, `Unknown`, or
+/// uncalibrated close coordinate).
+pub async fn dismiss_screen_step(
+    emulator: &dyn EmulatorControl,
+    step: ScreenStep,
+    cfg: &CoCScreenConfig,
+) -> Result<bool> {
+    match step {
+        ScreenStep::MainScreen => Ok(false),
+        ScreenStep::Welcome => tap_if_calibrated(emulator, "Welcome Back window", cfg.welcome_ok).await,
+        ScreenStep::GoldPass => tap_if_calibrated(emulator, "Gold Pass popup", cfg.goldpass_ok).await,
+        ScreenStep::SnackPack => {
+            tap_multi_and_wait(
+                emulator,
+                "Snack Pack popup",
+                cfg.snackpack_ok,
+                5,
+                Duration::from_millis(500),
+                Duration::from_secs(10),
+            )
+            .await
+        }
+        ScreenStep::SnackPackCollect => {
+            tap_if_calibrated(emulator, "Snack Pack collect", cfg.snackpack_collect_ok).await
+        }
+        ScreenStep::Problem => {
+            tracing::warn!("Problem popup detected (disconnected?); dismissing...");
+            tap_if_calibrated(emulator, "Problem popup", cfg.problem_ok).await
+        }
+        ScreenStep::ChestPage => {
+            tap_multi_and_wait(
+                emulator,
+                "Chest page",
+                cfg.chestpage_ok,
+                5,
+                Duration::from_millis(500),
+                Duration::from_secs(10),
+            )
+            .await
+        }
+        ScreenStep::ChestPageCollect => {
+            tap_if_calibrated(emulator, "Chest collect button", cfg.chestpage_collect_ok).await
+        }
+        ScreenStep::SupercellIdDrawer => {
+            tap_if_calibrated(emulator, "Supercell ID drawer", cfg.supercell_drawer_close).await
+        }
+        ScreenStep::SettingsModal => {
+            tap_if_calibrated(emulator, "Settings modal", cfg.settings_close).await
+        }
+        ScreenStep::MagicItemWindow => {
+            tap_if_calibrated(emulator, "Magic Items window", cfg.magic_item_window_close).await
+        }
+        ScreenStep::UpgradeWindow => {
+            tap_if_calibrated(emulator, "Upgrade window", cfg.upgrade_window_close).await
+        }
+        ScreenStep::BuilderMenu => {
+            tap_if_calibrated(emulator, "Builder menu", cfg.builder_menu_close).await
+        }
+        ScreenStep::StartAttackWindow => {
+            tap_if_calibrated(emulator, "Start Attack window", cfg.start_attack_window_close).await
+        }
+        ScreenStep::MultiplayerWindow => {
+            tap_if_calibrated(emulator, "Multiplayer window", cfg.multiplayer_window_close).await
+        }
+        ScreenStep::ArmyWindow => {
+            tap_if_calibrated(emulator, "Army window", cfg.army_window_close).await
+        }
+        ScreenStep::EventWindow => {
+            tap_if_calibrated(emulator, "Event window", cfg.event_window_close).await
+        }
+        ScreenStep::DailyChallengeWindow => {
+            tap_if_calibrated(
+                emulator,
+                "Daily Challenge window",
+                cfg.dailychallenge_window_close,
+            )
+            .await
+        }
+        ScreenStep::ShopWindow => {
+            tap_if_calibrated(emulator, "Shop window", cfg.shop_window_close).await
+        }
+        ScreenStep::GlobalChatDrawer => {
+            tap_if_calibrated(emulator, "Global chat drawer", cfg.globalchat_drawer_close).await
+        }
+        ScreenStep::ChatDrawer => {
+            tap_if_calibrated(emulator, "Chat drawer", cfg.chat_drawer_close).await
+        }
+        ScreenStep::AttackPage => {
+            tap_if_calibrated(emulator, "Attack page", cfg.attack_page_close).await
+        }
+        ScreenStep::ReturnHome => {
+            tap_if_calibrated(emulator, "Return Home screen", cfg.return_home_ok).await
+        }
+        ScreenStep::PostDefense => {
+            tap_if_calibrated(emulator, "Post-defense screen", cfg.post_defense_ok).await
+        }
+        ScreenStep::Logo => {
+            tracing::info!("Loading: Supercell logo...");
+            Ok(false)
+        }
+        ScreenStep::Loading => {
+            tracing::info!("Loading: progress bar...");
+            Ok(false)
+        }
+        ScreenStep::Unknown => {
+            tracing::warn!("Loading: unknown screen, waiting...");
+            Ok(false)
+        }
+    }
+}
+
+/// Wait until `detect_screen` reports `target`, capturing periodically.
+pub async fn wait_for_screen_step(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &CoCScreenConfig,
+    target: ScreenStep,
+    timeout: Duration,
+) -> Result<Image> {
+    let analyzer = ColorAnalyzer::new();
+    let mut deadline = tokio::time::Instant::now() + timeout;
+    let interval = Duration::from_millis(150);
+
+    loop {
+        deadline += crate::control::check_control().await?;
+        let img = capture_screen(emulator, capture, screenshot_path).await?;
+        deadline += crate::control::check_control().await?;
+        if detect_screen(&analyzer, &img, cfg) == target {
+            return Ok(img);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(XbeModError::Capture(format!(
+                "timed out waiting for {:?} ({} ms)",
+                target,
+                timeout.as_millis()
+            )));
+        }
+        deadline += crate::control::sleep_control(interval).await?;
+    }
+}
+
+async fn wait_for_pixel_point(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    point: PixelPoint,
+    tolerance: u8,
+    timeout: Duration,
+    label: &str,
+) -> Result<()> {
+    let analyzer = ColorAnalyzer::new();
+    let mut deadline = tokio::time::Instant::now() + timeout;
+    let interval = Duration::from_millis(150);
+
+    loop {
+        deadline += crate::control::check_control().await?;
+        let img = capture_screen(emulator, capture, screenshot_path).await?;
+        deadline += crate::control::check_control().await?;
+        if analyzer.color_at(&img, point.x, point.y, point.color, tolerance) {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(XbeModError::Capture(format!(
+                "timed out waiting for {} pixel ({},{})={} ({} ms)",
+                label,
+                point.x,
+                point.y,
+                hex(point.color),
+                timeout.as_millis()
+            )));
+        }
+        deadline += crate::control::sleep_control(interval).await?;
+    }
+}
+
+/// Open the Profile/Settings modal (from MainScreen) and wait until it is open.
+pub async fn open_profile_modal(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &CoCScreenConfig,
+    timeout: Duration,
+) -> Result<()> {
+    let analyzer = ColorAnalyzer::new();
+    let img = capture_screen(emulator, capture, screenshot_path).await?;
+    match detect_screen(&analyzer, &img, cfg) {
+        ScreenStep::SettingsModal => return Ok(()),
+        ScreenStep::SupercellIdDrawer => {
+            if dismiss_screen_step(emulator, ScreenStep::SupercellIdDrawer, cfg).await? {
+                wait_for_screen_step(
+                    emulator,
+                    capture,
+                    screenshot_path,
+                    cfg,
+                    ScreenStep::SettingsModal,
+                    timeout,
+                )
+                .await?;
+                return Ok(());
+            }
+            return Err(XbeModError::Capture(
+                "SupercellIdDrawer open and supercell_drawer_close not calibrated".to_string(),
+            ));
+        }
+        ScreenStep::MainScreen => {
+            let (px, py) = cfg.profile_btn;
+            emulator.tap(px as i32, py as i32).await?;
+            wait_for_screen_step(
+                emulator,
+                capture,
+                screenshot_path,
+                cfg,
+                ScreenStep::SettingsModal,
+                timeout,
+            )
+            .await?;
+            Ok(())
+        }
+        other => Err(XbeModError::Capture(format!(
+            "open_profile_modal: expected MainScreen or SettingsModal, got {:?}",
+            other
+        ))),
+    }
+}
+
+/// Open the Profile/Settings modal and ensure the Settings tab is active.
+pub async fn open_settings_tab(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &CoCScreenConfig,
+    timeout: Duration,
+) -> Result<()> {
+    open_profile_modal(emulator, capture, screenshot_path, cfg, timeout).await?;
+    let analyzer = ColorAnalyzer::new();
+    let img = capture_screen(emulator, capture, screenshot_path).await?;
+    if cfg.settings_tab.is_calibrated()
+        && !analyzer.color_at(
+            &img,
+            cfg.settings_tab.x,
+            cfg.settings_tab.y,
+            cfg.settings_tab.color,
+            cfg.tolerance,
+        )
+    {
+        emulator
+            .tap(cfg.settings_tab.x as i32, cfg.settings_tab.y as i32)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Open the Supercell ID account list drawer (via Settings tab -> Switch Account).
+pub async fn open_supercell_id_drawer(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &CoCScreenConfig,
+    timeout: Duration,
+) -> Result<()> {
+    let analyzer = ColorAnalyzer::new();
+    let img = capture_screen(emulator, capture, screenshot_path).await?;
+    if detect_screen(&analyzer, &img, cfg) == ScreenStep::SupercellIdDrawer {
+        return Ok(());
+    }
+
+    open_settings_tab(emulator, capture, screenshot_path, cfg, timeout).await?;
+
+    if cfg.switch_account_btn.is_calibrated() {
+        wait_for_pixel_point(
+            emulator,
+            capture,
+            screenshot_path,
+            cfg.switch_account_btn,
+            cfg.tolerance,
+            timeout,
+            "switch_account_btn",
+        )
+        .await?;
+    }
+
+    emulator
+        .tap(
+            cfg.switch_account_btn.x as i32,
+            cfg.switch_account_btn.y as i32,
+        )
+        .await?;
+
+    wait_for_screen_step(
+        emulator,
+        capture,
+        screenshot_path,
+        cfg,
+        ScreenStep::SupercellIdDrawer,
+        timeout,
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Wait until the main screen is reached, dismissing known popups/modals along the way.
 ///
 /// A fresh screenshot is written via `emulator` before each read so stale
 /// files are never classified. Returns an error if `timeout` elapses first.
@@ -346,78 +1187,34 @@ pub async fn wait_main_screen(
     timeout: Duration,
 ) -> Result<()> {
     let analyzer = ColorAnalyzer::new();
-    let start = tokio::time::Instant::now();
+    let mut deadline = tokio::time::Instant::now() + timeout;
     let interval = Duration::from_millis(1000);
 
     loop {
-        emulator.take_screenshot(screenshot_path).await?;
-        let img = capture.capture(None).await?;
+        deadline += crate::control::check_control().await?;
+        let img = capture_screen(emulator, capture, screenshot_path).await?;
+        deadline += crate::control::check_control().await?;
         log_all_pixels(&analyzer, &img, cfg);
-        match detect_screen(&analyzer, &img, cfg) {
-            ScreenStep::MainScreen => {
-                match detect_main_kind(&analyzer, &img, cfg) {
-                    MainKind::Normal => tracing::info!("Main screen detected (normal village); ready."),
-                    MainKind::Builder => tracing::info!("Main screen detected (builder base); ready."),
-                    MainKind::Unknown => tracing::info!("Main screen detected (kind unknown); ready."),
-                }
-                return Ok(());
+        let step = detect_screen(&analyzer, &img, cfg);
+        if step == ScreenStep::MainScreen {
+            match detect_main_kind(&analyzer, &img, cfg) {
+                MainKind::Normal => tracing::info!("Main screen detected (normal village); ready."),
+                MainKind::Builder => tracing::info!("Main screen detected (builder base); ready."),
+                MainKind::Unknown => tracing::info!("Main screen detected (kind unknown); ready."),
             }
-            ScreenStep::Welcome => {
-                let (x, y) = cfg.welcome_ok;
-                tracing::info!("Welcome Back window detected; clicking Okay at ({},{}).", x, y);
-                emulator.tap(x as i32, y as i32).await?;
-            }
-            ScreenStep::GoldPass => {
-                let (x, y) = cfg.goldpass_ok;
-                tracing::info!("Gold Pass popup detected; clicking at ({},{}).", x, y);
-                emulator.tap(x as i32, y as i32).await?;
-            }
-            ScreenStep::SnackPack => {
-                let (x, y) = cfg.snackpack_ok;
-                tracing::info!("Snack Pack popup detected; clicking at ({},{}).", x, y);
-                emulator.tap(x as i32, y as i32).await?;
-            }
-            ScreenStep::SnackPackCollect => {
-                let (x, y) = cfg.snackpack_collect_ok;
-                tracing::info!(
-                    "Snack Pack collect screen detected; tapping collect at ({},{}).",
-                    x,
-                    y
-                );
-                emulator.tap(x as i32, y as i32).await?;
-            }
-            ScreenStep::Problem => {
-                let (x, y) = cfg.problem_ok;
-                tracing::warn!("Problem popup detected (disconnected?); dismissing at ({},{}).", x, y);
-                emulator.tap(x as i32, y as i32).await?;
-            }
-            ScreenStep::ChestPage => {
-                let (x, y) = cfg.chestpage_ok;
-                tracing::info!("Chest page detected; tapping open chest at ({},{}).", x, y);
-                emulator.tap(x as i32, y as i32).await?;
-            }
-            ScreenStep::ChestPageCollect => {
-                let (x, y) = cfg.chestpage_collect_ok;
-                tracing::info!("Chest collect button detected; tapping collect at ({},{}).", x, y);
-                emulator.tap(x as i32, y as i32).await?;
-            }
-            ScreenStep::SettingsModal => {
-                let (x, y) = (cfg.settings_close.x, cfg.settings_close.y);
-                tracing::info!("Settings modal detected; closing at ({},{}).", x, y);
-                emulator.tap(x as i32, y as i32).await?;
-            }
-            ScreenStep::Logo => tracing::info!("Loading: Supercell logo..."),
-            ScreenStep::Loading => tracing::info!("Loading: progress bar..."),
-            ScreenStep::Unknown => tracing::warn!("Loading: unknown screen, waiting..."),
+            return Ok(());
         }
 
-        if start.elapsed() >= timeout {
+        dismiss_screen_step(emulator, step, cfg).await?;
+        deadline += crate::control::check_control().await?;
+
+        if tokio::time::Instant::now() >= deadline {
             return Err(XbeModError::Capture(format!(
                 "timed out waiting for main screen ({}s)",
                 timeout.as_secs()
             )));
         }
-        tokio::time::sleep(interval).await;
+        deadline += crate::control::sleep_control(interval).await?;
     }
 }
 
@@ -429,45 +1226,39 @@ mod tests {
     fn img_with(points: &[PixelPoint]) -> Image {
         let mut img = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
         for p in points {
-            img.put_pixel(p.x, p.y, p.color);
+            if p.is_calibrated() {
+                img.put_pixel(p.x, p.y, p.color);
+            }
         }
         img
     }
 
     #[test]
     fn detect_each_stage() {
-        let cfg = CoCScreenConfig::default();
+        let mut cfg = CoCScreenConfig::default();
+        cfg.army_window = [
+            PixelPoint::rgb(995, 155, 0xCF, 0x1C, 0x25),
+            PixelPoint::rgb(70, 630, 0x52, 0x33, 0x2C),
+        ];
+
         let analyzer = ColorAnalyzer::new();
 
-        let logo = img_with(&cfg.logo);
-        assert_eq!(detect_screen(&analyzer, &logo, &cfg), ScreenStep::Logo);
-
-        let loading = img_with(&cfg.loading);
-        assert_eq!(detect_screen(&analyzer, &loading, &cfg), ScreenStep::Loading);
-
-        let main = img_with(&cfg.main);
-        assert_eq!(detect_screen(&analyzer, &main, &cfg), ScreenStep::MainScreen);
-
-        let welcome = img_with(&cfg.welcome);
-        assert_eq!(detect_screen(&analyzer, &welcome, &cfg), ScreenStep::Welcome);
-
-        let goldpass = img_with(&cfg.goldpass);
-        assert_eq!(detect_screen(&analyzer, &goldpass, &cfg), ScreenStep::GoldPass);
-
-        let snackpack = img_with(&cfg.snackpack);
-        assert_eq!(detect_screen(&analyzer, &snackpack, &cfg), ScreenStep::SnackPack);
-
-        let snackpack_collect = img_with(&cfg.snackpack_collect);
-        assert_eq!(detect_screen(&analyzer, &snackpack_collect, &cfg),ScreenStep::SnackPackCollect);
-
-        let problem = img_with(&cfg.problem);
-        assert_eq!(detect_screen(&analyzer, &problem, &cfg), ScreenStep::Problem);
-
-        let chest = img_with(&cfg.chestpage);
-        assert_eq!(detect_screen(&analyzer, &chest, &cfg), ScreenStep::ChestPage);
-
-        let chest_collect = img_with(&cfg.chestpage_collect);
-        assert_eq!(detect_screen(&analyzer, &chest_collect, &cfg), ScreenStep::ChestPageCollect);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.logo), &cfg), ScreenStep::Logo);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.loading), &cfg), ScreenStep::Loading);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.main), &cfg), ScreenStep::MainScreen);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.welcome), &cfg), ScreenStep::Welcome);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.goldpass), &cfg), ScreenStep::GoldPass);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.snackpack), &cfg), ScreenStep::SnackPack);
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.snackpack_collect), &cfg),
+            ScreenStep::SnackPackCollect
+        );
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.problem), &cfg), ScreenStep::Problem);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.chestpage), &cfg), ScreenStep::ChestPage);
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.chestpage_collect), &cfg),
+            ScreenStep::ChestPageCollect
+        );
 
         let mut chest_both = img_with(&cfg.chestpage);
         for p in &cfg.chestpage_collect {
@@ -475,23 +1266,106 @@ mod tests {
         }
         assert_eq!(detect_screen(&analyzer, &chest_both, &cfg), ScreenStep::ChestPageCollect);
 
-        let mut main_img = img_with(&cfg.main);
-        for p in [cfg.main_mode].iter() {
-            main_img.put_pixel(p.x, p.y, p.color);
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.settings_modal), &cfg),
+            ScreenStep::SettingsModal
+        );
+
+        // SupercellIdDrawer must take priority even if SettingsModal pixel is still visible.
+        let mut sc_over_settings = img_with(&cfg.settings_modal);
+        for p in &cfg.supercell_drawer {
+            if p.is_calibrated() {
+                sc_over_settings.put_pixel(p.x, p.y, p.color);
+            }
         }
+        assert_eq!(
+            detect_screen(&analyzer, &sc_over_settings, &cfg),
+            ScreenStep::SupercellIdDrawer
+        );
+
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.builder_menu), &cfg),
+            ScreenStep::BuilderMenu
+        );
+
+        // UpgradeWindow must take priority over BuilderMenu.
+        let mut upgrade_over_builder = img_with(&cfg.builder_menu);
+        for p in &cfg.upgrade_window {
+            upgrade_over_builder.put_pixel(p.x, p.y, p.color);
+        }
+        assert_eq!(
+            detect_screen(&analyzer, &upgrade_over_builder, &cfg),
+            ScreenStep::UpgradeWindow
+        );
+
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.chat_drawer), &cfg),
+            ScreenStep::ChatDrawer
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.globalchat_drawer), &cfg),
+            ScreenStep::GlobalChatDrawer
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.shop_window), &cfg),
+            ScreenStep::ShopWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.attack_page), &cfg),
+            ScreenStep::AttackPage
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.return_home), &cfg),
+            ScreenStep::ReturnHome
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.post_defense), &cfg),
+            ScreenStep::PostDefense
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.event_window), &cfg),
+            ScreenStep::EventWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.dailychallenge_window), &cfg),
+            ScreenStep::DailyChallengeWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.multiplayer_window), &cfg),
+            ScreenStep::MultiplayerWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.army_window), &cfg),
+            ScreenStep::ArmyWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.start_attack_window), &cfg),
+            ScreenStep::StartAttackWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.magic_item_window), &cfg),
+            ScreenStep::MagicItemWindow
+        );
+
+        let mut main_img = img_with(&cfg.main);
+        main_img.put_pixel(cfg.main_mode.x, cfg.main_mode.y, cfg.main_mode.color);
         assert_eq!(detect_main_kind(&analyzer, &main_img, &cfg), MainKind::Normal);
 
         let mut builder_img = img_with(&cfg.main);
-        for p in [cfg.builder_mode].iter() {
-            builder_img.put_pixel(p.x, p.y, p.color);
-        }
+        builder_img.put_pixel(cfg.builder_mode.x, cfg.builder_mode.y, cfg.builder_mode.color);
         assert_eq!(detect_main_kind(&analyzer, &builder_img, &cfg), MainKind::Builder);
-
-        let settings = img_with(&[cfg.settings_close]);
-        assert_eq!(detect_screen(&analyzer, &settings, &cfg), ScreenStep::SettingsModal);
 
         let unknown = ImageBuf::from_pixel(1080, 760, Rgba([1, 2, 3, 255]));
         assert_eq!(detect_screen(&analyzer, &unknown, &cfg), ScreenStep::Unknown);
+    }
+
+    #[test]
+    fn uncalibrated_placeholders_never_match() {
+        let cfg = CoCScreenConfig::default();
+        let analyzer = ColorAnalyzer::new();
+        let all_black = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
+        assert!(!is_army_window(&analyzer, &all_black, &cfg));
+        assert_eq!(detect_screen(&analyzer, &all_black, &cfg), ScreenStep::Unknown);
     }
 
     #[test]
@@ -499,7 +1373,6 @@ mod tests {
         let cfg = CoCScreenConfig::default();
         let analyzer = ColorAnalyzer::new();
         let mut img = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
-        // Slightly off expected colors, within tolerance.
         for p in &cfg.main {
             let c = p.color;
             img.put_pixel(p.x, p.y, Rgba([c[0].saturating_add(5), c[1], c[2], 255]));

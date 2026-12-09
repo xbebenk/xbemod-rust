@@ -137,6 +137,7 @@ pub struct ConfigApp {
     pub log_wrap: bool,
     hovered_log_row: Option<usize>,
     pub vision_status: String,
+    pub vision_screen_status: String,
     pub vision_scenery: String,
     pub profiles_dir: PathBuf,
     pub new_profile_name: String,
@@ -266,6 +267,7 @@ impl ConfigApp {
             log_wrap: true,
             hovered_log_row: None,
             vision_status: String::new(),
+            vision_screen_status: String::new(),
             vision_scenery: String::new(),
             profiles_dir,
             new_profile_name: String::new(),
@@ -1163,6 +1165,124 @@ impl ConfigApp {
             ui.add_space(6.0);
         }
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            self.card_with_icon(
+                ui,
+                icons::MONITOR,
+                "Screen Detection (screen.rs)",
+                Some("Detect active page, check pixel collisions, and test dismiss"),
+                |s, ui| {
+                    ui.add_enabled_ui(!s.running, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(format!("{}  Detect Screen", icons::SCAN)).clicked() {
+                                let res = match s.make_action_bot() {
+                                    Ok(mut b) => s.rt.block_on(async {
+                                        if !b.screenshot_path.as_os_str().is_empty() {
+                                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                        }
+                                        let img = b.capture.capture(None).await?;
+                                        let (step, kind, matches) =
+                                            xbemod_core::inspect_screen(&img, &b.screen_cfg);
+                                        let base = if step == xbemod_core::ScreenStep::MainScreen {
+                                            format!("Detected: {:?} ({:?})", step, kind)
+                                        } else {
+                                            format!("Detected: {:?}", step)
+                                        };
+                                        let msg = if matches.len() > 1 {
+                                            format!("{} | COLLISION matches={:?}", base, matches)
+                                        } else {
+                                            base
+                                        };
+                                        Ok::<String, anyhow::Error>(msg)
+                                    }),
+                                    Err(e) => Err(e),
+                                };
+                                s.vision_screen_status = match res {
+                                    Ok(msg) => {
+                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                        msg
+                                    }
+                                    Err(e) => format!("error: {}", e),
+                                };
+                            }
+
+                            if ui.button(format!("{}  Dismiss Page", icons::CHECK)).clicked() {
+                                let res = match s.make_action_bot() {
+                                    Ok(mut b) => s.rt.block_on(async {
+                                        if !b.screenshot_path.as_os_str().is_empty() {
+                                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                        }
+                                        let img = b.capture.capture(None).await?;
+                                        let (step, _, _) =
+                                            xbemod_core::inspect_screen(&img, &b.screen_cfg);
+                                        let acted = xbemod_core::dismiss_screen_step(
+                                            &*b.emulator,
+                                            step,
+                                            &b.screen_cfg,
+                                        )
+                                        .await?;
+                                        Ok::<String, anyhow::Error>(format!(
+                                            "Screen: {:?} -> dismiss acted={}",
+                                            step, acted
+                                        ))
+                                    }),
+                                    Err(e) => Err(e),
+                                };
+                                s.vision_screen_status = match res {
+                                    Ok(msg) => {
+                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                        msg
+                                    }
+                                    Err(e) => format!("error: {}", e),
+                                };
+                            }
+
+                            if ui
+                                .button(format!("{}  Wait Main (10s)", icons::ARROWS_CLOCKWISE))
+                                .clicked()
+                            {
+                                let res = match s.make_action_bot() {
+                                    Ok(mut b) => s.rt.block_on(async {
+                                        xbemod_core::wait_main_screen(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &b.screen_cfg,
+                                            std::time::Duration::from_secs(10),
+                                        )
+                                        .await?;
+                                        Ok::<String, anyhow::Error>("Reached MainScreen!".into())
+                                    }),
+                                    Err(e) => Err(e.into()),
+                                };
+                                s.vision_screen_status = match res {
+                                    Ok(msg) => {
+                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                        msg
+                                    }
+                                    Err(e) => format!("error: {}", e),
+                                };
+                            }
+                        });
+                    });
+
+                    if !s.vision_screen_status.is_empty() {
+                        ui.add_space(8.0);
+                        egui::Frame::none()
+                            .fill(BG_INPUT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&s.vision_screen_status)
+                                        .monospace()
+                                        .color(TEXT_PRIMARY),
+                                );
+                            });
+                    }
+                },
+            );
+
             self.card_with_icon(
                 ui,
                 icons::EYE,
@@ -2110,6 +2230,7 @@ mod tests {
             log_wrap: true,
             hovered_log_row: None,
             vision_status: String::new(),
+            vision_screen_status: String::new(),
             vision_scenery: String::new(),
             profiles_dir,
             new_profile_name: String::new(),

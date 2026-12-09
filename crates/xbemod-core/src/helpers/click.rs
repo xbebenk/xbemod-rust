@@ -5,7 +5,6 @@ use crate::helpers::image_search::{rect_center, Rect};
 use anyhow::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::time::sleep;
 use xbemod_emulator::EmulatorControl;
 
 static RNG_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -34,16 +33,17 @@ pub(crate) fn rand_range(lo: i32, hi: i32) -> i32 {
 /// Standard delay between taps (ms).
 pub const TAP_DELAY_MS: u64 = 300;
 
-/// Wait for specified milliseconds.
+/// Wait for specified milliseconds (cooperative with Pause/Stop).
 #[inline]
 pub async fn wait_ms(ms: u64) {
-    sleep(Duration::from_millis(ms)).await;
+    let _ = crate::control::sleep_control(Duration::from_millis(ms)).await;
 }
 
-/// Tap at specific coordinates via emulator with standard delay.
+/// Tap at specific coordinates via emulator with standard delay (cooperative with Pause/Stop).
 pub async fn tap(emulator: &dyn EmulatorControl, x: i32, y: i32) -> Result<()> {
+    crate::control::check_control().await?;
     emulator.tap(x, y).await?;
-    wait_ms(TAP_DELAY_MS).await;
+    crate::control::sleep_control(Duration::from_millis(TAP_DELAY_MS)).await?;
     Ok(())
 }
 

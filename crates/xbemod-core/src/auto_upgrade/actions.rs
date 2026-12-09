@@ -8,55 +8,102 @@ use crate::auto_upgrade::assets::AutoUpgradeAssets;
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
 use crate::helpers::click::{click_away, tap, tap_rect_center, tap_rect_random, wait_ms};
 use crate::helpers::image_search::{match_in_rect, rect_bounds};
-use crate::helpers::pixels::{check_pixel, grab_screen, wait_for_pixel};
+use crate::helpers::pixels::{check_pixel, grab_screen};
+use crate::screen::{
+    detect_screen, dismiss_screen_step, wait_for_screen_step, CoCScreenConfig, ScreenStep,
+};
 use anyhow::Result;
 use image::Rgba;
-use std::path::Path;
 use std::cell::RefMut;
+use std::path::Path;
+use std::time::Duration;
 use xbemod_emulator::EmulatorControl;
 use xbemod_vision::{ColorAnalyzer, Image, ScreenCapture, SymbolOcr};
 
-/// Buka builder menu utama & verifikasi benar-benar terbuka.
+/// Buka builder menu utama & verifikasi benar-benar terbuka via `screen.rs`.
 pub async fn open_main_builder(
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
     screenshot_path: &Path,
     roi: &AutoUpgradeRoiConfig,
+    screen_cfg: &CoCScreenConfig,
 ) -> Result<bool> {
-    // 1. Ambil frame terbaru & cek tombol builder oranye (0xFCC610, tolerance 10)
-    let screen = grab_screen(emulator, capture, screenshot_path).await?;
+    let analyzer = ColorAnalyzer::new();
+    let mut screen = grab_screen(emulator, capture, screenshot_path).await?;
+    let step = detect_screen(&analyzer, &screen, screen_cfg);
+
+    if step == ScreenStep::BuilderMenu {
+        return Ok(true);
+    }
+
+    if step == ScreenStep::UpgradeWindow {
+        let _ = dismiss_screen_step(emulator, ScreenStep::UpgradeWindow, screen_cfg).await?;
+        wait_ms(400).await;
+        screen = grab_screen(emulator, capture, screenshot_path).await?;
+        if detect_screen(&analyzer, &screen, screen_cfg) == ScreenStep::BuilderMenu {
+            return Ok(true);
+        }
+    }
+
+    // 1. Cek tombol builder oranye, lalu tap untuk buka BuilderMenu
     if check_pixel(&screen, roi.builder_btn_pixel, roi.builder_btn_orange, 10) {
         tracing::info!("Opening Builder menu");
         let (bx, by) = roi.builder_btn;
         tap(emulator, bx, by).await?;
     }
 
-    // 2. Tunggu X merah di pojok kanan atas
-    let red_x_found = wait_for_pixel(
+    // 2. Tunggu ScreenStep::BuilderMenu terdeteksi
+    match wait_for_screen_step(
         emulator,
         capture,
         screenshot_path,
-        roi.builder_close_pixel,
-        roi.builder_close_red,
-        20,
-        2500,
+        screen_cfg,
+        ScreenStep::BuilderMenu,
+        Duration::from_millis(2500),
     )
-    .await?
-    .is_some();
-
-    if !red_x_found {
-        tracing::warn!("open_main_builder: X merah pojok kanan atas tidak muncul");
+    .await
+    {
+        Ok(_) => Ok(true),
+        Err(_) => {
+            tracing::warn!("open_main_builder: BuilderMenu tidak muncul dalam 2500ms");
+            Ok(false)
+        }
     }
-    Ok(red_x_found)
 }
 
-/// Tutup builder menu.
+/// Tutup builder menu (dan `UpgradeWindow` jika masih terbuka) via `screen.rs`.
 pub async fn close_builder_menu(
     emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
     roi: &AutoUpgradeRoiConfig,
+    screen_cfg: &CoCScreenConfig,
 ) -> Result<()> {
-    tap_rect_center(emulator, roi.cancel_btn).await?;
-    wait_ms(500).await;
+    let analyzer = ColorAnalyzer::new();
+    let mut screen = grab_screen(emulator, capture, screenshot_path).await?;
+    let mut step = detect_screen(&analyzer, &screen, screen_cfg);
+
+    if step == ScreenStep::UpgradeWindow {
+        if !dismiss_screen_step(emulator, ScreenStep::UpgradeWindow, screen_cfg).await? {
+            tap_rect_center(emulator, roi.cancel_btn).await?;
+        }
+        wait_ms(400).await;
+        screen = grab_screen(emulator, capture, screenshot_path).await?;
+        step = detect_screen(&analyzer, &screen, screen_cfg);
+    }
+
+    if step == ScreenStep::BuilderMenu {
+        if !dismiss_screen_step(emulator, ScreenStep::BuilderMenu, screen_cfg).await? {
+            tap_rect_center(emulator, roi.cancel_btn).await?;
+        }
+        wait_ms(500).await;
+    } else if step != ScreenStep::MainScreen
+        && check_pixel(&screen, roi.builder_close_pixel, roi.builder_close_red, 20)
+    {
+        tap_rect_center(emulator, roi.cancel_btn).await?;
+        wait_ms(500).await;
+    }
+
     Ok(())
 }
 

@@ -33,10 +33,49 @@ const RUSH_TABLE: [(&str, u32); 9] = [
     ("Champion", 8),
 ];
 
+#[inline]
+fn normalize_name(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+#[inline]
+fn name_matches(candidate_name: &str, rule_name: &str) -> bool {
+    let rule = normalize_name(rule_name);
+    if rule.is_empty() {
+        return false;
+    }
+    let cand = normalize_name(candidate_name);
+    cand == rule || cand.contains(&rule)
+}
+
 /// Apakah upgrade ini diabaikan berdasarkan konfigurasi.
 pub fn check_ignore_upgrade(name: &str, config: &AutoUpgradeConfig) -> bool {
     let norm = if name.contains("Wall") { "Wall" } else { name };
+    if norm == "Wall" && !config.walls.enabled {
+        return true;
+    }
     if config.ignored_upgrades.contains(norm) {
+        return true;
+    }
+    let cand_norm = normalize_name(norm);
+    if config
+        .ignored_upgrades
+        .iter()
+        .any(|ig| {
+            let ig_norm = normalize_name(ig);
+            !ig_norm.is_empty() && (cand_norm == ig_norm || cand_norm.contains(&ig_norm))
+        })
+    {
+        return true;
+    }
+    if (name.contains("Barbarian") && !config.heroes.king)
+        || (name.contains("Queen") && !config.heroes.queen)
+        || (name.contains("Warden") && !config.heroes.warden)
+        || (name.contains("Champ") && !config.heroes.champion)
+    {
         return true;
     }
     for k in HERO_IGNORE_KEYWORDS {
@@ -118,7 +157,23 @@ pub fn score_candidates(
             continue;
         }
 
-        // 3/4. Priority vs RushTH.
+        // 3. Configured ordered priority list (top-to-bottom).
+        if !config.chk_rush_th && !config.priority.is_empty() {
+            if let Some((idx, _)) = config
+                .priority
+                .iter()
+                .enumerate()
+                .find(|(_, p)| name_matches(&c.name, p))
+            {
+                let rank = config.priority.len().saturating_sub(idx).min(20) as u32;
+                let base = 17 + rank;
+                c.score = UpgradeScore::Value(base * mult);
+                c.category = UpgradeCategory::Priority;
+                continue;
+            }
+        }
+
+        // 4. Fallback Priority vs RushTH table.
         let table: &[(&str, u32)] = if config.chk_rush_th {
             &RUSH_TABLE
         } else {
@@ -135,7 +190,11 @@ pub fn score_candidates(
         }
 
         // 5. Essential.
-        if let Some((_, enabled)) = config.essential_upgrades.iter().find(|(n, _)| n == &c.name) {
+        if let Some((_, enabled)) = config
+            .essential_upgrades
+            .iter()
+            .find(|(n, _)| name_matches(&c.name, n))
+        {
             if *enabled {
                 c.score = UpgradeScore::Value(9);
                 c.category = UpgradeCategory::Essential;
@@ -147,7 +206,14 @@ pub fn score_candidates(
         }
 
         // 6. Other defense.
-        if config.upgrade_other_defenses && c.category != UpgradeCategory::EssentialDisabled {
+        if config.upgrade_other_defenses
+            && c.category != UpgradeCategory::EssentialDisabled
+            && (config.other_defenses.is_empty()
+                || config
+                    .other_defenses
+                    .iter()
+                    .any(|d| name_matches(&c.name, d)))
+        {
             c.score = UpgradeScore::Value(8);
             c.category = UpgradeCategory::OtherDefense;
         }
@@ -356,5 +422,58 @@ mod tests {
             ..Default::default()
         };
         assert!(can_use_builder(1, &cfg_wall));
+    }
+
+    #[test]
+    fn priority_order_matches_camel_case_and_ranks_top_to_bottom() {
+        let cfg = AutoUpgradeConfig {
+            priority: vec![
+                "TownHall".to_string(),
+                "EagleArtillery".to_string(),
+                "InfernoTower".to_string(),
+            ],
+            ..Default::default()
+        };
+        let mut cs = vec![
+            cand(ResourceType::Gold, "Inferno Tower", 100),
+            cand(ResourceType::Gold, "Eagle Artillery", 100),
+            cand(ResourceType::Gold, "Town Hall", 100),
+        ];
+        score_candidates(&mut cs, 100, 100, &cfg);
+        assert!(cs[2].score > cs[1].score);
+        assert!(cs[1].score > cs[0].score);
+        assert_eq!(cs[0].category, UpgradeCategory::Priority);
+    }
+
+    #[test]
+    fn walls_and_hero_toggles_ignore_when_disabled() {
+        let mut src = xbemod_common::UpgradeConfig::default();
+        src.walls.enabled = false;
+        src.heroes.king = true;
+        src.heroes.queen = false;
+        let cfg = AutoUpgradeConfig::from(&src);
+
+        assert!(check_ignore_upgrade("Wall", &cfg));
+        assert!(check_ignore_upgrade("Stone Wall", &cfg));
+        assert!(!check_ignore_upgrade("Barbarian King", &cfg));
+        assert!(check_ignore_upgrade("Archer Queen", &cfg));
+        assert!(check_ignore_upgrade("Grand Warden", &cfg));
+        assert!(check_ignore_upgrade("Royal Champion", &cfg));
+    }
+
+    #[test]
+    fn other_defenses_filters_non_defenses_when_mapped() {
+        let mut src = xbemod_common::UpgradeConfig::default();
+        src.upgrade_other_defenses = true;
+        src.priority.clear();
+        let cfg = AutoUpgradeConfig::from(&src);
+
+        let mut cs = vec![
+            cand(ResourceType::Gold, "Mortar", 100),
+            cand(ResourceType::Elixir, "Gold Mine", 100),
+        ];
+        score_candidates(&mut cs, 100, 100, &cfg);
+        assert_eq!(cs[0].category, UpgradeCategory::OtherDefense);
+        assert_eq!(cs[1].category, UpgradeCategory::Common);
     }
 }

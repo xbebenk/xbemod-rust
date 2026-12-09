@@ -38,6 +38,9 @@ pub enum XbeModError {
     #[error("not found: {0}")]
     NotFound(String),
 
+    #[error("bot stopped")]
+    Stopped,
+
     #[error("unknown error: {0}")]
     Unknown(String),
 }

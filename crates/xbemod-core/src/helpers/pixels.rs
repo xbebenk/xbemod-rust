@@ -4,7 +4,6 @@ use anyhow::Result;
 use image::Rgba;
 use std::path::Path;
 use std::time::Duration;
-use tokio::time::sleep;
 use xbemod_emulator::EmulatorControl;
 use xbemod_vision::{ColorAnalyzer, Image, ScreenCapture};
 
@@ -37,26 +36,29 @@ pub async fn wait_for_pixel(
     tolerance: u8,
     timeout_ms: u64,
 ) -> Result<Option<Image>> {
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    let mut deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
     loop {
+        deadline += crate::control::check_control().await?;
         let screen = grab_screen(emulator, capture, screenshot_path).await?;
+        deadline += crate::control::check_control().await?;
         if check_pixel(&screen, pos, rgba, tolerance) {
             return Ok(Some(screen));
         }
         if tokio::time::Instant::now() >= deadline {
             return Ok(None);
         }
-        sleep(Duration::from_millis(150)).await;
+        deadline += crate::control::sleep_control(Duration::from_millis(150)).await?;
     }
 }
 
-/// Capture fresh screen from emulator.
+/// Capture fresh screen from emulator (cooperative with Pause/Stop).
 #[inline]
 pub async fn grab_screen(
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
     screenshot_path: &Path,
 ) -> Result<Image> {
+    crate::control::check_control().await?;
     emulator.take_screenshot(screenshot_path).await?;
     Ok(capture.capture(None).await?)
 }

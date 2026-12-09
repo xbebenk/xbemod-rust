@@ -24,14 +24,7 @@ async fn run_zoomout(bot: &crate::bot::Bot, preset: ZoomPreset) {
     }
 }
 
-/// Cek apakah bot masih running (tanpa panic jika Mutex poisoned).
-#[inline]
-fn is_bot_running(bot: &crate::bot::Bot) -> bool {
-    matches!(
-        bot.control.lock().as_deref(),
-        Ok(crate::bot::RunState::Running)
-    )
-}
+
 
 /// Hasil konvergensi zoom + centering.
 #[derive(Debug, Clone, Default)]
@@ -59,11 +52,7 @@ pub async fn converge_view(
     let mut prev_drag_from: Option<(i32, i32)> = None;
 
     for i in 1..=max_iters {
-        if !is_bot_running(bot) {
-            tracing::info!("converge_view: bot stopped, keluar (iter {})", i);
-            last.reason = "stopped".to_string();
-            return Ok(last);
-        }
+        crate::control::check_control_or(&bot.control).await?;
 
         bot.emulator.take_screenshot(&bot.screenshot_path).await?;
         let screen = bot.capture.capture(None).await?;
@@ -71,12 +60,8 @@ pub async fn converge_view(
         let vs = get_village_size(&screen);
         let stone = vs.stone.clone();
 
-        // Cek lagi setelah screenshot & vision (jaga-jaga Ctrl+C masuk di tengah proses)
-        if !is_bot_running(bot) {
-            tracing::info!("converge_view: bot stopped, batal aksi di iter {}", i);
-            last.reason = "stopped".to_string();
-            return Ok(last);
-        }
+        // Cek lagi setelah screenshot & vision (jaga-jaga Stop/Pause masuk di tengah proses)
+        crate::control::check_control_or(&bot.control).await?;
 
         if let Some((px, py)) = prev_drag_from {
             let moved = ((stone.x - px) * (stone.x - px) + (stone.y - py) * (stone.y - py)) as f32;
@@ -99,11 +84,7 @@ pub async fn converge_view(
             if !dry_run {
                 run_zoomout(bot, ZoomPreset::Coarse).await;
             }
-            if !is_bot_running(bot) {
-                last.reason = "stopped".to_string();
-                return Ok(last);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            crate::control::sleep_control(std::time::Duration::from_millis(500)).await?;
             continue;
         }
 
@@ -139,11 +120,7 @@ pub async fn converge_view(
                     run_zoomout(bot, ZoomPreset::Fine).await;
                 }
             }
-            if !is_bot_running(bot) {
-                last.reason = "stopped".to_string();
-                return Ok(last);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            crate::control::sleep_control(std::time::Duration::from_millis(500)).await?;
             continue;
         }
 
@@ -182,11 +159,7 @@ pub async fn converge_view(
                 run_zoomout(bot, ZoomPreset::Fine).await;
             }
         }
-        if !is_bot_running(bot) {
-            last.reason = "stopped".to_string();
-            return Ok(last);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        crate::control::sleep_control(std::time::Duration::from_millis(500)).await?;
     }
 
     if last.reason.is_empty() {

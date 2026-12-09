@@ -2,6 +2,43 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use xbemod_common::{HeroUpgradeConfig, LabConfig, PetHouseConfig, WallConfig};
+
+const DEFAULT_ESSENTIALS: [&str; 12] = [
+    "Town Hall",
+    "Clan Castle",
+    "Laboratory",
+    "Spell Factory",
+    "Dark Spell Factory",
+    "Barracks",
+    "Dark Barracks",
+    "Army Camp",
+    "Workshop",
+    "Blacksmith",
+    "Pet House",
+    "Hero Hall",
+];
+
+const DEFAULT_OTHER_DEFENSES: [&str; 18] = [
+    "Cannon",
+    "Archer Tower",
+    "Mortar",
+    "Air Defense",
+    "Wizard Tower",
+    "Air Sweeper",
+    "Hidden Tesla",
+    "Bomb Tower",
+    "X-Bow",
+    "Inferno Tower",
+    "Eagle Artillery",
+    "Scattershot",
+    "Monolith",
+    "Spell Tower",
+    "Multi-Archer Tower",
+    "Ricochet Cannon",
+    "Firespitter",
+    "Builder's Hut",
+];
 
 /// Jenis sumber daya yang dipakai untuk upgrade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -74,6 +111,11 @@ pub struct AutoUpgradeConfig {
     pub ignore_elixir: bool,
     pub ignore_dark: bool,
     pub ignored_upgrades: HashSet<String>,
+    pub priority: Vec<String>,
+    pub heroes: HeroUpgradeConfig,
+    pub walls: WallConfig,
+    pub lab: LabConfig,
+    pub pet_house: PetHouseConfig,
     pub essential_upgrades: Vec<(String, bool)>,
     pub other_defenses: Vec<String>,
 }
@@ -100,14 +142,55 @@ impl Default for AutoUpgradeConfig {
             ignore_elixir: false,
             ignore_dark: false,
             ignored_upgrades: HashSet::new(),
+            priority: Vec::new(),
+            heroes: HeroUpgradeConfig {
+                king: true,
+                queen: true,
+                warden: true,
+                champion: true,
+            },
+            walls: WallConfig {
+                enabled: true,
+                max_level: 17,
+            },
+            lab: LabConfig::default(),
+            pet_house: PetHouseConfig::default(),
             essential_upgrades: Vec::new(),
             other_defenses: Vec::new(),
         }
     }
 }
 
+fn norm_ascii(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 impl From<&xbemod_common::UpgradeConfig> for AutoUpgradeConfig {
     fn from(cfg: &xbemod_common::UpgradeConfig) -> Self {
+        let ignored_norm: Vec<String> = cfg
+            .ignored_upgrades
+            .iter()
+            .map(|s| norm_ascii(s))
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let essential_upgrades = DEFAULT_ESSENTIALS
+            .iter()
+            .map(|&name| {
+                let n = norm_ascii(name);
+                let enabled = !ignored_norm.iter().any(|ig| n == *ig || n.contains(ig));
+                (name.to_string(), enabled)
+            })
+            .collect();
+
+        let other_defenses = DEFAULT_OTHER_DEFENSES
+            .iter()
+            .map(|&name| name.to_string())
+            .collect();
+
         Self {
             enabled: cfg.enabled,
             test_mode: false,
@@ -128,8 +211,13 @@ impl From<&xbemod_common::UpgradeConfig> for AutoUpgradeConfig {
             ignore_elixir: cfg.ignore_elixir,
             ignore_dark: cfg.ignore_dark,
             ignored_upgrades: cfg.ignored_upgrades.iter().cloned().collect(),
-            essential_upgrades: Vec::new(),
-            other_defenses: Vec::new(),
+            priority: cfg.priority.clone(),
+            heroes: cfg.heroes.clone(),
+            walls: cfg.walls.clone(),
+            lab: cfg.lab.clone(),
+            pet_house: cfg.pet_house.clone(),
+            essential_upgrades,
+            other_defenses,
         }
     }
 }
@@ -146,6 +234,22 @@ mod tests {
         src.use_builder_potion = true;
         src.smart_min_gold = 250_000;
         src.ignored_upgrades = vec!["Wall".to_string(), "Mortar".to_string()];
+        src.priority = vec!["TownHall".to_string(), "EagleArtillery".to_string()];
+        src.heroes = HeroUpgradeConfig {
+            king: true,
+            queen: true,
+            warden: false,
+            champion: false,
+        };
+        src.walls = WallConfig {
+            enabled: true,
+            max_level: 15,
+        };
+        src.lab = LabConfig {
+            enabled: true,
+            priority: vec!["Dragon".to_string(), "Balloon".to_string()],
+        };
+        src.pet_house = PetHouseConfig { enabled: true };
 
         let dst = AutoUpgradeConfig::from(&src);
         assert!(!dst.enabled);
@@ -154,5 +258,12 @@ mod tests {
         assert_eq!(dst.smart_min_gold, 250_000);
         assert!(dst.ignored_upgrades.contains("Wall"));
         assert!(dst.ignored_upgrades.contains("Mortar"));
+        assert_eq!(dst.priority, vec!["TownHall", "EagleArtillery"]);
+        assert!(dst.heroes.king && dst.heroes.queen && !dst.heroes.warden);
+        assert!(dst.walls.enabled && dst.walls.max_level == 15);
+        assert!(dst.lab.enabled && dst.lab.priority == vec!["Dragon", "Balloon"]);
+        assert!(dst.pet_house.enabled);
+        assert!(!dst.essential_upgrades.is_empty());
+        assert!(!dst.other_defenses.is_empty());
     }
 }

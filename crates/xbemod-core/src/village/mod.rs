@@ -3,11 +3,11 @@
 use self::scenery::is_inside_diamond;
 use self::size::get_village_size;
 use crate::bot::Bot;
-use crate::screen::{detect_main_kind, detect_screen, MainKind, ScreenStep};
+use crate::screen::{detect_main_kind, detect_screen, open_supercell_id_drawer, MainKind, ScreenStep};
 use anyhow::{anyhow, Result};
 use image::Rgba;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
 pub mod report;
 pub mod size;
@@ -125,9 +125,10 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
     }
 
     for (name, x, y, conf) in &targets {
+        crate::control::check_control().await?;
         tracing::info!("collect: tap {} di ({},{}) conf={:.2}", name, x, y, conf);
         bot.emulator.tap(*x, *y).await?;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::control::sleep_control(std::time::Duration::from_millis(300)).await?;
     }
     tracing::info!("collect: selesai, {} target diklik", targets.len());
     Ok(())
@@ -195,17 +196,7 @@ const ACCOUNT_MIN: u32 = 1;
 const ACCOUNT_MAX: u32 = 16;
 
 const WAIT_PIXEL_TIMEOUT: Duration = Duration::from_secs(8);
-const WAIT_PIXEL_INTERVAL: Duration = Duration::from_millis(150);
 const POST_SWITCH_WAIT: Duration = Duration::from_secs(10);
-
-const PIXEL_SETTINGS_OPEN: (u32, u32) = (975, 118);
-const COLOR_SETTINGS_OPEN: [u8; 3] = [0xDE, 0x21, 0x25];
-const PIXEL_SETTINGS_TAB: (u32, u32) = (875, 85);
-const COLOR_SETTINGS_TAB: [u8; 3] = [0xE7, 0xE8, 0xE1];
-const PIXEL_SWITCH_ACCOUNT: (u32, u32) = (725, 178);
-const COLOR_SWITCH_ACCOUNT: [u8; 3] = [0x32, 0x8C, 0xFF];
-const PIXEL_ACCOUNT_LIST_READY: (u32, u32) = (687, 304);
-const COLOR_ACCOUNT_LIST_READY: [u8; 3] = [0xFF, 0xFF, 0xFF];
 
 // TODO: pastikan koordinat pixel #F2F2F2 ini sesuai di resolusi 1080x760.
 const PIXEL_ACCOUNT_LIST_TOP: (u32, u32) = (885, 363);
@@ -246,34 +237,6 @@ async fn pixel_is(bot: &mut Bot, x: u32, y: u32, rgb: [u8; 3], tolerance: u8) ->
     Ok(analyzer.color_at(&screen, x, y, target_rgba(rgb), tolerance))
 }
 
-/// Wait until the pixel at `(x, y)` matches `rgb`, re-capturing before every check.
-async fn wait_pixel(bot: &mut Bot, x: u32, y: u32, rgb: [u8; 3]) -> Result<()> {
-    let analyzer = ColorAnalyzer::new();
-    let target = target_rgba(rgb);
-    let tolerance = bot.screen_cfg.tolerance;
-    let start = Instant::now();
-
-    loop {
-        let screen = capture_screen(bot).await?;
-        if analyzer.color_at(&screen, x, y, target, tolerance) {
-            return Ok(());
-        }
-
-        if start.elapsed() >= WAIT_PIXEL_TIMEOUT {
-            return Err(anyhow!(
-                "switch-account: timed out after {} ms waiting for pixel ({}, {}) to be #{:02X}{:02X}{:02X}",
-                WAIT_PIXEL_TIMEOUT.as_millis(),
-                x,
-                y,
-                rgb[0],
-                rgb[1],
-                rgb[2]
-            ));
-        }
-
-        tokio::time::sleep(WAIT_PIXEL_INTERVAL).await;
-    }
-}
 
 /// Detect account splitters inside `SPLITTER_ROI` (already sorted by `y` ascending via `find_all_region`).
 async fn detect_account_splitters(
@@ -310,6 +273,7 @@ async fn ensure_account_list_at_top(bot: &mut Bot) -> Result<()> {
             ACCOUNT_LIST_MAX_DRAGS
         );
 
+        crate::control::check_control().await?;
         bot.emulator
             .swipe(
                 LIST_SWIPE_X,
@@ -319,7 +283,7 @@ async fn ensure_account_list_at_top(bot: &mut Bot) -> Result<()> {
                 TOP_DRAG_DURATION_MS,
             )
             .await?;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        crate::control::sleep_control(Duration::from_millis(500)).await?;
     }
 
     if pixel_is(
@@ -381,51 +345,16 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
         kind
     );
 
-    // 2. Open the profile/settings page.
-    bot.emulator.tap(50, 50).await?;
-    wait_pixel(
-        bot,
-        PIXEL_SETTINGS_OPEN.0,
-        PIXEL_SETTINGS_OPEN.1,
-        COLOR_SETTINGS_OPEN,
+    // 2-4. Open Profile/Settings -> Settings tab -> Supercell ID Switch Account drawer.
+    open_supercell_id_drawer(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.screen_cfg,
+        WAIT_PIXEL_TIMEOUT,
     )
     .await?;
-
-    // 3. Make sure the Settings tab is active.
-    let tolerance = bot.screen_cfg.tolerance;
-    if !pixel_is(
-        bot,
-        PIXEL_SETTINGS_TAB.0,
-        PIXEL_SETTINGS_TAB.1,
-        COLOR_SETTINGS_TAB,
-        tolerance,
-    )
-    .await?
-    {
-        bot.emulator
-            .tap(PIXEL_SETTINGS_TAB.0 as i32, PIXEL_SETTINGS_TAB.1 as i32)
-            .await?;
-    }
-
-    // 4. Open the Switch Account list.
-    wait_pixel(
-        bot,
-        PIXEL_SWITCH_ACCOUNT.0,
-        PIXEL_SWITCH_ACCOUNT.1,
-        COLOR_SWITCH_ACCOUNT,
-    )
-    .await?;
-    bot.emulator
-        .tap(PIXEL_SWITCH_ACCOUNT.0 as i32, PIXEL_SWITCH_ACCOUNT.1 as i32)
-        .await?;
-    wait_pixel(
-        bot,
-        PIXEL_ACCOUNT_LIST_READY.0,
-        PIXEL_ACCOUNT_LIST_READY.1,
-        COLOR_ACCOUNT_LIST_READY,
-    )
-    .await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    crate::control::sleep_control(Duration::from_millis(1500)).await?;
 
     // 5. Scroll the account list to the top before paging.
     ensure_account_list_at_top(bot).await?;
@@ -445,6 +374,7 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
         );
 
         for page in 0..page_index {
+            crate::control::check_control().await?;
             tracing::debug!(
                 "switch-account: swiping to next page ({}/{})",
                 page + 1,
@@ -459,7 +389,7 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
                     PAGE_DRAG_DURATION_MS,
                 )
                 .await?;
-            tokio::time::sleep(Duration::from_millis(PAGE_DRAG_SETTLE_MS)).await;
+            crate::control::sleep_control(Duration::from_millis(PAGE_DRAG_SETTLE_MS)).await?;
         }
 
         detect_account_splitters(bot, &template).await?
@@ -492,6 +422,7 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
         )
     })?;
 
+    crate::control::check_control().await?;
     let click_x = splitter.x;
     let click_y = splitter.y - CLICK_Y_OFFSET;
     tracing::info!(
@@ -507,7 +438,7 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
         "switch-account: waiting {} s for game reload",
         POST_SWITCH_WAIT.as_secs()
     );
-    tokio::time::sleep(POST_SWITCH_WAIT).await;
+    crate::control::sleep_control(POST_SWITCH_WAIT).await?;
 
     Ok(())
 }
