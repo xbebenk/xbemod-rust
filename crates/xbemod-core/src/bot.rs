@@ -21,6 +21,14 @@ use xbemod_emulator::{
 };
 use xbemod_vision::{ScreenCapture, SymbolOcr, TemplateMatcher};
 
+use std::collections::HashMap;
+
+#[derive(Default, Clone, Copy)]
+struct AccountTimers {
+    last_collect: Option<Instant>,
+    last_upgrade_check: Option<Instant>,
+}
+
 /// Runtime control state shared with the CLI/GUI to drive the bot loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
@@ -79,6 +87,10 @@ pub struct Bot {
     pub upgrade_interval: Duration,
     /// Cached village diamond (left, right, top, bottom) dari scenery hasil converge_view.
     pub village_diamond: Option<(i32, i32, i32, i32)>,
+    pub switch_accounts: Vec<u32>, // misal: vec![1, 2, 3, 4], kosong = nonaktif
+    account_cursor: usize,
+    account_timers: HashMap<u32, AccountTimers>,
+    just_switched_account: bool,
 }
 
 impl Bot {
@@ -137,10 +149,12 @@ impl Bot {
             collect_interval: Duration::from_secs(600),
             upgrade_interval: Duration::from_secs(300),
             village_diamond: None,
+            switch_accounts: Vec::new(),
+            account_cursor: 0,
+            account_timers: HashMap::new(),
+            just_switched_account: false,
         }
     }
-
-    
 
     /// Ensure emulator and game are both running, focused, and on a usable screen.
     pub async fn ensure_ready(&mut self) -> Result<()> {
@@ -256,11 +270,18 @@ impl Bot {
                     if !should_continue {
                         break;
                     }
-                    self.sleep_responsive(self.cycle_interval).await;
+                    if self.just_switched_account && self.account_cursor != 0 {
+                        // Baru pindah akun & masih ada akun lain di putaran ini: lanjut cepat
+                        self.just_switched_account = false;
+                        self.sleep_responsive(Duration::from_secs(2)).await;
+                    } else {
+                        self.just_switched_account = false;
+                        self.sleep_responsive(self.cycle_interval).await;
+                    }
                 }
                 Err(e) => {
-                    tracing::error!("Main loop error: {}", e);
-                    self.state = BotState::Error(e.to_string());
+                    tracing::error!("Error in main loop iteration: {e:#}");
+                    self.just_switched_account = false;
                     self.sleep_responsive(Duration::from_secs(5)).await;
                 }
             }
@@ -381,6 +402,48 @@ impl Bot {
                 return Ok(cont);
             }
             self.last_upgrade_check = Some(Instant::now());
+        }
+
+        // 6. Switch ke akun berikutnya (jika mode multi-account aktif)
+        if self.switch_accounts.len() > 1 {
+            let current_account = self.switch_accounts[self.account_cursor];
+            let next_cursor = (self.account_cursor + 1) % self.switch_accounts.len();
+            let next_account = self.switch_accounts[next_cursor];
+
+            // Simpan timer akun saat ini
+            self.account_timers.insert(
+                current_account,
+                AccountTimers {
+                    last_collect: self.last_collect,
+                    last_upgrade_check: self.last_upgrade_check,
+                },
+            );
+
+            tracing::info!(
+                "Rotasi akun: {} -> {}",
+                current_account,
+                next_account
+            );
+            crate::village::switch_account(self, next_account).await?;
+
+            // Pindah cursor & muat timer akun tujuan
+            self.account_cursor = next_cursor;
+            let next_timers = self
+                .account_timers
+                .get(&next_account)
+                .copied()
+                .unwrap_or_default();
+            self.last_collect = next_timers.last_collect;
+            self.last_upgrade_check = next_timers.last_upgrade_check;
+
+            // Wajib reset kamera & diamond untuk desa akun baru
+            self.needs_converge = true;
+            self.village_diamond = None;
+            self.just_switched_account = true;
+
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
         }
 
         self.last_action = Instant::now();

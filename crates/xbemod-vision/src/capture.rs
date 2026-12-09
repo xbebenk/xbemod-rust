@@ -93,6 +93,144 @@ impl ScreenCapture for SharedFolderCapture {
     }
 }
 
+pub struct AdbMemoryCapture {
+    pub adb_path: PathBuf,
+    pub serial: String,
+    pub region: Option<Rect>,
+    pub use_png: bool,
+}
+
+impl AdbMemoryCapture {
+    pub fn new(adb_path: impl Into<PathBuf>, serial: impl Into<String>) -> Self {
+        Self {
+            adb_path: adb_path.into(),
+            serial: serial.into(),
+            region: None,
+            use_png: false,
+        }
+    }
+
+    pub fn with_region(mut self, region: Rect) -> Self {
+        self.region = Some(region);
+        self
+    }
+
+    pub fn with_png(mut self, use_png: bool) -> Self {
+        self.use_png = use_png;
+        self
+    }
+
+    async fn run_screencap(&self, png: bool) -> Result<Vec<u8>> {
+        let mut cmd = tokio::process::Command::new(&self.adb_path);
+        cmd.arg("-s").arg(&self.serial).arg("exec-out").arg("screencap");
+        if png {
+            cmd.arg("-p");
+        }
+
+        let output = cmd
+            .output()
+            .await
+            .map_err(|e| XbeModError::Capture(format!("adb exec-out screencap failed: {}", e)))?;
+
+        if !output.status.success() {
+            return Err(XbeModError::Capture(format!(
+                "adb screencap returned non-zero: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+
+        Ok(output.stdout)
+    }
+}
+
+fn decode_raw_screencap(bytes: &[u8]) -> Result<ImageBuf> {
+    if bytes.len() < 12 {
+        return Err(XbeModError::Capture(format!(
+            "raw screencap too short ({} bytes)",
+            bytes.len()
+        )));
+    }
+
+    let width = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let height = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let format = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return Err(XbeModError::Capture(format!(
+            "invalid raw screencap dimensions: {}x{} (format={})",
+            width, height, format
+        )));
+    }
+
+    // 1 = RGBA_8888, 2 = RGBX_8888
+    if format != 1 && format != 2 {
+        return Err(XbeModError::Capture(format!(
+            "unsupported raw screencap pixel format: {}",
+            format
+        )));
+    }
+
+    let expected_pixels = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| XbeModError::Capture("raw screencap size overflow".into()))?;
+
+    // Android <=12: 12-byte header; Android 13+: 16-byte header (extra dataspace u32).
+    let header_len = if bytes.len() == 12 + expected_pixels {
+        12
+    } else if bytes.len() == 16 + expected_pixels {
+        16
+    } else {
+        return Err(XbeModError::Capture(format!(
+            "raw screencap payload size mismatch: got {} bytes for {}x{} (expected 12+{} or 16+{})",
+            bytes.len(),
+            width,
+            height,
+            expected_pixels,
+            expected_pixels
+        )));
+    };
+
+    let mut pixels = bytes[header_len..].to_vec();
+    if format == 2 {
+        for chunk in pixels.chunks_exact_mut(4) {
+            chunk[3] = 255;
+        }
+    }
+
+    ImageBuf::from_raw(width, height, pixels).ok_or_else(|| {
+        XbeModError::Capture(format!(
+            "failed to build ImageBuf {}x{} from raw screencap",
+            width, height
+        ))
+    })
+}
+
+#[async_trait]
+impl ScreenCapture for AdbMemoryCapture {
+    async fn capture(&mut self, _region: Option<Rect>) -> Result<ImageBuf> {
+        if !self.use_png {
+            let raw = self.run_screencap(false).await?;
+            match decode_raw_screencap(&raw) {
+                Ok(img) => return Ok(img),
+                Err(e) => {
+                    tracing::warn!(
+                        "raw screencap failed ({}), falling back to PNG in-memory",
+                        e
+                    );
+                    self.use_png = true;
+                }
+            }
+        }
+
+        let png_bytes = self.run_screencap(true).await?;
+        let img = image::load_from_memory(&png_bytes)
+            .map_err(|e| XbeModError::Capture(format!("failed to decode PNG from memory: {}", e)))?
+            .to_rgba8();
+        Ok(img)
+    }
+}
+
 /// ADB capture fallback (universal, works on all emulators).
 pub struct AdbCapture {
     pub serial: String,

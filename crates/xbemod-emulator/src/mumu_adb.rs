@@ -19,6 +19,7 @@ pub struct MuMuAdbControl {
     pub touch_backend: TouchBackend,
     /// Persistent minitouch socket daemon client.
     pub minitouch: MinitouchDaemon,
+    skip_disk_screenshot: bool,
 }
 
 impl MuMuAdbControl {
@@ -29,10 +30,16 @@ impl MuMuAdbControl {
         Self {
             serial,
             adb_path,
-            screen_size: (860, 676),
+            screen_size: (1080, 760),
             touch_backend: TouchBackend::Minitouch,
             minitouch,
+            skip_disk_screenshot:false,
         }
+    }
+
+    pub fn with_skip_disk_screenshot(mut self, skip: bool) -> Self {
+        self.skip_disk_screenshot = skip;
+        self
     }
 
     /// Configure the touch backend and local minitouch binary path.
@@ -123,6 +130,10 @@ impl EmulatorControl for MuMuAdbControl {
     }
 
     async fn take_screenshot(&self, save_path: &Path) -> anyhow::Result<PathBuf> {
+        if self.skip_disk_screenshot {
+            return Ok(save_path.to_path_buf());
+        }
+
         let output = tokio::process::Command::new(&self.adb_path)
             .arg("-s")
             .arg(&self.serial)
@@ -166,6 +177,6 @@ mod tests {
     fn mumu_adb_new() {
         let ctl = MuMuAdbControl::new("127.0.0.1:7555", "C:\\MuMu\\adb.exe");
         assert_eq!(ctl.serial, "127.0.0.1:7555");
-        assert_eq!(ctl.screen_size, (860, 676));
+        assert_eq!(ctl.screen_size, (1080, 760));
     }
 }

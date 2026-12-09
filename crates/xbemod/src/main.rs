@@ -29,7 +29,8 @@ use xbemod_emulator::{
     set_font_scale, set_renderer, set_resolution, set_window, stop_instance, EmulatorState,
     RendererMode,
 };
-use xbemod_vision::{SharedFolderCapture, SymbolOcr, Template, TemplateMatcher};
+
+use xbemod_vision::{AdbMemoryCapture, SymbolOcr, Template, TemplateMatcher};
 mod commands;
 mod setup;
 
@@ -455,15 +456,17 @@ async fn village_report(
     let (profile, paths, index, instance_str) =
         crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
     let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
-    let (_package, shared, screenshot_path) =
+    let (_package, _shared, screenshot_path) =
         crate::setup::prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
 
-    let emulator = build_control(&paths, &info).with_touch_backend(
-        crate::setup::to_touch_backend(profile.config.general.input_mode),
-        "tools/minitouch/minitouch",
-    );
-    let mut capture = SharedFolderCapture::new(shared);
-
+    let emulator = build_control(&paths, &info)
+        .with_touch_backend(
+            crate::setup::to_touch_backend(profile.config.general.input_mode),
+            "tools/minitouch/minitouch",
+        )
+        .with_skip_disk_screenshot(true);
+    let mut capture = AdbMemoryCapture::new(&paths.adb, &info.serial);
+    
     let mut ocr = SymbolOcr::new();
     ocr.min_confidence = ocr_min.unwrap_or(0.5);
     ocr.invert = ocr_invert.unwrap_or(false);

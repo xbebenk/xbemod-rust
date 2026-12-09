@@ -10,7 +10,7 @@ pub mod color;
 pub mod ocr;
 pub mod template;
 
-pub use capture::{ScreenCapture, SharedFolderCapture, AdbCapture};
+pub use capture::{AdbMemoryCapture, ScreenCapture, SharedFolderCapture, AdbCapture};
 pub use color::ColorAnalyzer;
 pub use ocr::{SymbolOcr, FontSymbols, OcrResult};
 pub use template::{TemplateMatcher, Template, Match};

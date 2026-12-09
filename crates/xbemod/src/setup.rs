@@ -10,7 +10,7 @@ use xbemod_emulator::{
     build_control, check_shared_folder, detect_mumu_paths, ensure_app_foreground, launch_mumu,
     resolve_shared_folder, EmulatorControl, MuMuPaths,
 };
-use xbemod_vision::{Image, ScreenCapture, SharedFolderCapture, SymbolOcr};
+use xbemod_vision::{AdbMemoryCapture, Image, ScreenCapture, SymbolOcr};
 
 /// Map profile `InputMode` to emulator `TouchBackend`.
 pub fn to_touch_backend(mode: xbemod_common::InputMode) -> xbemod_emulator::TouchBackend {
@@ -98,7 +98,7 @@ struct ConnectedInstance {
     package: String,
     screenshot_path: PathBuf,
     emulator: Box<dyn EmulatorControl>,
-    capture: SharedFolderCapture,
+    capture: Box<dyn ScreenCapture>,
 }
 
 async fn connect_instance(
@@ -109,14 +109,16 @@ async fn connect_instance(
     let (profile, paths, index, instance_str) =
         resolve_target(profile_name, profiles_dir, instance_override).await?;
     let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
-    let (package, shared, screenshot_path) =
+    let (package, _shared, screenshot_path) =
         prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
 
-    let emulator = build_control(&paths, &info).with_touch_backend(
-        to_touch_backend(profile.config.general.input_mode),
-        "tools/minitouch/minitouch",
-    );
-    let capture = SharedFolderCapture::new(shared);
+    let emulator = build_control(&paths, &info)
+        .with_touch_backend(
+            to_touch_backend(profile.config.general.input_mode),
+            "tools/minitouch/minitouch",
+        )
+        .with_skip_disk_screenshot(true);
+    let capture = Box::new(AdbMemoryCapture::new(&paths.adb, &info.serial));
 
     Ok(ConnectedInstance {
         profile,
@@ -139,7 +141,7 @@ pub async fn setup_bot(
 ) -> Result<Bot> {
     let conn = connect_instance(profile_name, profiles_dir, instance_override).await?;
 
-    let mut bot = Bot::new(conn.profile, conn.emulator, Box::new(conn.capture));
+    let mut bot = Bot::new(conn.profile, conn.emulator, conn.capture);
     bot.adb_path = conn.paths.adb.clone();
     bot.mumu_paths = Some(conn.paths);
     bot.instance_index = Some(conn.index);
