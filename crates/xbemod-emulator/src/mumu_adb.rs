@@ -1,4 +1,4 @@
-﻿//! MuMu ADB-based control (primary implementation).
+//! MuMu ADB-based control (primary implementation).
 //!
 //! Communicates with MuMu via `adb` executable and persistent minitouch daemon.
 
@@ -282,10 +282,29 @@ impl EmulatorControl for MuMuAdbControl {
 
     async fn relaunch(&mut self) -> anyhow::Result<()> {
         if let (Some(paths), Some(index)) = (self.paths.clone(), self.instance_index) {
-            tracing::warn!(
-                "Emulator instance {} tidak aktif; mencoba launch ulang...",
-                index
+            let currently_running = matches!(
+                crate::detect_settings(&paths, index).await,
+                Ok(s) if s.state == crate::EmulatorState::Running
             );
+            if currently_running {
+                tracing::warn!(
+                    "Emulator instance {} masih running saat relaunch (freeze?); shutting down dulu...",
+                    index
+                );
+                if let Err(e) = crate::stop_instance(&paths, index).await {
+                    tracing::warn!("stop_instance({}) gagal: {}", index, e);
+                } else if let Err(e) =
+                    crate::wait_for_stopped(&paths, index, std::time::Duration::from_secs(30)).await
+                {
+                    tracing::warn!("wait_for_stopped({}) timeout: {}", index, e);
+                }
+            } else {
+                tracing::warn!(
+                    "Emulator instance {} tidak aktif; mencoba launch ulang...",
+                    index
+                );
+            }
+
             let info = crate::launch_mumu(&paths, index, self.auto_launch).await?;
             self.serial = info.serial.clone();
             if let Ok(mut guard) = self.shared_serial.write() {
@@ -316,6 +335,16 @@ impl EmulatorControl for MuMuAdbControl {
         );
         crate::app::launch_app(&self.adb_path, &self.serial, package).await?;
         Ok(true)
+    }
+
+    async fn restart_app(&self, package: &str) -> anyhow::Result<()> {
+        if self.adb_path.as_os_str().is_empty() || self.serial.is_empty() || package.is_empty() {
+            return Ok(());
+        }
+        crate::app::force_stop_app(&self.adb_path, &self.serial, package).await?;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        crate::app::launch_app(&self.adb_path, &self.serial, package).await?;
+        Ok(())
     }
 
     async fn take_screenshot(&self, save_path: &Path) -> anyhow::Result<PathBuf> {

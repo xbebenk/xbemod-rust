@@ -1,4 +1,4 @@
-﻿//! Android app (game) lifecycle helpers over ADB.
+//! Android app (game) lifecycle helpers over ADB.
 //!
 //! Used to ensure the game is running and in the foreground before the bot
 //! starts capturing the screen. All steps are logged verbosely so failures are
@@ -65,6 +65,21 @@ pub async fn is_foreground(adb: &Path, serial: &str, package: &str) -> Result<bo
         stderr
     );
     Ok(fg)
+}
+
+/// Force-stop `package` via `am force-stop` (used to recover a frozen game process).
+pub async fn force_stop_app(adb: &Path, serial: &str, package: &str) -> Result<()> {
+    let cmd = format!("am force-stop {}", package);
+    tracing::warn!("force-stopping app: {}", cmd);
+    let (ok, stdout, stderr) = adb_shell_raw(adb, serial, &cmd).await?;
+    if !ok {
+        return Err(anyhow!(
+            "am force-stop failed (stderr={:?} stdout={:?})",
+            stderr,
+            stdout
+        ));
+    }
+    Ok(())
 }
 
 /// Launch `package` via the launcher intent (monkey).

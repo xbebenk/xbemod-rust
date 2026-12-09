@@ -229,6 +229,7 @@ impl Bot {
             }
             tracing::warn!("ensure_game_alive gagal ({}), mencoba recover emulator...", e);
             self.emulator.relaunch().await?;
+            crate::control::check_control().await?;
             self.needs_converge = true;
             self.village_diamond = None;
             self.ensure_game_alive().await?;
@@ -259,6 +260,91 @@ impl Bot {
         .await?;
         self.needs_converge = true;
         self.village_diamond = None;
+        Ok(())
+    }
+
+    /// Wait for main screen with 2-tier freeze recovery if `wait_main_screen` times out:
+    /// 1) Force-stop & relaunch the game app.
+    /// 2) If still stuck, trigger full `emulator.relaunch()` and retry.
+    async fn recover_main_screen(&mut self, timeout: Duration) -> Result<()> {
+        let first = wait_main_screen(
+            &*self.emulator,
+            &mut *self.capture,
+            &self.screenshot_path,
+            &self.screen_cfg,
+            timeout,
+        )
+        .await;
+
+        let err = match first {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if crate::control::is_stopped_xbemod_error(&e) || self.run_state() == RunState::Stopped {
+                    return Err(e.into());
+                }
+                e
+            }
+        };
+
+        // Tahap 1: Restart app jika proses game masih hidup tapi freeze.
+        if !self.package.is_empty() {
+            tracing::warn!(
+                "wait_main_screen gagal ({}); game kemungkinan freeze, restart app {}...",
+                err,
+                self.package
+            );
+            self.set_telemetry_step("Recovering frozen game (restart app)");
+            if let Err(re) = self.emulator.restart_app(&self.package).await {
+                tracing::warn!("restart_app gagal: {}", re);
+            } else {
+                crate::control::sleep_control(Duration::from_secs(3)).await?;
+                self.needs_converge = true;
+                self.village_diamond = None;
+                match wait_main_screen(
+                    &*self.emulator,
+                    &mut *self.capture,
+                    &self.screenshot_path,
+                    &self.screen_cfg,
+                    timeout,
+                )
+                .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(e2) => {
+                        if crate::control::is_stopped_xbemod_error(&e2)
+                            || self.run_state() == RunState::Stopped
+                        {
+                            return Err(e2.into());
+                        }
+                        tracing::warn!("Restart app belum memulihkan main screen ({})", e2);
+                    }
+                }
+            }
+        }
+
+        // Tahap 2: Full emulator relaunch.
+        tracing::warn!("Memicu emulator.relaunch() untuk memulihkan game freeze...");
+        self.set_telemetry_step("Recovering frozen game (relaunch emulator)");
+        self.emulator.relaunch().await?;
+        crate::control::check_control().await?;
+        self.needs_converge = true;
+        self.village_diamond = None;
+
+        if !self.package.is_empty() {
+            let launched = self.emulator.ensure_app_running(&self.package).await?;
+            if launched {
+                crate::control::sleep_control(Duration::from_secs(2)).await?;
+            }
+        }
+
+        wait_main_screen(
+            &*self.emulator,
+            &mut *self.capture,
+            &self.screenshot_path,
+            &self.screen_cfg,
+            timeout,
+        )
+        .await?;
         Ok(())
     }
 
@@ -351,16 +437,9 @@ impl Bot {
             "screenshot_path belum diset pada Bot"
         );
 
-        // 2. Pastikan berada di main screen (menutup popup jika ada)
+        // 2. Pastikan berada di main screen (menutup popup jika ada; recover jika freeze)
         self.set_telemetry_step("Waiting main screen");
-        wait_main_screen(
-            &*self.emulator,
-            &mut *self.capture,
-            &self.screenshot_path,
-            &self.screen_cfg,
-            Duration::from_secs(120),
-        )
-        .await?;
+        self.recover_main_screen(Duration::from_secs(120)).await?;
         self.state = BotState::OnMainScreen;
         if let Some(cont) = self.check_abort() {
             return Ok(cont);
@@ -383,14 +462,7 @@ impl Bot {
                 return Ok(cont);
             }
 
-            wait_main_screen(
-                &*self.emulator,
-                &mut *self.capture,
-                &self.screenshot_path,
-                &self.screen_cfg,
-                Duration::from_secs(120),
-            )
-            .await?;
+            self.recover_main_screen(Duration::from_secs(120)).await?;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
             }

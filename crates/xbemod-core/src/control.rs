@@ -87,6 +87,11 @@ pub async fn sleep_control(total: Duration) -> Result<Duration> {
     Ok(paused)
 }
 
+/// Returns `true` if an `XbeModError` is `XbeModError::Stopped`.
+pub fn is_stopped_xbemod_error(err: &XbeModError) -> bool {
+    matches!(err, XbeModError::Stopped)
+}
+
 /// Returns `true` if `err` (or any source in its chain) is `XbeModError::Stopped`.
 pub fn is_stopped_error(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {

@@ -117,6 +117,10 @@ pub trait EmulatorControl: Send + Sync {
     async fn ensure_app_running(&self, _package: &str) -> anyhow::Result<bool> {
         Ok(false)
     }
+    /// Force-stop and relaunch `package` (recover when the game process is alive but frozen).
+    async fn restart_app(&self, _package: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 /// Touch injection backend for [`MuMuAdbControl`].
