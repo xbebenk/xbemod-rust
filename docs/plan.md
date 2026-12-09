@@ -239,7 +239,7 @@ pub mod village {
     pub async fn achievements(bot: &mut Bot) -> Result<()>;
     pub async fn clear_obstacles(bot: &mut Bot) -> Result<()>;
     pub async fn manage_shield(bot: &mut Bot) -> Result<()>;
-    pub async fn switch_account(bot: &mut Bot, profile: &str) -> Result<()>;
+    pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()>;
 }
 
 // Attack Systems
@@ -909,12 +909,43 @@ Build & test hijau (`cargo build --release`, `cargo test` = 10 tests).
 **Tooling**
 - `git init` (branch main, commit "Initial commit"); `.gitignore` (`/Logs`, `build_*.txt`, `run1_out.txt`, `.kilo/`); plan dipindah ke `docs/center-base-plan.md`.
 
-### Next
-- `detect_state` in `bot.rs` (Main/Village/Attack/Search) — masih placeholder `Unknown`.
-- Handler aksi pertama (collect sudah ada; sambungkan ke loop; upgrade/donate/CC).
-- Attack/search loop (CSV/SmartFarm) memakai `village_size` + army.
-- Notify (post-v1), config migration tool, full GUI config tabs.
+### 2026-12-09 — GUI, Preflight, ADB Isolation, Auto-Upgrade Wiring, Switch Account (DONE)
+
+Audit langsung dari source + `cargo check/test --workspace` (69 test lulus, 0 gagal).
+
+**Milestone ter-merge ke `main`**
+- **GUI Config Wiring** (`7830d68`, `baa70be`): semua field `BotConfig` terhubung ke GUI,
+  profile save/create, runtime sync, test roundtrip config.
+- **Emulator Pre-flight + Live GUI Logs** (`0d62711`, `76639fc`): sesi menolak/mengonfigurasi
+  ulang display yang bukan `1080x760@160dpi`; `GuiLogLayer` meneruskan `tracing` ke GUI.
+- **Modern GUI Polish** (`58b21b0`): theme, Phosphor icons, KPI dashboard, custom widgets.
+- **ADB Daemon Isolation + Auto-Reconnect** (`387af2a`): `DEFAULT_ADB_SERVER_PORT = "5039"`,
+  env `ANDROID_ADB_SERVER_PORT`/`XBEMOD_ADB_SERVER_PORT`, reconnect serial lalu relaunch.
+- **Auto-Upgrade Wiring + Loop/Potion Logging** (`e4216d1`):
+  `UpgradeConfig` diperluas dengan field auto-upgrade; `From<&UpgradeConfig> for
+  AutoUpgradeConfig` dipanggil di `Bot::new`; `check_builder_potion -> Result<bool>` dan
+  runner me-refresh report + membuka ulang menu; `bot.rs` mencatat alasan skip dan sisa
+  cooldown; GUI tab Upgrades menampilkan card baru.
+- **Switch Account** (`bce9577`): CLI `switch-account <ACCOUNT_NUMBER>` +
+  `village::switch_account(bot, account_number)` (validasi 1–16, deteksi splitter,
+  paging, tap di atas splitter, jeda reload).
+
+**Gap yang masih terbuka (lihat `docs/PROJECT_STATUS.md` §4)**
+- Beberapa template `assets/templates/auto_upgrade/` belum ada; `dialogs/upgrade_button.png`
+  tidak cocok dengan file `menu/upgrade_button.png`.
+- `switch_accounts` dan interval (`cycle/collect/upgrade`) belum di-wire dari `BotConfig`.
+- `attack`/`search`/`donate`/`scheduler`/`notify` masih GUI-only; belum ada implementasi core.
+- Stub: `find_th_in_upgrade_progress`, `read_builder_count`, `manage_shield`, `xbemod-ipc`,
+  `xbemod-vision/build.rs`.
+- Koordinat switch-account `(885,363)` dan `(725,178)` masih perlu verifikasi/kalibrasi.
+
+### Next (updated 2026-12-09)
+- Kalibrasi/verifikasi koordinat switch-account pada layar nyata.
+- Lengkapi atau hapus template auto-upgrade yang hilang agar startup tanpa warning.
+- Wire `switch_accounts` + interval dari config; sambungkan collect/upgrade ke loop penuh.
+- Implementasi attack/search/donate/CC/scheduler (CSV/SmartFarm) memakai `village_size` + army.
+- Putuskan implementasi atau penghapusan `xbemod-ipc`.
 
 ---
 
-*Plan finalized on 2026-12-03 with user decisions incorporated.*
+*Plan finalized on 2026-12-03 with user decisions incorporated. Status audited 2026-12-09.*
