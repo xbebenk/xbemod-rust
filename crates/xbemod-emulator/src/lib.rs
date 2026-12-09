@@ -1,4 +1,4 @@
-//! MuMu-first emulator control via ADB + shared folder + DXGI/WinAPI.
+﻿//! MuMu-first emulator control via ADB + shared folder + DXGI/WinAPI.
 //!
 //! Provides a unified EmulatorControl trait with MuMu-specific implementations,
 //! plus instance detection, launch, ADB connect, and shared-folder checks.
@@ -17,9 +17,9 @@ pub mod window;
 pub use app::DEFAULT_PACKAGE;
 pub use capture::{AdbCapture, AdbMemoryCapture};
 pub use detect::{detect_mumu_paths, detect_running_mumu, list_mumu_instances};
-pub use launch::{build_control, launch_mumu, set_window, stop_instance};
+pub use launch::{build_control, launch_mumu, set_window, stop_instance, verify_adb_ready, wait_for_stopped};
 pub use mumu_adb::MuMuAdbControl;
-pub use session::{connect_mumu_session, EmulatorSession, EmulatorSessionConfig};
+pub use session::{connect_mumu_session, connect_mumu_session_with_progress, display_matches, EmulatorSession, EmulatorSessionConfig, REQUIRED_SCREEN_DPI, REQUIRED_SCREEN_HEIGHT, REQUIRED_SCREEN_WIDTH};
 pub use settings::{
     detect_settings, get_all_settings, get_setting, get_version, rename_instance, set_density,
     set_font_scale, set_renderer, set_resolution, set_settings, EmulatorSettings, RendererMode,
@@ -144,11 +144,12 @@ mod tests {
             name: "MuMuPlayerGlobal-12.0-0".to_string(),
             serial: "127.0.0.1:5555".to_string(),
             adb_port: 5555,
-            screen_size: (860, 676),
+            screen_size: (1080, 760),
             is_running: true,
             state: EmulatorState::Running,
         };
-        assert_eq!(info.screen_size, (860, 676));
+        assert_eq!(info.screen_size, (1080, 760));
         assert!(info.is_running);
     }
 }
+

@@ -3,11 +3,11 @@
 use eframe::egui;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use xbemod_common::{list_profiles, validate_config, BotConfig, Profile};
 use xbemod_core::{Bot, CoCScreenConfig, RunState};
 use xbemod_emulator::{
-    connect_mumu_session, detect_mumu_paths, detect_settings, get_window_rect, launch_mumu,
+    connect_mumu_session, connect_mumu_session_with_progress, detect_mumu_paths, detect_settings, get_window_rect, launch_mumu,
     set_renderer, set_resolution, set_window, stop_instance, EmulatorSessionConfig,
     EmulatorSettings, MuMuPaths, RendererMode,
 };
@@ -20,6 +20,51 @@ pub struct LogEntry {
     pub level: String,
     pub message: String,
     pub time: String,
+}
+
+static GLOBAL_LOGS: OnceLock<Arc<Mutex<Vec<LogEntry>>>> = OnceLock::new();
+
+/// Shared global log buffer connected to both GUI actions and `tracing` events.
+pub fn global_log_buffer() -> Arc<Mutex<Vec<LogEntry>>> {
+    GLOBAL_LOGS
+        .get_or_init(|| Arc::new(Mutex::new(Vec::new())))
+        .clone()
+}
+
+/// Append a log entry into the global GUI log buffer (capped at 1000 entries).
+pub fn push_global_log(level: &str, message: &str) {
+    let buf_arc = global_log_buffer();
+    let mut buffer = buf_arc.lock().unwrap();
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| {
+            let s = d.as_secs() % 86400;
+            format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+        })
+        .unwrap_or_else(|_| "??:??:??".to_string());
+    buffer.push(LogEntry {
+        level: level.to_string(),
+        message: message.to_string(),
+        time,
+    });
+    if buffer.len() > 1000 {
+        buffer.remove(0);
+    }
+}
+
+fn init_bot_assets(bot: &mut Bot) -> anyhow::Result<()> {
+    let assets_dir = std::path::Path::new("assets");
+    bot.auto_upgrade_assets = xbemod_core::auto_upgrade::assets::AutoUpgradeAssets::load(
+        &assets_dir.join("templates").join("auto_upgrade"),
+    );
+    let ocr_dir = assets_dir.join("ocr_symbols");
+    let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+    ocr.load_font("coc-ms", &ocr_dir.join("coc-ms"))?;
+    ocr.load_font("coc-Builders", &ocr_dir.join("coc-Builders"))?;
+    ocr.load_font("coc-upgrademenu-name", &ocr_dir.join("coc-upgrademenu-name"))?;
+    ocr.load_font("coc-upgrademenu-cost", &ocr_dir.join("coc-upgrademenu-cost"))?;
+    ocr.min_confidence = 0.60;
+    Ok(())
 }
 
 /// Mutable UI state for the Emulator tab.
@@ -49,8 +94,8 @@ impl Default for EmulatorTabState {
             status: String::new(),
             detected: None,
             window: None,
-            res_w: 860,
-            res_h: 676,
+            res_w: 1080,
+            res_h: 760,
             res_dpi: 160,
             renderer: "vk".to_string(),
             density: 160,
@@ -78,6 +123,7 @@ pub struct ConfigApp {
     pub bot_control: Option<Arc<Mutex<RunState>>>,
     pub log_collapsed: bool,
     pub log_filter: String,
+    pub log_level_filter: String,
     pub vision_status: String,
     pub vision_scenery: String,
     pub profiles_dir: PathBuf,
@@ -123,12 +169,13 @@ impl ConfigApp {
             active_tab: 0,
             settings_subtab: 0,
             running: false,
-            log_buffer: Arc::new(Mutex::new(Vec::new())),
+            log_buffer: global_log_buffer(),
             show_window: true,
             emu,
             bot_control: None,
             log_collapsed: false,
             log_filter: String::new(),
+            log_level_filter: String::new(),
             vision_status: String::new(),
             vision_scenery: String::new(),
             profiles_dir,
@@ -151,8 +198,11 @@ impl ConfigApp {
         let mut buffer = self.log_buffer.lock().unwrap();
         let time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs().to_string())
-            .unwrap_or_else(|_| "?".to_string());
+            .map(|d| {
+                let s = d.as_secs() % 86400;
+                format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+            })
+            .unwrap_or_else(|_| "??:??:??".to_string());
         buffer.push(LogEntry {
             level: level.to_string(),
             message: message.to_string(),
@@ -247,6 +297,7 @@ impl ConfigApp {
         bot.package = session.package;
         bot.screenshot_path = session.screenshot_path;
         bot.screen_cfg = CoCScreenConfig::default();
+        init_bot_assets(&mut bot)?;
         Ok(bot)
     }
 
@@ -297,6 +348,8 @@ impl ConfigApp {
 
 impl eframe::App for ConfigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_bg_messages();
+
         // Top header bar.
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -380,8 +433,14 @@ impl eframe::App for ConfigApp {
             .exact_width(180.0)
             .show(ctx, |ui| {
                 ui.add_space(6.0);
+                let log_count = self.log_buffer.lock().unwrap().len();
                 for (i, name) in NAV.iter().enumerate() {
-                    if ui.selectable_label(self.active_tab == i, *name).clicked() {
+                    let label = if i == 4 && log_count > 0 {
+                        format!("{} ({})", name, log_count)
+                    } else {
+                        (*name).to_string()
+                    };
+                    if ui.selectable_label(self.active_tab == i, label).clicked() {
                         self.active_tab = i;
                     }
                 }
@@ -402,44 +461,32 @@ impl eframe::App for ConfigApp {
             }
         });
 
-        // Bottom log panel (collapsible tail).
+        // Compact 1-line status footer; full logs live in the Logs navbar tab.
         egui::TopBottomPanel::bottom("logpanel").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .button(if self.log_collapsed {
-                        "Show Logs"
-                    } else {
-                        "Hide Logs"
-                    })
-                    .clicked()
-                {
-                    self.log_collapsed = !self.log_collapsed;
+                let (count, latest) = {
+                    let buffer = self.log_buffer.lock().unwrap();
+                    (buffer.len(), buffer.last().cloned())
+                };
+                if ui.button(format!("Logs ({})", count)).clicked() {
+                    self.active_tab = 4;
                 }
-                ui.label(format!("{} entries", self.log_buffer.lock().unwrap().len()));
+                ui.separator();
+                if let Some(e) = latest {
+                    let color = match e.level.as_str() {
+                        "ERROR" => egui::Color32::from_rgb(248, 113, 113),
+                        "WARN" => egui::Color32::from_rgb(251, 191, 36),
+                        _ => ui.visuals().text_color(),
+                    };
+                    ui.colored_label(
+                        color,
+                        egui::RichText::new(format!("[{}] {}: {}", e.time, e.level, e.message))
+                            .monospace(),
+                    );
+                } else {
+                    ui.label("No log entries yet.");
+                }
             });
-            if !self.log_collapsed {
-                ui.add_space(4.0);
-                let filter = self.log_filter.clone();
-                let buffer = self.log_buffer.lock().unwrap();
-                egui::ScrollArea::vertical()
-                    .max_height(110.0)
-                    .show(ui, |ui| {
-                        for e in buffer.iter().rev().take(200) {
-                            if filter.is_empty()
-                                || e.level.contains(&filter)
-                                || e.message.contains(&filter)
-                            {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "[{}] {}: {}",
-                                        e.time, e.level, e.message
-                                    ))
-                                    .monospace(),
-                                );
-                            }
-                        }
-                    });
-            }
         });
 
         if self.running || self.emu.pending {
@@ -509,6 +556,33 @@ impl ConfigApp {
             } else {
                 &status
             });
+        });
+
+        let recent: Vec<LogEntry> = {
+            let buf = self.log_buffer.lock().unwrap();
+            buf.iter().rev().take(6).cloned().collect()
+        };
+        self.card(ui, "Recent Activity", |s, ui| {
+            if recent.is_empty() {
+                ui.label("<no activity yet>");
+            } else {
+                for e in &recent {
+                    let color = match e.level.as_str() {
+                        "ERROR" => egui::Color32::from_rgb(248, 113, 113),
+                        "WARN" => egui::Color32::from_rgb(251, 191, 36),
+                        _ => ui.visuals().text_color(),
+                    };
+                    ui.colored_label(
+                        color,
+                        egui::RichText::new(format!("[{}] {}: {}", e.time, e.level, e.message))
+                            .monospace(),
+                    );
+                }
+                ui.add_space(4.0);
+                if ui.small_button("Open Full Logs").clicked() {
+                    s.active_tab = 4;
+                }
+            }
         });
     }
 
@@ -624,34 +698,92 @@ impl ConfigApp {
     }
 
     fn logs_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Filter:");
-            ui.add(egui::TextEdit::singleline(&mut self.log_filter).desired_width(160.0));
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Level:");
+            for (lvl, label) in [("", "All"), ("INFO", "INFO"), ("WARN", "WARN"), ("ERROR", "ERROR")]
+            {
+                if ui
+                    .selectable_label(self.log_level_filter == lvl, label)
+                    .clicked()
+                {
+                    self.log_level_filter = lvl.to_string();
+                }
+            }
+            ui.separator();
+            ui.label("Search:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.log_filter)
+                    .desired_width(180.0)
+                    .hint_text("Filter text..."),
+            );
+            if ui.button("Copy All").clicked() {
+                let text = self.filtered_log_lines().join("\n");
+                ui.ctx().output_mut(|o| o.copied_text = text);
+            }
             if ui.button("Clear").clicked() {
                 self.log_buffer.lock().unwrap().clear();
             }
         });
-        ui.add_space(4.0);
-        let filter = self.log_filter.clone();
+        ui.separator();
+
+        let level_filter = self.log_level_filter.clone();
+        let text_filter = self.log_filter.to_lowercase();
         let buffer = self.log_buffer.lock().unwrap();
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
+
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().extreme_bg_color)
+            .rounding(egui::Rounding::same(6.0))
+            .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
-                for e in buffer.iter().rev() {
-                    if filter.is_empty()
-                        || e.level.contains(&filter)
-                        || e.message.contains(&filter)
-                    {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "[{}] {}: {}",
-                                e.time, e.level, e.message
-                            ))
-                            .monospace(),
-                        );
-                    }
-                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut shown = 0usize;
+                        for e in buffer.iter().rev() {
+                            if !level_filter.is_empty() && e.level != level_filter {
+                                continue;
+                            }
+                            if !text_filter.is_empty()
+                                && !e.message.to_lowercase().contains(&text_filter)
+                                && !e.level.to_lowercase().contains(&text_filter)
+                            {
+                                continue;
+                            }
+                            let color = match e.level.as_str() {
+                                "ERROR" => egui::Color32::from_rgb(248, 113, 113),
+                                "WARN" => egui::Color32::from_rgb(251, 191, 36),
+                                _ => egui::Color32::from_rgb(220, 224, 235),
+                            };
+                            ui.colored_label(
+                                color,
+                                egui::RichText::new(format!(
+                                    "[{}] {:<5} {}",
+                                    e.time, e.level, e.message
+                                ))
+                                .monospace(),
+                            );
+                            shown += 1;
+                        }
+                        if shown == 0 {
+                            ui.label("No matching log entries.");
+                        }
+                    });
             });
+    }
+
+    fn filtered_log_lines(&self) -> Vec<String> {
+        let text_filter = self.log_filter.to_lowercase();
+        let buffer = self.log_buffer.lock().unwrap();
+        buffer
+            .iter()
+            .filter(|e| {
+                (self.log_level_filter.is_empty() || e.level == self.log_level_filter)
+                    && (text_filter.is_empty()
+                        || e.message.to_lowercase().contains(&text_filter)
+                        || e.level.to_lowercase().contains(&text_filter))
+            })
+            .map(|e| format!("[{}] {:<5} {}", e.time, e.level, e.message))
+            .collect()
     }
 
     fn emu_paths(&self) -> Option<MuMuPaths> {
@@ -687,16 +819,22 @@ impl ConfigApp {
         self.emu.status = "Starting bot...".to_string();
         self.running = true;
 
+        let tx_prog = tx.clone();
         std::thread::spawn(move || {
             let msg = (|| -> anyhow::Result<String> {
                 let rt = tokio::runtime::Runtime::new()?;
                 rt.block_on(async move {
-                    let session = connect_mumu_session(&sess_cfg).await?;
+                    let session = connect_mumu_session_with_progress(&sess_cfg, |step| {
+                        let _ = tx_prog.send(format!("PROGRESS:{}", step));
+                    })
+                    .await?;
+                    let _ = tx_prog.send("PROGRESS:Bot running.".to_string());
                     let mut bot = Bot::new(profile, session.emulator, session.capture);
                     bot.control = control;
                     bot.package = session.package;
                     bot.screenshot_path = session.screenshot_path;
                     bot.screen_cfg = CoCScreenConfig::default();
+                    init_bot_assets(&mut bot)?;
                     bot.run().await?;
                     Ok("Bot stopped.".to_string())
                 })
@@ -748,26 +886,48 @@ impl ConfigApp {
         }
     }
 
-    pub(crate) fn emulator_tab(&mut self, ui: &mut egui::Ui) {
-        // Poll a pending background result (e.g. Launch) without blocking the UI.
-        if let Some(rx) = self.emu.rx.take() {
+    fn poll_bg_messages(&mut self) {
+        let Some(rx) = self.emu.rx.take() else {
+            return;
+        };
+        let mut keep = true;
+        loop {
             match rx.try_recv() {
                 Ok(msg) => {
-                    if msg == "Bot stopped." || msg.starts_with("Error") {
-                        self.running = false;
+                    if let Some(step) = msg.strip_prefix("PROGRESS:") {
+                        self.emu.status = step.to_string();
+                    } else {
+                        if msg == "Bot stopped." || msg.starts_with("Error") {
+                            self.running = false;
+                        }
+                        if msg.starts_with("Error") {
+                            self.add_log("ERROR", &msg);
+                            self.set_config_status(msg.clone(), true);
+                        } else {
+                            self.add_log("INFO", &msg);
+                        }
+                        self.emu.status = msg;
+                        self.emu.pending = false;
+                        keep = false;
+                        break;
                     }
-                    self.emu.status = msg;
-                    self.emu.pending = false;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.emu.rx = Some(rx);
-                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.running = false;
                     self.emu.status = "Background task ended unexpectedly.".to_string();
                     self.emu.pending = false;
+                    keep = false;
+                    break;
                 }
             }
         }
+        if keep {
+            self.emu.rx = Some(rx);
+        }
+    }
+
+    pub(crate) fn emulator_tab(&mut self, ui: &mut egui::Ui) {
 
         let Some(paths) = self.emu_paths() else {
             ui.label("Cannot detect MuMu paths - check General -> Install Dir / ADB Path.");
@@ -1017,12 +1177,13 @@ mod tests {
             active_tab: 0,
             settings_subtab: 0,
             running: false,
-            log_buffer: Arc::new(Mutex::new(Vec::new())),
+            log_buffer: global_log_buffer(),
             show_window: true,
             emu,
             bot_control: None,
             log_collapsed: false,
             log_filter: String::new(),
+            log_level_filter: String::new(),
             vision_status: String::new(),
             vision_scenery: String::new(),
             profiles_dir,
@@ -1096,3 +1257,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+
+
