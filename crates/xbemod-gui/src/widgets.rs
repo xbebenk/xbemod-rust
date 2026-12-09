@@ -20,7 +20,7 @@ pub fn section_card(
 ) {
     egui::Frame::none()
         .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
         .rounding(Rounding::same(10.0))
         .inner_margin(Margin::symmetric(16.0, 14.0))
         .show(ui, |ui| {
@@ -38,7 +38,7 @@ pub fn section_card(
             });
             ui.add_space(4.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, BORDER_SUBTLE));
+            ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, BORDER_SUBTLE));
             ui.add_space(8.0);
             add(ui);
         });
@@ -49,7 +49,7 @@ pub fn section_card(
 pub fn kpi_tile(ui: &mut egui::Ui, icon: &str, label: &str, value: &str, accent: Color32) {
     egui::Frame::none()
         .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
         .rounding(Rounding::same(10.0))
         .inner_margin(Margin::symmetric(14.0, 11.0))
         .show(ui, |ui| {
@@ -92,7 +92,7 @@ pub fn nav_button(
             ui.painter().rect_stroke(
                 rect,
                 Rounding::same(8.0),
-                Stroke::new(1.0, ACCENT.linear_multiply(0.4)),
+                Stroke::new(1.0_f32, ACCENT.linear_multiply(0.4)),
             );
             let bar = egui::Rect::from_center_size(
                 egui::pos2(rect.left() + 3.0, rect.center().y),
@@ -183,9 +183,9 @@ pub fn subtab_pill(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -
         BG_CONTROL
     };
     let stroke = if selected {
-        Stroke::new(1.0, ACCENT.linear_multiply(0.75))
+        Stroke::new(1.0_f32, ACCENT.linear_multiply(0.75))
     } else {
-        Stroke::new(1.0, BORDER_SUBTLE)
+        Stroke::new(1.0_f32, BORDER_SUBTLE)
     };
     let color = if selected { TEXT_PRIMARY } else { TEXT_SECONDARY };
     ui.add(
@@ -201,7 +201,7 @@ pub fn subtab_pill(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -
 pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::none()
         .fill(color.linear_multiply(0.14))
-        .stroke(Stroke::new(1.0, color.linear_multiply(0.45)))
+        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.45)))
         .rounding(Rounding::same(12.0))
         .inner_margin(Margin::symmetric(9.0, 2.5))
         .show(ui, |ui| {
@@ -219,7 +219,7 @@ pub fn level_badge(ui: &mut egui::Ui, level: &str) {
     };
     egui::Frame::none()
         .fill(color.linear_multiply(0.14))
-        .stroke(Stroke::new(1.0, color.linear_multiply(0.35)))
+        .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.35)))
         .rounding(Rounding::same(5.0))
         .inner_margin(Margin::symmetric(6.0, 1.0))
         .show(ui, |ui| {
@@ -243,7 +243,7 @@ pub fn cta_button(ui: &mut egui::Ui, icon: &str, label: &str, fill: Color32) -> 
     ui.add(
         egui::Button::new(RichText::new(text).size(13.0).strong().color(Color32::WHITE))
             .fill(fill)
-            .stroke(Stroke::new(1.0, Color32::from_rgb(fill.r().saturating_add(32), fill.g().saturating_add(32), fill.b().saturating_add(32))))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(fill.r().saturating_add(32), fill.g().saturating_add(32), fill.b().saturating_add(32))))
             .rounding(Rounding::same(7.0)),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
@@ -271,7 +271,7 @@ pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Res
             let border = if *on { ACCENT_HOVER } else { BORDER_STRONG };
             let r = rect.height() * 0.5;
             ui.painter().rect_filled(rect, Rounding::same(r), bg);
-            ui.painter().rect_stroke(rect, Rounding::same(r), Stroke::new(1.0, border));
+            ui.painter().rect_stroke(rect, Rounding::same(r), Stroke::new(1.0_f32, border));
 
             let x_min = rect.left() + r;
             let x_max = rect.right() - r;

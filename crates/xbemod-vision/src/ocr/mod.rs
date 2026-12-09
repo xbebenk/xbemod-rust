@@ -205,7 +205,7 @@ impl SymbolOcr {
         };
 
         if let Some(l_list) = symbols.get(&'l') {
-            let dims: Vec<String> = l_list
+            let _dims: Vec<String> = l_list
                 .iter()
                 .map(|t| format!("{}x{}", t.image.width(), t.image.height()))
                 .collect(); 

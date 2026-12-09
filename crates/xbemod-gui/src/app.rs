@@ -389,7 +389,7 @@ impl eframe::App for ConfigApp {
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                     .inner_margin(Margin::symmetric(16.0, 9.0)),
             )
             .show(ctx, |ui| {
@@ -489,7 +489,7 @@ impl eframe::App for ConfigApp {
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                     .inner_margin(Margin::symmetric(10.0, 14.0)),
             )
             .show(ctx, |ui| {
@@ -510,7 +510,7 @@ impl eframe::App for ConfigApp {
                 ui.add_space(12.0);
                 let (drect, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-                ui.painter().hline(drect.x_range(), drect.center().y, Stroke::new(1.0, BORDER_SUBTLE));
+                ui.painter().hline(drect.x_range(), drect.center().y, Stroke::new(1.0_f32, BORDER_SUBTLE));
                 ui.add_space(10.0);
 
                 let log_count = self.log_buffer.lock().unwrap().len();
@@ -538,7 +538,7 @@ impl eframe::App for ConfigApp {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     egui::Frame::none()
                         .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                         .rounding(Rounding::same(8.0))
                         .inner_margin(Margin::symmetric(10.0, 8.0))
                         .show(ui, |ui| {
@@ -577,7 +577,7 @@ impl eframe::App for ConfigApp {
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                     .inner_margin(Margin::symmetric(14.0, 6.0)),
             )
             .show(ctx, |ui| {
@@ -844,7 +844,7 @@ impl ConfigApp {
                     ui.add_space(8.0);
                     egui::Frame::none()
                         .fill(BG_INPUT)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                         .rounding(Rounding::same(6.0))
                         .inner_margin(Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
@@ -934,7 +934,7 @@ impl ConfigApp {
                         ui.add_space(8.0);
                         egui::Frame::none()
                             .fill(BG_INPUT)
-                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                             .rounding(Rounding::same(6.0))
                             .inner_margin(Margin::symmetric(10.0, 6.0))
                             .show(ui, |ui| {
@@ -1001,7 +1001,7 @@ impl ConfigApp {
     fn logs_tab(&mut self, ui: &mut egui::Ui) {
         egui::Frame::none()
             .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .rounding(Rounding::same(10.0))
             .inner_margin(Margin::symmetric(14.0, 10.0))
             .show(ui, |ui| {
@@ -1046,7 +1046,7 @@ impl ConfigApp {
 
         egui::Frame::none()
             .fill(BG_INPUT)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .rounding(Rounding::same(10.0))
             .inner_margin(Margin::same(12.0))
             .show(ui, |ui| {
@@ -1283,7 +1283,7 @@ impl ConfigApp {
             ui.add_space(8.0);
             egui::Frame::none()
                 .fill(BG_INPUT)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                 .rounding(Rounding::same(8.0))
                 .inner_margin(Margin::symmetric(12.0, 10.0))
                 .show(ui, |ui| {
@@ -1526,7 +1526,7 @@ impl ConfigApp {
             ui.add_space(8.0);
             egui::Frame::none()
                 .fill(BG_INPUT)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                 .rounding(Rounding::same(6.0))
                 .inner_margin(Margin::symmetric(10.0, 6.0))
                 .show(ui, |ui| {
