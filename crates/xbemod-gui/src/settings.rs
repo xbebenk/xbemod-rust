@@ -5,23 +5,29 @@ use egui_phosphor::regular as icons;
 use xbemod_common::InputMode;
 
 use crate::app::ConfigApp;
-use crate::theme::TEXT_SECONDARY;
+use crate::theme::{TEXT_MUTED, TEXT_SECONDARY};
 use crate::widgets;
 
-const SETTINGS_TABS: &[(&str, &str)] = &[
-    ("General", icons::SLIDERS),
-    ("Attack", icons::SWORD),
-    ("Search", icons::MAGNIFYING_GLASS),
-    ("Donate", icons::SHIELD),
-    ("Scheduler", icons::CLOCK),
-    ("Notify", icons::BELL),
-    ("Emulator", icons::MONITOR),
-    ("Advanced", icons::CPU),
-];
-
 impl ConfigApp {
+    fn lock_notice_if_running(&self, ui: &mut egui::Ui) {
+        if self.running {
+            ui.horizontal(|ui| {
+                crate::widgets::status_badge(ui, "LOCKED", crate::theme::WARNING);
+                ui.label(
+                    RichText::new("Bot is running — stop the bot to edit configuration.")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
+            });
+            ui.add_space(6.0);
+        }
+    }
+
     pub(crate) fn upgrades_tab(&mut self, ui: &mut egui::Ui) {
+        let locked = self.running;
+        self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            ui.add_enabled_ui(!locked, |ui| {
             self.card_with_icon(
                 ui,
                 icons::SLIDERS,
@@ -290,41 +296,50 @@ impl ConfigApp {
                     );
                 },
             );
+            });
         });
     }
 
-    pub(crate) fn settings_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            for (i, (name, icon)) in SETTINGS_TABS.iter().enumerate() {
-                if widgets::subtab_pill(ui, icon, name, self.settings_subtab == i).clicked() {
-                    self.settings_subtab = i;
-                }
-            }
-        });
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-
+    pub(crate) fn attack_search_tab(&mut self, ui: &mut egui::Ui) {
+        let locked = self.running;
+        self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-            match self.settings_subtab {
-                0 => self.settings_general(ui),
-                1 => self.settings_attack(ui),
-                2 => self.settings_search(ui),
-                3 => self.settings_donate(ui),
-                4 => self.settings_scheduler(ui),
-                5 => self.settings_notify(ui),
-                6 => self.card_with_icon(
-                    ui,
-                    icons::MONITOR,
-                    "MuMu Emulator Controls",
-                    Some("Recommended display: 1080x760 @ 160 dpi"),
-                    |s, ui| {
-                        s.emulator_tab(ui);
-                    },
-                ),
-                7 => self.settings_advanced(ui),
-                _ => {}
-            }
+            ui.add_enabled_ui(!locked, |ui| {
+                self.settings_attack(ui);
+                self.settings_search(ui);
+            });
+        });
+    }
+
+    pub(crate) fn donate_scheduler_tab(&mut self, ui: &mut egui::Ui) {
+        let locked = self.running;
+        self.lock_notice_if_running(ui);
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            ui.add_enabled_ui(!locked, |ui| {
+                self.settings_donate(ui);
+                self.settings_scheduler(ui);
+            });
+        });
+    }
+
+    pub(crate) fn general_accounts_tab(&mut self, ui: &mut egui::Ui) {
+        let locked = self.running;
+        self.lock_notice_if_running(ui);
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            ui.add_enabled_ui(!locked, |ui| {
+                self.settings_general(ui);
+            });
+        });
+    }
+
+    pub(crate) fn notify_advanced_tab(&mut self, ui: &mut egui::Ui) {
+        let locked = self.running;
+        self.lock_notice_if_running(ui);
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            ui.add_enabled_ui(!locked, |ui| {
+                self.settings_notify(ui);
+                self.settings_advanced(ui);
+            });
         });
     }
 
@@ -492,6 +507,104 @@ impl ConfigApp {
                         );
                         ui.end_row();
                     });
+            },
+        );
+
+        self.card_with_icon(
+            ui,
+            icons::ARROWS_CLOCKWISE,
+            "Multi-Account Rotation",
+            Some("Rotate Supercell ID slots (1-16) at the end of each loop"),
+            |s, ui| {
+                ui.label(
+                    RichText::new(
+                        "How it works: 1 Profile = 1 Emulator Instance. Select 2 or more account \
+                         slots in the exact order you want to rotate. After finishing Collect & \
+                         Auto-Upgrade on one account, the bot switches to the next slot and \
+                         repeats. Timers (collect/upgrade) are tracked per account, while \
+                         settings are shared from this profile.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+                );
+                ui.add_space(6.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.general.switch_to_first_on_start,
+                    "Switch to first account on start before running routine",
+                );
+                ui.add_space(4.0);
+                let note = if s.config.general.switch_to_first_on_start {
+                    "Startup behavior: Bot will switch to the 1st selected slot first before collecting/upgrading."
+                } else {
+                    "Note: Make sure the game is already logged into the 1st selected slot when starting (or enable the toggle above)."
+                };
+                ui.label(RichText::new(note).size(11.5).italics().color(TEXT_MUTED));
+                ui.add_space(8.0);
+
+                egui::Grid::new("switch_accounts_grid")
+                    .spacing([6.0, 6.0])
+                    .show(ui, |ui| {
+                        for row in 0..2 {
+                            for col in 1..=8 {
+                                let acc = (row * 8 + col) as u32;
+                                let order_pos = s
+                                    .config
+                                    .general
+                                    .switch_accounts
+                                    .iter()
+                                    .position(|&x| x == acc);
+                                let selected = order_pos.is_some();
+                                let label = match order_pos {
+                                    Some(idx) => format!("{:>2} #{}", acc, idx + 1),
+                                    None => format!("{:>2}", acc),
+                                };
+                                let resp = ui
+                                    .add_sized(
+                                        [62.0, 28.0],
+                                        egui::SelectableLabel::new(
+                                            selected,
+                                            RichText::new(label).monospace(),
+                                        ),
+                                    )
+                                    .on_hover_text(match order_pos {
+                                        Some(idx) => format!(
+                                            "Account {} — Rotation order #{}. Click to remove.",
+                                            acc,
+                                            idx + 1
+                                        ),
+                                        None => format!(
+                                            "Account {} — Click to add to rotation.",
+                                            acc
+                                        ),
+                                    });
+                                if resp.clicked() {
+                                    if let Some(pos) = order_pos {
+                                        s.config.general.switch_accounts.remove(pos);
+                                    } else {
+                                        s.config.general.switch_accounts.push(acc);
+                                    }
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let list = &s.config.general.switch_accounts;
+                    let summary = if list.len() <= 1 {
+                        "Rotation: Disabled (select at least 2 accounts)".to_string()
+                    } else {
+                        let order: Vec<String> = list.iter().map(|a| a.to_string()).collect();
+                        format!("Rotation order: {}", order.join(" -> "))
+                    };
+                    ui.label(RichText::new(summary).color(TEXT_SECONDARY));
+
+                    if !list.is_empty() && ui.button("Clear").clicked() {
+                        s.config.general.switch_accounts.clear();
+                    }
+                });
             },
         );
     }

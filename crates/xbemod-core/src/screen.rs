@@ -64,6 +64,8 @@ pub struct CoCScreenConfig {
     pub main_mode: PixelPoint,
     /// Main-screen discriminator: builder base color at (1060,60).
     pub builder_mode: PixelPoint,
+    /// Profile/Settings modal close button (red X at 975,118).
+    pub settings_close: PixelPoint,
     /// Per-channel RGB tolerance for every pixel check.
     pub tolerance: u8,
 }
@@ -120,6 +122,7 @@ impl Default for CoCScreenConfig {
             chestpage_collect_ok: (550, 610), // click collect
             main_mode: PixelPoint { x: 1060, y: 60, color: Rgba([0xB8, 0x30, 0xD1, 255]) }, // check purple main (normal village)
             builder_mode: PixelPoint { x: 1060, y: 60, color: Rgba([0xA7, 0x44, 0xF5, 255]) }, // check purple builder base (night)
+            settings_close: PixelPoint { x: 975, y: 118, color: Rgba([0xDE, 0x21, 0x25, 255]) }, // red X button on Settings modal
             tolerance: 20,
         }
     }
@@ -148,6 +151,8 @@ pub enum ScreenStep {
     ChestPageCollect,
     /// Main screen (ready).
     MainScreen,
+    /// Profile/Settings modal left open (can be dismissed via close X).
+    SettingsModal,
     /// No known stage matched.
     Unknown,
 }
@@ -179,7 +184,7 @@ fn log_stage(analyzer: &ColorAnalyzer, img: &Image, name: &str, points: &[PixelP
         match analyzer.pixel_color(img, p.x, p.y) {
             Some(actual) => {
                 let m = analyzer.color_at(img, p.x, p.y, p.color, tol);
-                tracing::info!(
+                tracing::debug!(
                     "pixel[{:<8}] ({:>4},{:>4}) expected {} actual {} match={}",
                     name,
                     p.x,
@@ -215,6 +220,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "chestpage_collect", &cfg.chestpage_collect, cfg.tolerance);
     log_stage(analyzer, img, "main", &cfg.main, cfg.tolerance);
     log_stage(analyzer, img, "mode", &[cfg.main_mode, cfg.builder_mode], cfg.tolerance);
+    log_stage(analyzer, img, "settings", &[cfg.settings_close], cfg.tolerance);
 }
 
 /// Determine which main screen is showing (normal village vs builder base).
@@ -250,6 +256,8 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::Loading
     } else if is_logo(analyzer, img, cfg) {
         ScreenStep::Logo
+    } else if is_settings_modal(analyzer, img, cfg) {
+        ScreenStep::SettingsModal
     } else {
         ScreenStep::Unknown
     }
@@ -313,6 +321,17 @@ pub fn is_builder_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenC
 /// Normal (home) village main screen.
 pub fn is_normal_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     is_main_screen(analyzer, img, cfg) && detect_main_kind(analyzer, img, cfg) == MainKind::Normal
+}
+
+/// Profile/Settings modal (red close X button).
+pub fn is_settings_modal(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    analyzer.color_at(
+        img,
+        cfg.settings_close.x,
+        cfg.settings_close.y,
+        cfg.settings_close.color,
+        cfg.tolerance,
+    )
 }
 
 /// Wait until the main screen is reached, capturing periodically.
@@ -380,6 +399,11 @@ pub async fn wait_main_screen(
             ScreenStep::ChestPageCollect => {
                 let (x, y) = cfg.chestpage_collect_ok;
                 tracing::info!("Chest collect button detected; tapping collect at ({},{}).", x, y);
+                emulator.tap(x as i32, y as i32).await?;
+            }
+            ScreenStep::SettingsModal => {
+                let (x, y) = (cfg.settings_close.x, cfg.settings_close.y);
+                tracing::info!("Settings modal detected; closing at ({},{}).", x, y);
                 emulator.tap(x as i32, y as i32).await?;
             }
             ScreenStep::Logo => tracing::info!("Loading: Supercell logo..."),
@@ -462,6 +486,9 @@ mod tests {
             builder_img.put_pixel(p.x, p.y, p.color);
         }
         assert_eq!(detect_main_kind(&analyzer, &builder_img, &cfg), MainKind::Builder);
+
+        let settings = img_with(&[cfg.settings_close]);
+        assert_eq!(detect_screen(&analyzer, &settings, &cfg), ScreenStep::SettingsModal);
 
         let unknown = ImageBuf::from_pixel(1080, 760, Rgba([1, 2, 3, 255]));
         assert_eq!(detect_screen(&analyzer, &unknown, &cfg), ScreenStep::Unknown);

@@ -1,4 +1,4 @@
-﻿//! MuMu-first emulator control via ADB + shared folder + DXGI/WinAPI.
+//! MuMu-first emulator control via ADB + shared folder + DXGI/WinAPI.
 //!
 //! Provides a unified EmulatorControl trait with MuMu-specific implementations,
 //! plus instance detection, launch, ADB connect, and shared-folder checks.
@@ -25,7 +25,7 @@ pub use settings::{
     set_font_scale, set_renderer, set_resolution, set_settings, EmulatorSettings, RendererMode,
 };
 pub use shared::{check_shared_folder, resolve_shared_folder};
-pub use window::{get_window_rect, WindowRect};
+pub use window::{get_window_rect, hide_window, set_window_visible, show_window, WindowRect};
 
 /// Dedicated ADB server port used by `xbemod-rust` so its daemon never collides
 /// with port 5037 used by other tools (e.g. MyBot.run or older adb binaries).

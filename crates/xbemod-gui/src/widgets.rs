@@ -1,4 +1,4 @@
-﻿//! Reusable modern egui widgets, badges, navigation items, and config editors.
+//! Reusable modern egui widgets, badges, navigation items, and config editors.
 
 use eframe::egui::{self, Color32, CursorIcon, Margin, RichText, Rounding, Sense, Stroke, Vec2};
 use egui_phosphor::regular as icons;
@@ -299,7 +299,7 @@ pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Res
 /// Key-value row meant to be called inside an `egui::Grid`.
 pub fn kv_row(ui: &mut egui::Ui, key: &str, value: &str) {
     ui.label(RichText::new(key).size(12.5).color(TEXT_MUTED));
-    ui.label(RichText::new(value).size(13.0).color(TEXT_PRIMARY));
+    ui.add(egui::Label::new(RichText::new(value).size(13.0).color(TEXT_PRIMARY)).wrap());
     ui.end_row();
 }
 

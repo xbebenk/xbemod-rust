@@ -11,7 +11,7 @@ pub mod state;
 pub mod village;
 pub mod vision_test;
 
-pub use bot::{Bot, GameState, RunState};
+pub use bot::{Bot, BotTelemetry, GameState, RunState};
 pub use screen::{wait_main_screen, CoCScreenConfig};
 pub use state::BotState;
 

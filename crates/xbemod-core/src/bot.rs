@@ -19,10 +19,11 @@ use xbemod_vision::{ScreenCapture, SymbolOcr, TemplateMatcher};
 
 use std::collections::HashMap;
 
-#[derive(Default, Clone, Copy)]
-struct AccountTimers {
+#[derive(Default, Clone)]
+struct AccountState {
     last_collect: Option<Instant>,
     last_upgrade_check: Option<Instant>,
+    upgrade_session: crate::auto_upgrade::models::UpgradeSession,
 }
 
 /// Runtime control state shared with the CLI/GUI to drive the bot loop.
@@ -36,6 +37,19 @@ pub enum RunState {
     Stopped,
 }
 
+/// Live runtime snapshot shared with the GUI (step status, active slot, throttled preview).
+#[derive(Debug, Clone, Default)]
+pub struct BotTelemetry {
+    pub active_account: Option<u32>,
+    pub account_index: usize,
+    pub account_total: usize,
+    pub adb_serial: String,
+    pub step_label: String,
+    /// Downscaled RGBA preview: (width, height, rgba_bytes).
+    pub preview_rgba: Option<(u32, u32, Vec<u8>)>,
+    pub preview_seq: u64,
+}
+
 /// The main bot struct tying together profile, vision, emulator, and scheduler.
 pub struct Bot {
     pub profile: Profile,
@@ -47,6 +61,9 @@ pub struct Bot {
     pub last_action: Instant,
     /// Shared control state (Running / Paused / Stopped).
     pub control: Arc<Mutex<RunState>>,
+    /// Live telemetry & throttled preview shared with GUI.
+    pub telemetry: Arc<Mutex<BotTelemetry>>,
+    last_preview: Option<Instant>,
     /// Android package name of the game.
     pub package: String,
     /// Path where screenshots are written before capture.
@@ -76,8 +93,9 @@ pub struct Bot {
     pub village_diamond: Option<(i32, i32, i32, i32)>,
     pub switch_accounts: Vec<u32>, // misal: vec![1, 2, 3, 4], kosong = nonaktif
     account_cursor: usize,
-    account_timers: HashMap<u32, AccountTimers>,
+    account_timers: HashMap<u32, AccountState>,
     just_switched_account: bool,
+    needs_initial_account_switch: bool,
 }
 
 impl Bot {
@@ -100,6 +118,59 @@ impl Bot {
         }
     }
 
+    fn set_telemetry_step(&self, label: &str) {
+        if let Ok(mut t) = self.telemetry.lock() {
+            t.step_label = label.to_string();
+        }
+    }
+
+    /// Downscale an image to 320x225 RGBA and publish it to `telemetry`.
+    pub fn update_preview_from_image(&mut self, img: &xbemod_vision::Image) {
+        let thumb = image::imageops::resize(img, 320, 225, image::imageops::FilterType::Nearest);
+        let (w, h) = (thumb.width(), thumb.height());
+        let raw = thumb.into_raw();
+        if let Ok(mut t) = self.telemetry.lock() {
+            t.preview_rgba = Some((w, h, raw));
+            t.preview_seq = t.preview_seq.wrapping_add(1);
+        }
+        self.last_preview = Some(Instant::now());
+    }
+
+    async fn maybe_refresh_preview(&mut self) {
+        let due = self
+            .last_preview
+            .map(|t| t.elapsed() >= Duration::from_secs(5))
+            .unwrap_or(true);
+        if !due {
+            return;
+        }
+        if !self.screenshot_path.as_os_str().is_empty() {
+            let _ = self.emulator.take_screenshot(&self.screenshot_path).await;
+        }
+        if let Ok(img) = self.capture.capture(None).await {
+            self.update_preview_from_image(&img);
+        } else {
+            self.last_preview = Some(Instant::now());
+        }
+    }
+
+    fn time_until_next_task(&self) -> Duration {
+        let collect_rem = self
+            .last_collect
+            .map(|t| self.collect_interval.saturating_sub(t.elapsed()))
+            .unwrap_or(Duration::ZERO);
+
+        let upgrade_rem = if self.auto_upgrade_config.enabled {
+            self.last_upgrade_check
+                .map(|t| self.upgrade_interval.saturating_sub(t.elapsed()))
+                .unwrap_or(Duration::ZERO)
+        } else {
+            collect_rem
+        };
+
+        collect_rem.min(upgrade_rem)
+    }
+
     /// Create a new Bot from a loaded profile.
     pub fn new(
         profile: Profile,
@@ -107,6 +178,10 @@ impl Bot {
         capture: Box<dyn ScreenCapture>,
     ) -> Self {
         let config = profile.config.clone();
+        let package = config.general.package_name.clone();
+        let switch_accounts = config.general.switch_accounts.clone();
+        let needs_initial_account_switch =
+            config.general.switch_to_first_on_start && !switch_accounts.is_empty();
         let auto_upgrade_config =
             crate::auto_upgrade::models::AutoUpgradeConfig::from(&config.upgrade);
         Self {
@@ -118,7 +193,9 @@ impl Bot {
             emulator,
             capture,
             control: Arc::new(Mutex::new(RunState::Running)),
-            package: String::new(),
+            telemetry: Arc::new(Mutex::new(BotTelemetry::default())),
+            last_preview: None,
+            package,
             screenshot_path: PathBuf::new(),
             screen_cfg: CoCScreenConfig::default(),
             auto_upgrade_ocr: RefCell::new(SymbolOcr::new()),
@@ -134,10 +211,11 @@ impl Bot {
             collect_interval: Duration::from_secs(600),
             upgrade_interval: Duration::from_secs(300),
             village_diamond: None,
-            switch_accounts: Vec::new(),
+            switch_accounts,
             account_cursor: 0,
             account_timers: HashMap::new(),
             just_switched_account: false,
+            needs_initial_account_switch,
         }
     }
 
@@ -185,14 +263,17 @@ impl Bot {
     pub async fn run(&mut self) -> Result<()> {
         tracing::info!("Bot started for profile {}", self.profile.name);
         self.state = BotState::Running;
+        if let Ok(mut t) = self.telemetry.lock() {
+            t.adb_serial = self.emulator.serial().to_string();
+            t.account_total = self.switch_accounts.len();
+            t.step_label = "Starting".to_string();
+        }
 
         loop {
-            // Copy the state and drop the guard before doing any work, so the
-            // CLI/GUI input thread can acquire the lock (e.g. while paused).
-            let run_state = *self.control.lock().unwrap();
-            match run_state {
+            match self.run_state() {
                 RunState::Stopped => break,
                 RunState::Paused => {
+                    self.set_telemetry_step("Paused");
                     tokio::time::sleep(Duration::from_millis(500)).await;
                     continue;
                 }
@@ -204,12 +285,21 @@ impl Bot {
                     if !should_continue {
                         break;
                     }
-                    if self.just_switched_account && self.account_cursor != 0 {
-                        // Baru pindah akun & masih ada akun lain di putaran ini: lanjut cepat
+                    if self.just_switched_account {
                         self.just_switched_account = false;
-                        self.sleep_responsive(Duration::from_secs(2)).await;
+                        if self.account_cursor != 0 {
+                            // Baru pindah akun & masih ada akun lain di putaran ini: lanjut cepat
+                            self.sleep_responsive(Duration::from_secs(2)).await;
+                        } else {
+                            // Sudah kembali ke akun pertama: tunggu sampai task berikutnya jatuh tempo
+                            let wait = self.cycle_interval.max(self.time_until_next_task());
+                            tracing::info!(
+                                "Putaran semua akun selesai (tidur {}s sebelum putaran berikutnya)",
+                                wait.as_secs()
+                            );
+                            self.sleep_responsive(wait).await;
+                        }
                     } else {
-                        self.just_switched_account = false;
                         self.sleep_responsive(self.cycle_interval).await;
                     }
                 }
@@ -221,6 +311,7 @@ impl Bot {
             }
         }
 
+        self.set_telemetry_step("Stopped");
         self.state = BotState::Stopped;
         tracing::info!("Bot stopped for profile {}", self.profile.name);
         Ok(())
@@ -230,7 +321,7 @@ impl Bot {
         let step = Duration::from_millis(500);
         let deadline = Instant::now() + total;
         while Instant::now() < deadline {
-            if !matches!(*self.control.lock().unwrap(), RunState::Running) {
+            if self.run_state() != RunState::Running {
                 break;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -241,6 +332,7 @@ impl Bot {
     /// Single iteration of the main loop.
     async fn main_loop_iteration(&mut self) -> Result<bool> {
         // 1. Pastikan emulator & CoC aktif
+        self.set_telemetry_step("Checking emulator & game");
         self.ensure_ready().await?;
         if let Some(cont) = self.check_abort() {
             return Ok(cont);
@@ -252,6 +344,7 @@ impl Bot {
         );
 
         // 2. Pastikan berada di main screen (menutup popup jika ada)
+        self.set_telemetry_step("Waiting main screen");
         wait_main_screen(
             &*self.emulator,
             &mut *self.capture,
@@ -265,8 +358,64 @@ impl Bot {
             return Ok(cont);
         }
 
+        // 2.5. Opsional: paksa pindah ke akun urutan pertama saat bot baru start
+        if self.needs_initial_account_switch && !self.switch_accounts.is_empty() {
+            let first_account = self.switch_accounts[0];
+            tracing::info!(
+                "Initial account sync: switching ke akun awal #{} sebelum routine",
+                first_account
+            );
+            crate::village::switch_account(self, first_account).await?;
+            self.account_cursor = 0;
+            self.needs_converge = true;
+            self.village_diamond = None;
+            self.needs_initial_account_switch = false;
+
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+
+            wait_main_screen(
+                &*self.emulator,
+                &mut *self.capture,
+                &self.screenshot_path,
+                &self.screen_cfg,
+                Duration::from_secs(120),
+            )
+            .await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+        }
+
+        if let Ok(mut t) = self.telemetry.lock() {
+            t.adb_serial = self.emulator.serial().to_string();
+            if !self.switch_accounts.is_empty() {
+                t.active_account = Some(self.switch_accounts[self.account_cursor]);
+                t.account_index = self.account_cursor;
+                t.account_total = self.switch_accounts.len();
+            } else {
+                t.active_account = None;
+                t.account_index = 0;
+                t.account_total = 0;
+            }
+        }
+
+        if !self.switch_accounts.is_empty() {
+            let active_slot = self.switch_accounts[self.account_cursor];
+            tracing::info!(
+                "=== Menjalankan akun slot #{} ({}/{}) ===",
+                active_slot,
+                self.account_cursor + 1,
+                self.switch_accounts.len()
+            );
+        }
+
+        self.maybe_refresh_preview().await;
+
         // 3. Zoom-out & center kamera saat baru start atau habis restart game
         if self.needs_converge {
+            self.set_telemetry_step("Converging camera");
             tracing::info!("Menyesuaikan kamera desa (zoomout & center)...");
             let res = converge_view(self, 6, 25, 0.9, 1.2, false).await?;
             tracing::info!(
@@ -295,6 +444,7 @@ impl Bot {
             .map(|t| t.elapsed() >= self.collect_interval)
             .unwrap_or(true);
         if should_collect {
+            self.set_telemetry_step("Collecting resources");
             collect_resources(self).await?;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
@@ -308,6 +458,7 @@ impl Bot {
             .map(|t| t.elapsed() >= self.upgrade_interval)
             .unwrap_or(true);
         if should_upgrade {
+            self.set_telemetry_step("Village report & auto-upgrade");
             let report = {
                 let ocr = self.auto_upgrade_ocr.borrow();
                 run_village_report(
@@ -349,7 +500,9 @@ impl Bot {
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
             }
-            self.last_upgrade_check = Some(Instant::now());
+            if report.ok {
+                self.last_upgrade_check = Some(Instant::now());
+            }
         }
 
         // 6. Switch ke akun berikutnya (jika mode multi-account aktif)
@@ -358,31 +511,38 @@ impl Bot {
             let next_cursor = (self.account_cursor + 1) % self.switch_accounts.len();
             let next_account = self.switch_accounts[next_cursor];
 
-            // Simpan timer akun saat ini
+            // Simpan timer & session akun saat ini
             self.account_timers.insert(
                 current_account,
-                AccountTimers {
+                AccountState {
                     last_collect: self.last_collect,
                     last_upgrade_check: self.last_upgrade_check,
+                    upgrade_session: self.auto_upgrade_session.borrow().clone(),
                 },
             );
 
+            self.set_telemetry_step(&format!("Switching to slot #{}", next_account));
             tracing::info!(
-                "Rotasi akun: {} -> {}",
+                "Rotasi akun: slot #{} ({}/{}) -> slot #{} ({}/{})",
                 current_account,
-                next_account
+                self.account_cursor + 1,
+                self.switch_accounts.len(),
+                next_account,
+                next_cursor + 1,
+                self.switch_accounts.len()
             );
             crate::village::switch_account(self, next_account).await?;
 
-            // Pindah cursor & muat timer akun tujuan
+            // Pindah cursor & muat state akun tujuan
             self.account_cursor = next_cursor;
-            let next_timers = self
+            let next_state = self
                 .account_timers
                 .get(&next_account)
-                .copied()
+                .cloned()
                 .unwrap_or_default();
-            self.last_collect = next_timers.last_collect;
-            self.last_upgrade_check = next_timers.last_upgrade_check;
+            self.last_collect = next_state.last_collect;
+            self.last_upgrade_check = next_state.last_upgrade_check;
+            *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
 
             // Wajib reset kamera & diamond untuk desa akun baru
             self.needs_converge = true;
@@ -411,6 +571,8 @@ impl Bot {
             );
         }
 
+        self.maybe_refresh_preview().await;
+        self.set_telemetry_step("Waiting next cycle");
         self.last_action = Instant::now();
         Ok(true)
     }

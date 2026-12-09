@@ -70,6 +70,12 @@ pub struct GeneralConfig {
     pub package_name: String,
     /// Touch input backend: "minitouch" or "legacy_adb".
     pub input_mode: InputMode,
+    /// Ordered list of Supercell ID account slots (1..=16) for rotation.
+    /// Empty or single item disables account switching.
+    pub switch_accounts: Vec<u32>,
+    /// When true, force-switch to `switch_accounts[0]` once at bot startup
+    /// before running the first routine.
+    pub switch_to_first_on_start: bool,
 }
 
 impl Default for GeneralConfig {
@@ -86,6 +92,8 @@ impl Default for GeneralConfig {
             adb_path: String::new(),
             package_name: "com.supercell.clashofclans".to_string(),
             input_mode: InputMode::Minitouch,
+            switch_accounts: Vec::new(),
+            switch_to_first_on_start: false,
         }
     }
 }
@@ -407,6 +415,15 @@ pub fn validate_config(config: &BotConfig) -> anyhow::Result<()> {
     }
     if config.advanced.template_confidence < 0.0 || config.advanced.template_confidence > 1.0 {
         anyhow::bail!("template_confidence must be between 0.0 and 1.0");
+    }
+    let mut seen_accounts = std::collections::HashSet::new();
+    for &acc in &config.general.switch_accounts {
+        if !(1..=16).contains(&acc) {
+            anyhow::bail!("switch_accounts entries must be between 1 and 16 (got {})", acc);
+        }
+        if !seen_accounts.insert(acc) {
+            anyhow::bail!("switch_accounts must not contain duplicate account {}", acc);
+        }
     }
     Ok(())
 }
