@@ -10,7 +10,8 @@ use xbemod_emulator::{
     build_control, check_shared_folder, detect_mumu_paths, ensure_app_foreground, launch_mumu,
     resolve_shared_folder, EmulatorControl, MuMuPaths,
 };
-use xbemod_vision::{AdbMemoryCapture, Image, ScreenCapture, SymbolOcr};
+use xbemod_emulator::AdbMemoryCapture;
+use xbemod_vision::{Image, ScreenCapture, SymbolOcr};
 
 /// Map profile `InputMode` to emulator `TouchBackend`.
 pub fn to_touch_backend(mode: xbemod_common::InputMode) -> xbemod_emulator::TouchBackend {

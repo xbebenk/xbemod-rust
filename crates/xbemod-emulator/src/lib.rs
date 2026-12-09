@@ -6,6 +6,7 @@
 //#![warn(missing_docs)]
 
 pub mod app;
+pub mod capture;
 pub mod detect;
 pub mod launch;
 pub mod minitouch;
@@ -15,6 +16,7 @@ pub mod shared;
 pub mod window;
 
 pub use app::{ensure_app_foreground, get_pid, is_foreground, launch_app, DEFAULT_PACKAGE};
+pub use capture::{AdbCapture, AdbMemoryCapture};
 
 pub use detect::{detect_mumu_paths, detect_running_mumu, list_mumu_instances};
 pub use launch::{build_control, launch_mumu, set_window, stop_instance};

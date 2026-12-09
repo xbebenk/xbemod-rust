@@ -5,6 +5,9 @@ description = "MuMu-first emulator control via ADB + shared folder + DXGI/WinAPI
 edition.workspace = true
 
 [dependencies]
+xbemod-common = { path = "../xbemod-common" }
+xbemod-vision = { path = "../xbemod-vision" }
+image = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }

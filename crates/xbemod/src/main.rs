@@ -30,7 +30,8 @@ use xbemod_emulator::{
     RendererMode,
 };
 
-use xbemod_vision::{AdbMemoryCapture, SymbolOcr, Template, TemplateMatcher};
+use xbemod_emulator::AdbMemoryCapture;
+use xbemod_vision::{SymbolOcr, Template, TemplateMatcher};
 mod commands;
 mod setup;
 
