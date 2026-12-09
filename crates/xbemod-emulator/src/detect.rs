@@ -1,4 +1,4 @@
-//! MuMu instance detection and path resolution.
+﻿//! MuMu instance detection and path resolution.
 //!
 //! Detection uses `MuMuManager.exe info -v all` (JSON) as the primary source,
 //! with `adb devices` as a fallback.
@@ -162,7 +162,7 @@ fn parse_one(item: &serde_json::Value, key: Option<&String>) -> Option<EmulatorI
         name,
         serial: String::new(),
         adb_port: 0,
-        screen_size: (860, 676),
+        screen_size: (1080, 760),
         is_running,
         state,
     })
@@ -177,15 +177,26 @@ fn index_to_u32(v: &serde_json::Value) -> Option<u32> {
 }
 
 fn parse_state(item: &serde_json::Value) -> EmulatorState {
-    if let Some(b) = item.get("is_android_started").and_then(|v| v.as_bool()) {
-        if b {
+    if let Some(android) = item.get("is_android_started").and_then(|v| v.as_bool()) {
+        if android {
             return EmulatorState::Running;
         }
+        let proc_started = item
+            .get("is_process_started")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        return if proc_started {
+            EmulatorState::Unknown
+        } else {
+            EmulatorState::Stopped
+        };
     }
     if let Some(b) = item.get("is_process_started").and_then(|v| v.as_bool()) {
-        if b {
-            return EmulatorState::Running;
-        }
+        return if b {
+            EmulatorState::Running
+        } else {
+            EmulatorState::Stopped
+        };
     }
     match item.get("state") {
         Some(serde_json::Value::String(s)) => {
@@ -282,7 +293,7 @@ async fn list_from_adb_devices(paths: &MuMuPaths) -> Result<Vec<EmulatorInfo>> {
             name: serial.clone(),
             serial,
             adb_port: port,
-            screen_size: (860, 676),
+            screen_size: (1080, 760),
             is_running: state == EmulatorState::Running,
             state,
         });
@@ -366,3 +377,4 @@ mod tests {
         assert!(err.to_string().contains("install_dir"));
     }
 }
+

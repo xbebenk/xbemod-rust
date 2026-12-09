@@ -8,7 +8,7 @@ pub mod settings;
 pub mod theme;
 pub mod widgets;
 
-pub use app::ConfigApp;
+pub use app::{global_log_buffer, push_global_log, ConfigApp, LogEntry};
 pub use theme::apply_modern_theme;
 
 #[cfg(test)]
@@ -18,3 +18,4 @@ mod tests {
         assert_eq!(2 + 2, 4);
     }
 }
+

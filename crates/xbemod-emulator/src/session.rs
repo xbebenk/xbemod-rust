@@ -1,18 +1,27 @@
-//! Unified MuMu session builder (launch, app foreground, shared folder, control & capture).
+﻿//! Unified MuMu session builder with pre-flight checks (running state, resolution/DPI,
+//! auto-reconfigure + restart, ADB readiness, shared folder, and game foreground).
 
 use crate::app::{ensure_app_foreground, DEFAULT_PACKAGE};
 use crate::capture::AdbMemoryCapture;
 use crate::detect::detect_mumu_paths;
-use crate::launch::{build_control, launch_mumu};
+use crate::launch::{build_control, launch_mumu, stop_instance, wait_for_stopped};
 use crate::minitouch::DEFAULT_LOCAL_MINITOUCH;
+use crate::settings::{detect_settings, set_resolution, EmulatorSettings};
 use crate::shared::{check_shared_folder, resolve_shared_folder};
-use crate::{EmulatorControl, EmulatorInfo, MuMuPaths, TouchBackend};
+use crate::{EmulatorControl, EmulatorInfo, EmulatorState, MuMuPaths, TouchBackend};
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use xbemod_common::{GeneralConfig, InputMode};
 use xbemod_vision::{ScreenCapture, SharedFolderCapture};
+
+/// Required emulator screen width for xbeMod vision coordinates.
+pub const REQUIRED_SCREEN_WIDTH: u32 = 1080;
+/// Required emulator screen height for xbeMod vision coordinates.
+pub const REQUIRED_SCREEN_HEIGHT: u32 = 760;
+/// Required emulator display DPI for xbeMod vision coordinates.
+pub const REQUIRED_SCREEN_DPI: u32 = 160;
 
 /// Configuration needed to establish an emulator session.
 #[derive(Debug, Clone)]
@@ -27,6 +36,10 @@ pub struct EmulatorSessionConfig {
     pub skip_disk_screenshot: bool,
     pub use_shared_folder_capture: bool,
     pub minitouch_bin: PathBuf,
+    pub expected_width: u32,
+    pub expected_height: u32,
+    pub expected_dpi: u32,
+    pub enforce_display_settings: bool,
 }
 
 impl From<&GeneralConfig> for EmulatorSessionConfig {
@@ -42,6 +55,10 @@ impl From<&GeneralConfig> for EmulatorSessionConfig {
             skip_disk_screenshot: true,
             use_shared_folder_capture: false,
             minitouch_bin: PathBuf::from(DEFAULT_LOCAL_MINITOUCH),
+            expected_width: REQUIRED_SCREEN_WIDTH,
+            expected_height: REQUIRED_SCREEN_HEIGHT,
+            expected_dpi: REQUIRED_SCREEN_DPI,
+            enforce_display_settings: true,
         }
     }
 }
@@ -63,8 +80,34 @@ fn to_touch_backend(mode: InputMode) -> TouchBackend {
     }
 }
 
-/// Connect to a MuMu instance, ensure the game is foregrounded, and build control + capture.
+/// Check whether detected MuMu settings match the expected display width, height, and DPI.
+pub fn display_matches(settings: &EmulatorSettings, cfg: &EmulatorSessionConfig) -> bool {
+    settings.resolution_width == cfg.expected_width
+        && settings.resolution_height == cfg.expected_height
+        && settings.resolution_dpi == cfg.expected_dpi
+}
+
+/// Connect to a MuMu instance with full pre-flight checks:
+/// 1. Detect instance state & display settings (`1080x760 @ 160 dpi`).
+/// 2. If running with mismatched resolution/DPI, stop -> reconfigure -> restart.
+/// 3. If stopped, reconfigure (if needed) -> launch (when `auto_launch` is true).
+/// 4. Verify ADB connection & Android boot completion.
+/// 5. Verify shared folder and launch/foreground the game.
 pub async fn connect_mumu_session(cfg: &EmulatorSessionConfig) -> Result<EmulatorSession> {
+    connect_mumu_session_with_progress(cfg, |_| {}).await
+}
+
+/// Same as [`connect_mumu_session`], emitting human-readable step updates via `on_progress`.
+pub async fn connect_mumu_session_with_progress(
+    cfg: &EmulatorSessionConfig,
+    on_progress: impl Fn(&str) + Send + Sync,
+) -> Result<EmulatorSession> {
+    let report = |msg: &str| {
+        tracing::info!("{}", msg);
+        on_progress(msg);
+    };
+
+    report("Detecting MuMu paths & instance settings...");
     let paths = detect_mumu_paths(&cfg.install_dir, &cfg.adb_path)?;
     let index: u32 = cfg
         .instance
@@ -72,15 +115,74 @@ pub async fn connect_mumu_session(cfg: &EmulatorSessionConfig) -> Result<Emulato
         .parse()
         .map_err(|_| anyhow::anyhow!("invalid instance index '{}' (expected a number)", cfg.instance))?;
 
-    let info = launch_mumu(&paths, index, cfg.auto_launch).await?;
+    let settings = detect_settings(&paths, index).await?;
+    let was_running = settings.state == EmulatorState::Running;
+    let was_active = settings.state != EmulatorState::Stopped;
+    let display_ok = !cfg.enforce_display_settings || display_matches(&settings, cfg);
+
+    if !was_active && !cfg.auto_launch {
+        return Err(anyhow::anyhow!(
+            "instance {} is not running and auto_launch is disabled",
+            index
+        ));
+    }
+
+    if !display_ok {
+        if was_active {
+            report(&format!(
+                "Display mismatch ({}x{}@{}dpi != {}x{}@{}dpi); stopping instance {}...",
+                settings.resolution_width,
+                settings.resolution_height,
+                settings.resolution_dpi,
+                cfg.expected_width,
+                cfg.expected_height,
+                cfg.expected_dpi,
+                index
+            ));
+            stop_instance(&paths, index).await?;
+            wait_for_stopped(&paths, index, Duration::from_secs(60)).await?;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+        } else {
+            report(&format!(
+                "Configuring instance {} to {}x{} @ {} dpi before launch...",
+                index, cfg.expected_width, cfg.expected_height, cfg.expected_dpi
+            ));
+        }
+
+        set_resolution(
+            &paths,
+            index,
+            cfg.expected_width,
+            cfg.expected_height,
+            cfg.expected_dpi,
+        )
+        .await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    if was_running && display_ok {
+        report("Emulator already running with valid display; verifying ADB...");
+    } else {
+        report(&format!("Starting MuMu instance {} & waiting for ADB...", index));
+    }
+    let mut info = launch_mumu(&paths, index, true).await?;
+
+    if cfg.enforce_display_settings {
+        info.screen_size = (cfg.expected_width, cfg.expected_height);
+    } else if settings.resolution_width > 0 && settings.resolution_height > 0 {
+        info.screen_size = (settings.resolution_width, settings.resolution_height);
+    }
 
     let package = if cfg.package_name.is_empty() {
         DEFAULT_PACKAGE.to_string()
     } else {
         cfg.package_name.clone()
     };
+
+    report(&format!("Ensuring '{}' is running in foreground...", package));
     ensure_app_foreground(&paths.adb, &info.serial, &package, Duration::from_secs(120)).await?;
 
+    report("Checking shared folder...");
     let shared = resolve_shared_folder(&paths, &cfg.shared_folder_path, &cfg.instance);
     check_shared_folder(&shared)?;
     let screenshot_path = shared.join("screenshot.png");
@@ -101,6 +203,7 @@ pub async fn connect_mumu_session(cfg: &EmulatorSessionConfig) -> Result<Emulato
         ))
     };
 
+    report("Emulator, ADB, and game ready.");
     Ok(EmulatorSession {
         emulator: Box::new(emulator),
         capture,
@@ -110,3 +213,36 @@ pub async fn connect_mumu_session(cfg: &EmulatorSessionConfig) -> Result<Emulato
         paths,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_config_defaults_to_1080x760_160dpi() {
+        let gen = GeneralConfig::default();
+        let cfg = EmulatorSessionConfig::from(&gen);
+        assert_eq!(cfg.expected_width, 1080);
+        assert_eq!(cfg.expected_height, 760);
+        assert_eq!(cfg.expected_dpi, 160);
+        assert!(cfg.enforce_display_settings);
+    }
+
+    #[test]
+    fn display_matches_checks_width_height_and_dpi() {
+        let cfg = EmulatorSessionConfig::from(&GeneralConfig::default());
+        let mut s = EmulatorSettings::default();
+        s.resolution_width = 1080;
+        s.resolution_height = 760;
+        s.resolution_dpi = 160;
+        assert!(display_matches(&s, &cfg));
+
+        s.resolution_width = 860;
+        assert!(!display_matches(&s, &cfg));
+
+        s.resolution_width = 1080;
+        s.resolution_dpi = 240;
+        assert!(!display_matches(&s, &cfg));
+    }
+}
+

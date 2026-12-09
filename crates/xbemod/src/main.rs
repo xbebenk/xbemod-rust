@@ -1,4 +1,4 @@
-//! xbeMod - Clash of Clans bot main binary.
+﻿//! xbeMod - Clash of Clans bot main binary.
 //!
 //! Usage:
 //!   xbemod list-instances
@@ -94,7 +94,7 @@ enum Commands {
     SetRenderer { mode: String },
     /// Set the display density (dpi); also drives font scaling in MuMu 12.
     SetDensity { dpi: u32 },
-    /// Set font scaling (dpi) — MuMu 12 ties font scale to density.
+    /// Set font scaling (dpi) â€” MuMu 12 ties font scale to density.
     SetFontScale { dpi: u32 },
     /// Rename the configured emulator instance.
     Rename { name: String },
@@ -172,10 +172,46 @@ fn main() -> Result<()> {
 
     let file_appender = rolling::daily("Logs", "xbemod.log");
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    struct GuiLogVisitor(String);
+    impl tracing::field::Visit for GuiLogVisitor {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{:?}", value);
+            } else if self.0.is_empty() {
+                self.0 = format!("{}={:?}", field.name(), value);
+            } else {
+                self.0.push_str(&format!(" {}={:?}", field.name(), value));
+            }
+        }
+    }
+
+    struct GuiLogLayer;
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for GuiLogLayer {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut visitor = GuiLogVisitor(String::new());
+            event.record(&mut visitor);
+            if !visitor.0.is_empty() {
+                let meta = event.metadata();
+                let target = meta.target();
+                let msg = if let Some(short) = target.strip_prefix("xbemod_") {
+                    format!("[{}] {}", short, visitor.0)
+                } else {
+                    visitor.0
+                };
+                xbemod_gui::push_global_log(meta.level().as_str(), &msg);
+            }
+        }
+    }
+
     tracing_subscriber::registry()
         .with(filter)
         .with(fmt::layer().with_writer(io::stdout))
         .with(fmt::layer().with_writer(file_appender).with_ansi(false))
+        .with(GuiLogLayer)
         .init();
 
     match cli.command {
@@ -855,3 +891,4 @@ async fn switch_account_cmd(
     println!("Switched to account {}.", account_number);
     Ok(())
 }
+

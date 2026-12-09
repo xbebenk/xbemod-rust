@@ -1,4 +1,4 @@
-//! Launch, boot-wait, and ADB connect for a MuMu instance.
+﻿//! Launch, boot-wait, ADB connect/verify, and shutdown for a MuMu instance.
 
 use crate::detect::{get_adb_serial, list_mumu_instances};
 use crate::mumu_adb::MuMuAdbControl;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 /// Ensure the instance is running (auto-launch if allowed), wait for boot,
-/// connect ADB, and return ready-to-use instance info.
+/// connect ADB, verify Android boot completion, and return ready-to-use info.
 pub async fn launch_mumu(
     paths: &MuMuPaths,
     index: u32,
@@ -19,11 +19,13 @@ pub async fn launch_mumu(
     let mut info = instances
         .into_iter()
         .find(|i| i.index == index)
-        .ok_or_else(|| anyhow!(
-            "instance index {} not found (valid: {})",
-            index,
-            valid.join(", ")
-        ))?;
+        .ok_or_else(|| {
+            anyhow!(
+                "instance index {} not found (valid: {})",
+                index,
+                valid.join(", ")
+            )
+        })?;
 
     if info.state != EmulatorState::Running {
         if !auto_launch {
@@ -36,18 +38,23 @@ pub async fn launch_mumu(
         info = wait_for_running(paths, index).await?;
     }
 
-    // Resolve the ADB serial for the running instance.
-    let serial = get_adb_serial(paths, index)
-        .await
-        .ok_or_else(|| anyhow!("could not determine adb serial for instance {}", index))?;
-    let port: u16 = serial.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    // Resolve the ADB serial for the running instance (with brief retry right after boot).
+    let serial = wait_for_adb_serial(paths, index, Duration::from_secs(90)).await?;
+    let port: u16 = serial
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(0);
     info.serial = serial;
     info.adb_port = port;
     info.is_running = true;
     info.state = EmulatorState::Running;
 
-    adb_connect(paths, port).await?;
-    adb_wait_for_device(paths, &info.serial.clone()).await?;
+    if port > 0 {
+        adb_connect(paths, port).await?;
+    }
+    adb_wait_for_device(paths, &info.serial).await?;
+    verify_adb_ready(paths, &info.serial, Duration::from_secs(90)).await?;
 
     Ok(info)
 }
@@ -65,7 +72,11 @@ async fn launch_instance(paths: &MuMuPaths, index: u32) -> Result<()> {
         return Err(anyhow!(
             "MuMuManager control launch failed for {} (exit {}): stderr={:?} stdout={:?}",
             index,
-            output.status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+            output
+                .status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".into()),
             String::from_utf8_lossy(&output.stderr).trim(),
             String::from_utf8_lossy(&output.stdout).trim()
         ));
@@ -80,7 +91,10 @@ async fn wait_for_running(paths: &MuMuPaths, index: u32) -> Result<EmulatorInfo>
 
     loop {
         if let Ok(instances) = list_mumu_instances(paths).await {
-            if let Some(info) = instances.into_iter().find(|i| i.index == index && i.is_running) {
+            if let Some(info) = instances
+                .into_iter()
+                .find(|i| i.index == index && i.is_running)
+            {
                 return Ok(info);
             }
         }
@@ -95,24 +109,88 @@ async fn wait_for_running(paths: &MuMuPaths, index: u32) -> Result<EmulatorInfo>
     }
 }
 
+/// Wait until `index` reports non-running (Stopped) after shutdown.
+pub async fn wait_for_stopped(
+    paths: &MuMuPaths,
+    index: u32,
+    timeout: Duration,
+) -> Result<()> {
+    let interval = Duration::from_secs(1);
+    let start = tokio::time::Instant::now();
+
+    loop {
+        if let Ok(instances) = list_mumu_instances(paths).await {
+            let fully_stopped = instances
+                .into_iter()
+                .find(|i| i.index == index)
+                .map(|i| i.state == EmulatorState::Stopped)
+                .unwrap_or(true);
+            if fully_stopped {
+                return Ok(());
+            }
+        }
+        if start.elapsed() >= timeout {
+            return Err(anyhow!(
+                "timed out waiting for instance {} to stop ({}s)",
+                index,
+                timeout.as_secs()
+            ));
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
+async fn wait_for_adb_serial(
+    paths: &MuMuPaths,
+    index: u32,
+    timeout: Duration,
+) -> Result<String> {
+    let start = tokio::time::Instant::now();
+    loop {
+        if let Some(serial) = get_adb_serial(paths, index).await {
+            if !serial.trim().is_empty() {
+                return Ok(serial);
+            }
+        }
+        if start.elapsed() >= timeout {
+            return Err(anyhow!(
+                "could not determine adb serial for instance {} within {}s",
+                index,
+                timeout.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 async fn adb_connect(paths: &MuMuPaths, port: u16) -> Result<()> {
     let target = format!("127.0.0.1:{}", port);
-    let _ = Command::new(&paths.adb)
+    let output = Command::new(&paths.adb)
         .arg("connect")
         .arg(&target)
         .output()
         .await
         .map_err(|e| anyhow!("adb connect failed: {}", e))?;
+    if !output.status.success() {
+        tracing::warn!(
+            "adb connect {} returned non-zero: stderr={:?} stdout={:?}",
+            target,
+            String::from_utf8_lossy(&output.stderr).trim(),
+            String::from_utf8_lossy(&output.stdout).trim()
+        );
+    }
     Ok(())
 }
 
 async fn adb_wait_for_device(paths: &MuMuPaths, serial: &str) -> Result<()> {
-    let output = Command::new(&paths.adb)
+    let fut = Command::new(&paths.adb)
         .arg("-s")
         .arg(serial)
         .arg("wait-for-device")
-        .output()
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(60), fut)
         .await
+        .map_err(|_| anyhow!("timed out waiting for adb device {} (60s)", serial))?
         .map_err(|e| anyhow!("adb wait-for-device failed: {}", e))?;
     if !output.status.success() {
         return Err(anyhow!(
@@ -122,6 +200,102 @@ async fn adb_wait_for_device(paths: &MuMuPaths, serial: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Verify ADB can execute commands on `serial` and Android finished booting.
+pub async fn verify_adb_ready(
+    paths: &MuMuPaths,
+    serial: &str,
+    timeout: Duration,
+) -> Result<()> {
+    let start = tokio::time::Instant::now();
+    let mut last_err = String::new();
+
+    loop {
+        let state_out = Command::new(&paths.adb)
+            .arg("-s")
+            .arg(serial)
+            .arg("get-state")
+            .output()
+            .await;
+
+        let is_device = match state_out {
+            Ok(out) => {
+                let st = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if out.status.success() && st == "device" {
+                    true
+                } else {
+                    last_err = format!(
+                        "adb get-state={:?} stderr={:?}",
+                        st,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                    false
+                }
+            }
+            Err(e) => {
+                last_err = format!("adb get-state error: {}", e);
+                false
+            }
+        };
+
+        if is_device {
+            let boot_out = Command::new(&paths.adb)
+                .arg("-s")
+                .arg(serial)
+                .arg("shell")
+                .arg("getprop sys.boot_completed")
+                .output()
+                .await;
+            match boot_out {
+                Ok(out) if out.status.success() => {
+                    let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if val == "1" {
+                        let pm_out = Command::new(&paths.adb)
+                            .arg("-s")
+                            .arg(serial)
+                            .arg("shell")
+                            .arg("pm path android")
+                            .output()
+                            .await;
+                        if let Ok(pm) = pm_out {
+                            let pm_txt = String::from_utf8_lossy(&pm.stdout);
+                            if pm.status.success() && pm_txt.contains("package:") {
+                                return Ok(());
+                            }
+                            last_err = format!("package manager not ready: {:?}", pm_txt.trim());
+                        }
+                    }
+                    last_err = format!("sys.boot_completed={:?}", val);
+                }
+                Ok(out) => {
+                    last_err = format!(
+                        "adb shell getprop failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                }
+                Err(e) => {
+                    last_err = format!("adb shell error: {}", e);
+                }
+            }
+        } else if serial.contains(':') {
+            let _ = Command::new(&paths.adb)
+                .arg("connect")
+                .arg(serial)
+                .output()
+                .await;
+        }
+
+        if start.elapsed() >= timeout {
+            return Err(anyhow!(
+                "ADB device {} did not become ready within {}s ({})",
+                serial,
+                timeout.as_secs(),
+                last_err
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 /// Stop (shutdown) a MuMu instance via `MuMuManager control -v <index> shutdown`.
@@ -138,7 +312,11 @@ pub async fn stop_instance(paths: &MuMuPaths, index: u32) -> Result<()> {
         return Err(anyhow!(
             "MuMuManager control shutdown failed for {} (exit {}): stderr={:?} stdout={:?}",
             index,
-            output.status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+            output
+                .status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".into()),
             String::from_utf8_lossy(&output.stderr).trim(),
             String::from_utf8_lossy(&output.stdout).trim()
         ));
@@ -176,7 +354,11 @@ pub async fn set_window(
         return Err(anyhow!(
             "MuMuManager layout_window failed for {} (exit {}): stderr={:?} stdout={:?}",
             index,
-            output.status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+            output
+                .status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".into()),
             String::from_utf8_lossy(&output.stderr).trim(),
             String::from_utf8_lossy(&output.stdout).trim()
         ));
@@ -217,12 +399,14 @@ mod tests {
             name: "x".to_string(),
             serial: "127.0.0.1:5555".to_string(),
             adb_port: 5555,
-            screen_size: (860, 676),
+            screen_size: (1080, 760),
             is_running: true,
             state: EmulatorState::Running,
         };
         let ctl = build_control(&paths, &info);
         assert_eq!(ctl.serial, "127.0.0.1:5555");
         assert_eq!(ctl.adb_path, paths.adb);
+        assert_eq!(ctl.screen_size, (1080, 760));
     }
 }
+
