@@ -1,12 +1,12 @@
-//! egui config UI - headless by default, opens on demand.
+﻿//! egui config UI - headless by default, opens on demand.
 //!
 //! Tabs mirror the AutoIt GUI: General, Attack, Search, Upgrade, Donate,
-//! Notify (placeholder), Scheduler, Advanced, Profiles, Logs.
-
-//#![warn(missing_docs)]
+//! Notify, Scheduler, Advanced, Profiles, Logs.
 
 pub mod app;
+pub mod settings;
 pub mod theme;
+pub mod widgets;
 
 pub use app::ConfigApp;
 pub use theme::apply_modern_theme;
