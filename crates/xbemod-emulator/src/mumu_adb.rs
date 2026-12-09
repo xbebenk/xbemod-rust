@@ -3,9 +3,50 @@
 //! Communicates with MuMu via `adb` executable and persistent minitouch daemon.
 
 use crate::minitouch::{MinitouchDaemon, DEFAULT_LOCAL_MINITOUCH};
-use crate::{EmulatorControl, TouchBackend};
+use crate::{EmulatorControl, EmulatorSettings, MuMuPaths, TouchBackend};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+fn builtin_zoomout_script() -> String {
+    let (mw, mh) = (760u32, 1080u32);
+    let sx = mw as f32 / 1080.0;
+    let sy = mh as f32 / 720.0;
+    let p = |x: i32, y: i32| -> (i32, i32) {
+        (
+            ((x as f32 * sx) as i32).clamp(0, mw as i32 - 1),
+            ((y as f32 * sy) as i32).clamp(0, mh as i32 - 1),
+        )
+    };
+
+    let (x1, y1) = p(516, 460);
+    let (x2, y2) = p(206, 460);
+    let (mx1, my1) = p(486, 460);
+    let (mx2, my2) = p(226, 460);
+    let (mx1b, my1b) = p(456, 460);
+    let (mx2b, my2b) = p(266, 460);
+    let (mx1c, my1c) = p(426, 460);
+    let (mx2c, my2c) = p(296, 460);
+    let (mx1d, my1d) = p(396, 460);
+    let (mx2d, my2d) = p(326, 460);
+    let (mx1e, my1e) = p(366, 460);
+    let (mx2e, my2e) = p(326, 460);
+
+    format!(
+        "r\nd 1 {} {} 200\nd 0 {} {} 200\nc\nw 200\n\
+         m 0 {} {} 200\nm 1 {} {} 200\nc\nw 200\n\
+         m 1 {} {} 200\nm 0 {} {} 200\nc\nw 200\n\
+         m 0 {} {} 200\nm 1 {} {} 200\nc\nw 200\n\
+         m 1 {} {} 200\nm 0 {} {} 200\nc\nw 200\n\
+         m 0 {} {} 200\nm 1 {} {} 200\nc\nu 1\nu 0\nc\n",
+        x1, y1, x2, y2,
+        mx1, my1, mx2, my2,
+        mx1b, my1b, mx2b, my2b,
+        mx1c, my1c, mx2c, my2c,
+        mx1d, my1d, mx2d, my2d,
+        mx1e, my1e, mx2e, my2e,
+    )
+}
 
 /// MuMu emulator controlled through ADB + minitouch daemon.
 pub struct MuMuAdbControl {
@@ -20,20 +61,32 @@ pub struct MuMuAdbControl {
     /// Persistent minitouch socket daemon client.
     pub minitouch: MinitouchDaemon,
     skip_disk_screenshot: bool,
+    minitouch_bin: PathBuf,
+    paths: Option<MuMuPaths>,
+    instance_index: Option<u32>,
+    auto_launch: bool,
+    shared_serial: Arc<RwLock<String>>,
 }
 
 impl MuMuAdbControl {
     pub fn new(serial: impl Into<String>, adb_path: impl Into<PathBuf>) -> Self {
         let serial = serial.into();
         let adb_path = adb_path.into();
-        let minitouch = MinitouchDaemon::new(&adb_path, &serial, DEFAULT_LOCAL_MINITOUCH);
+        let minitouch_bin = PathBuf::from(DEFAULT_LOCAL_MINITOUCH);
+        let minitouch = MinitouchDaemon::new(&adb_path, &serial, &minitouch_bin);
+        let shared_serial = Arc::new(RwLock::new(serial.clone()));
         Self {
             serial,
             adb_path,
             screen_size: (1080, 760),
             touch_backend: TouchBackend::Minitouch,
             minitouch,
-            skip_disk_screenshot:false,
+            skip_disk_screenshot: false,
+            minitouch_bin,
+            paths: None,
+            instance_index: None,
+            auto_launch: true,
+            shared_serial,
         }
     }
 
@@ -48,8 +101,29 @@ impl MuMuAdbControl {
         backend: TouchBackend,
         minitouch_bin: impl Into<PathBuf>,
     ) -> Self {
+        let bin = minitouch_bin.into();
         self.touch_backend = backend;
-        self.minitouch = MinitouchDaemon::new(&self.adb_path, &self.serial, minitouch_bin);
+        self.minitouch = MinitouchDaemon::new(&self.adb_path, &self.serial, &bin);
+        self.minitouch_bin = bin;
+        self
+    }
+
+    /// Attach MuMu installation paths & instance index for health-check & relaunch.
+    pub fn with_instance(
+        mut self,
+        paths: MuMuPaths,
+        index: u32,
+        auto_launch: bool,
+    ) -> Self {
+        self.paths = Some(paths);
+        self.instance_index = Some(index);
+        self.auto_launch = auto_launch;
+        self
+    }
+
+    /// Share the active serial with capture backend so relaunches stay in sync.
+    pub fn with_shared_serial(mut self, shared_serial: Arc<RwLock<String>>) -> Self {
+        self.shared_serial = shared_serial;
         self
     }
 
@@ -110,6 +184,27 @@ impl EmulatorControl for MuMuAdbControl {
         self.minitouch.send_script(script).await
     }
 
+    async fn zoom_out(&self, fine: bool) -> anyhow::Result<()> {
+        let preset_name = if fine {
+            "ZoomOutFine.MuMu.minitouch"
+        } else {
+            "ZoomOut.MuMu.minitouch"
+        };
+        let preset_path = Path::new("tools").join("minitouch").join(preset_name);
+        let script = match std::fs::read_to_string(&preset_path) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::debug!(
+                    "zoom_out: preset {} tidak terbaca ({}), pakai script built-in",
+                    preset_path.display(),
+                    e
+                );
+                builtin_zoomout_script()
+            }
+        };
+        self.minitouch.send_script(&script).await
+    }
+
     async fn type_text(&self, text: &str) -> anyhow::Result<()> {
         let encoded = text.replace(' ', "%s");
         self.adb_shell(&format!("input text '{}'", encoded)).await?;
@@ -127,6 +222,73 @@ impl EmulatorControl for MuMuAdbControl {
 
     fn is_foreground(&self) -> bool {
         true
+    }
+
+    fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    fn instance_index(&self) -> Option<u32> {
+        self.instance_index
+    }
+
+    async fn detect_info(&self) -> anyhow::Result<Option<EmulatorSettings>> {
+        if let (Some(paths), Some(index)) = (&self.paths, self.instance_index) {
+            Ok(Some(crate::detect_settings(paths, index).await?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn ensure_ready(&mut self) -> anyhow::Result<()> {
+        if let (Some(paths), Some(index)) = (self.paths.clone(), self.instance_index) {
+            let emu_running = match crate::detect_settings(&paths, index).await {
+                Ok(s) => s.state == crate::EmulatorState::Running,
+                Err(_) => false,
+            };
+            if !emu_running {
+                self.relaunch().await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn relaunch(&mut self) -> anyhow::Result<()> {
+        if let (Some(paths), Some(index)) = (self.paths.clone(), self.instance_index) {
+            tracing::warn!(
+                "Emulator instance {} tidak aktif; mencoba launch ulang...",
+                index
+            );
+            let info = crate::launch_mumu(&paths, index, self.auto_launch).await?;
+            self.serial = info.serial.clone();
+            if let Ok(mut guard) = self.shared_serial.write() {
+                *guard = info.serial.clone();
+            }
+            self.minitouch =
+                MinitouchDaemon::new(&self.adb_path, &self.serial, &self.minitouch_bin);
+        }
+        Ok(())
+    }
+
+    async fn ensure_app_running(&self, package: &str) -> anyhow::Result<bool> {
+        if self.adb_path.as_os_str().is_empty() || self.serial.is_empty() || package.is_empty() {
+            return Ok(false);
+        }
+        let pid = crate::app::get_pid(&self.adb_path, &self.serial, package).await?;
+        let foreground = match pid {
+            Some(_) => crate::app::is_foreground(&self.adb_path, &self.serial, package).await?,
+            None => false,
+        };
+        if pid.is_some() && foreground {
+            return Ok(false);
+        }
+        tracing::warn!(
+            "Game not ready (pid={:?}, foreground={}); recovering...",
+            pid,
+            foreground
+        );
+        crate::app::launch_app(&self.adb_path, &self.serial, package).await?;
+        Ok(true)
     }
 
     async fn take_screenshot(&self, save_path: &Path) -> anyhow::Result<PathBuf> {

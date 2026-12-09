@@ -24,13 +24,12 @@ use xbemod_core::village::size::get_village_size;
 use xbemod_core::village::view::converge_view;
 use xbemod_core::{CoCScreenConfig, RunState};
 use xbemod_emulator::{
-    build_control, check_shared_folder, detect_mumu_paths, detect_settings, get_window_rect,
-    launch_mumu, list_mumu_instances, rename_instance, resolve_shared_folder, set_density,
-    set_font_scale, set_renderer, set_resolution, set_window, stop_instance, EmulatorState,
-    RendererMode,
+    check_shared_folder, connect_mumu_session, detect_mumu_paths, detect_settings,
+    get_window_rect, list_mumu_instances, rename_instance, resolve_shared_folder, set_density,
+    set_font_scale, set_renderer, set_resolution, set_window, stop_instance,
+    EmulatorSessionConfig, EmulatorState, RendererMode,
 };
 
-use xbemod_emulator::AdbMemoryCapture;
 use xbemod_vision::{SymbolOcr, Template, TemplateMatcher};
 mod commands;
 mod setup;
@@ -454,19 +453,12 @@ async fn village_report(
     only: Option<String>,
     ocr_debug: bool,
 ) -> Result<()> {
-    let (profile, paths, index, instance_str) =
-        crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
-    let info = launch_mumu(&paths, index, profile.config.general.auto_launch).await?;
-    let (_package, _shared, screenshot_path) =
-        crate::setup::prepare_app_and_shared(&profile, &paths, &info.serial, &instance_str).await?;
-
-    let emulator = build_control(&paths, &info)
-        .with_touch_backend(
-            crate::setup::to_touch_backend(profile.config.general.input_mode),
-            "tools/minitouch/minitouch",
-        )
-        .with_skip_disk_screenshot(true);
-    let mut capture = AdbMemoryCapture::new(&paths.adb, &info.serial);
+    let profile = Profile::load(profiles_dir.join(&profile_name))?;
+    let mut sess_cfg = EmulatorSessionConfig::from(&profile.config.general);
+    if let Some(ov) = instance_override {
+        sess_cfg.instance = ov;
+    }
+    let mut session = connect_mumu_session(&sess_cfg).await?;
     
     let mut ocr = SymbolOcr::new();
     ocr.min_confidence = ocr_min.unwrap_or(0.5);
@@ -476,9 +468,9 @@ async fn village_report(
     ocr.load_font("coc-Builders", &base.join("coc-Builders"))?;
 
     let report = run_village_report(
-        &emulator,
-        &mut capture,
-        &screenshot_path,
+        &*session.emulator,
+        &mut *session.capture,
+        &session.screenshot_path,
         &ocr,
         &VillageConfig::default(),
         &CoCScreenConfig::default(),
@@ -571,24 +563,27 @@ async fn run_headless(
     tracing::info!("Starting headless bot for profile '{}'", profile_name);
     let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
 
-    tracing::info!("Instance {:?} running at {}", bot.instance_index, bot.serial);
+    tracing::info!(
+        "Instance {:?} running at {}",
+        bot.emulator.instance_index(),
+        bot.emulator.serial()
+    );
 
-    if let (Some(paths), Some(index)) = (bot.mumu_paths.as_ref(), bot.instance_index) {
-        match detect_settings(paths, index).await {
-            Ok(s) => {
-                tracing::info!(
-                    "Emulator settings: version={} renderer={:?} resolution={}x{}@{}dpi mode={} adb={}",
-                    s.version,
-                    s.renderer,
-                    s.resolution_width,
-                    s.resolution_height,
-                    s.resolution_dpi,
-                    s.resolution_mode,
-                    if s.adb_serial.is_empty() { "<none>" } else { &s.adb_serial }
-                );
-            }
-            Err(e) => tracing::warn!("Could not detect emulator settings: {}", e),
+    match bot.emulator.detect_info().await {
+        Ok(Some(s)) => {
+            tracing::info!(
+                "Emulator settings: version={} renderer={:?} resolution={}x{}@{}dpi mode={} adb={}",
+                s.version,
+                s.renderer,
+                s.resolution_width,
+                s.resolution_height,
+                s.resolution_dpi,
+                s.resolution_mode,
+                if s.adb_serial.is_empty() { "<none>" } else { &s.adb_serial }
+            );
         }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("Could not detect emulator settings: {}", e),
     }
 
     tracing::info!("Game '{}' is running and in foreground", bot.package);

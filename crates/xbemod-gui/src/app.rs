@@ -4,11 +4,10 @@ use eframe::egui;
 use xbemod_common::{list_profiles, BotConfig, Profile};
 use xbemod_core::{Bot, CoCScreenConfig, RunState};
 use xbemod_emulator::{
-    build_control, check_shared_folder, detect_mumu_paths, detect_settings, ensure_app_foreground,
-    get_window_rect, launch_mumu, resolve_shared_folder, set_renderer, set_resolution, set_window,
-    stop_instance, EmulatorSettings, MuMuPaths, RendererMode,
+    connect_mumu_session, detect_mumu_paths, detect_settings, get_window_rect, launch_mumu,
+    set_renderer, set_resolution, set_window, stop_instance, EmulatorSessionConfig,
+    EmulatorSettings, MuMuPaths, RendererMode,
 };
-use xbemod_vision::SharedFolderCapture;
 use std::sync::{Arc, Mutex};
 
 use crate::theme::apply_modern_theme;
@@ -92,12 +91,7 @@ const NAV: &[&str] = &[
 
 const PROFILES_DIR: &str = "Profiles";
 
-fn to_touch_backend(mode: xbemod_common::InputMode) -> xbemod_emulator::TouchBackend {
-    match mode {
-        xbemod_common::InputMode::Minitouch => xbemod_emulator::TouchBackend::Minitouch,
-        xbemod_common::InputMode::LegacyAdb => xbemod_emulator::TouchBackend::LegacyAdb,
-    }
-}
+
 
 
 impl ConfigApp {
@@ -150,42 +144,15 @@ impl ConfigApp {
             .profile
             .clone()
             .ok_or_else(|| anyhow::anyhow!("no profile loaded"))?;
-        let cfg = &profile.config.general;
-        let paths = detect_mumu_paths(&cfg.install_dir, &cfg.adb_path)?;
-        let index: u32 = self
-            .emu
-            .instance
-            .trim()
-            .parse()
-            .map_err(|_| anyhow::anyhow!("invalid instance index"))?;
-        let info = self.rt.block_on(launch_mumu(&paths, index, cfg.auto_launch))?;
-        let package = if cfg.package_name.is_empty() {
-            xbemod_emulator::DEFAULT_PACKAGE.to_string()
-        } else {
-            cfg.package_name.clone()
-        };
-        self.rt.block_on(ensure_app_foreground(
-            &paths.adb,
-            &info.serial,
-            &package,
-            std::time::Duration::from_secs(120),
-        ))?;
-        let shared = resolve_shared_folder(&paths, &cfg.shared_folder_path, &self.emu.instance);
-        check_shared_folder(&shared)?;
-        let screenshot_path = shared.join("screenshot.png");
-        let emulator = build_control(&paths, &info).with_touch_backend(
-            match cfg.input_mode {
-                xbemod_common::InputMode::Minitouch => xbemod_emulator::TouchBackend::Minitouch,
-                xbemod_common::InputMode::LegacyAdb => xbemod_emulator::TouchBackend::LegacyAdb,
-            },
-            "tools/minitouch/minitouch",
-        );
-        let capture = SharedFolderCapture::new(shared);
-        let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
-        bot.adb_path = paths.adb.clone();
-        bot.serial = info.serial.clone();
-        bot.package = package;
-        bot.screenshot_path = screenshot_path;
+        let mut sess_cfg = EmulatorSessionConfig::from(&profile.config.general);
+        sess_cfg.instance = self.emu.instance.clone();
+        sess_cfg.skip_disk_screenshot = false;
+        sess_cfg.use_shared_folder_capture = true;
+
+        let session = self.rt.block_on(connect_mumu_session(&sess_cfg))?;
+        let mut bot = Bot::new(profile, session.emulator, session.capture);
+        bot.package = session.package;
+        bot.screenshot_path = session.screenshot_path;
         bot.screen_cfg = CoCScreenConfig::default();
         Ok(bot)
     }
@@ -552,30 +519,10 @@ impl ConfigApp {
             self.add_log("ERROR", "No profile loaded; cannot start bot.");
             return;
         };
-        let cfg = &profile.config.general;
-        let paths = match detect_mumu_paths(&cfg.install_dir, &cfg.adb_path) {
-            Ok(p) => p,
-            Err(e) => {
-                self.add_log("ERROR", &format!("detect paths: {}", e));
-                return;
-            }
-        };
-        let index: u32 = match self.emu.instance.trim().parse() {
-            Ok(v) => v,
-            Err(_) => {
-                self.add_log("ERROR", "Invalid instance index.");
-                return;
-            }
-        };
-        let package = if cfg.package_name.is_empty() {
-            xbemod_emulator::DEFAULT_PACKAGE.to_string()
-        } else {
-            cfg.package_name.clone()
-        };
-        let auto = cfg.auto_launch;
-        let input_mode = cfg.input_mode;
-        let shared_override = cfg.shared_folder_path.clone();
-        let instance_str = self.emu.instance.clone();
+        let mut sess_cfg = EmulatorSessionConfig::from(&profile.config.general);
+        sess_cfg.instance = self.emu.instance.clone();
+        sess_cfg.skip_disk_screenshot = false;
+        sess_cfg.use_shared_folder_capture = true;
 
         let control = Arc::new(Mutex::new(RunState::Running));
         self.bot_control = Some(control.clone());
@@ -590,31 +537,11 @@ impl ConfigApp {
             let msg = (|| -> anyhow::Result<String> {
                 let rt = tokio::runtime::Runtime::new()?;
                 rt.block_on(async move {
-                    let info = launch_mumu(&paths, index, auto).await?;
-                    ensure_app_foreground(
-                        &paths.adb,
-                        &info.serial,
-                        &package,
-                        std::time::Duration::from_secs(120),
-                    )
-                    .await?;
-                    let shared = resolve_shared_folder(&paths, &shared_override, &instance_str);
-                    check_shared_folder(&shared)?;
-                    let screenshot_path = shared.join("screenshot.png");
-                    let emulator = build_control(&paths, &info).with_touch_backend(
-                        match input_mode {
-                            xbemod_common::InputMode::Minitouch => xbemod_emulator::TouchBackend::Minitouch,
-                            xbemod_common::InputMode::LegacyAdb => xbemod_emulator::TouchBackend::LegacyAdb,
-                        },
-                        "tools/minitouch/minitouch",
-                    );
-                    let capture = SharedFolderCapture::new(shared);
-                    let mut bot = Bot::new(profile, Box::new(emulator), Box::new(capture));
+                    let session = connect_mumu_session(&sess_cfg).await?;
+                    let mut bot = Bot::new(profile, session.emulator, session.capture);
                     bot.control = control;
-                    bot.adb_path = paths.adb.clone();
-                    bot.serial = info.serial.clone();
-                    bot.package = package.clone();
-                    bot.screenshot_path = screenshot_path;
+                    bot.package = session.package;
+                    bot.screenshot_path = session.screenshot_path;
                     bot.screen_cfg = CoCScreenConfig::default();
                     bot.run().await?;
                     Ok("Bot stopped.".to_string())

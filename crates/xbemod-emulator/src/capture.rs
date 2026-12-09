@@ -2,25 +2,37 @@
 
 use async_trait::async_trait;
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 use tokio::process::Command;
 use xbemod_common::{Result, XbeModError};
 use xbemod_vision::{ImageBuf, Rect, ScreenCapture};
 
 pub struct AdbMemoryCapture {
     pub adb_path: PathBuf,
-    pub serial: String,
+    serial: Arc<RwLock<String>>,
     pub region: Option<Rect>,
     pub use_png: bool,
 }
 
 impl AdbMemoryCapture {
     pub fn new(adb_path: impl Into<PathBuf>, serial: impl Into<String>) -> Self {
+        Self::with_shared_serial(adb_path, Arc::new(RwLock::new(serial.into())))
+    }
+
+    pub fn with_shared_serial(
+        adb_path: impl Into<PathBuf>,
+        serial: Arc<RwLock<String>>,
+    ) -> Self {
         Self {
             adb_path: adb_path.into(),
-            serial: serial.into(),
+            serial,
             region: None,
             use_png: false,
         }
+    }
+
+    pub fn current_serial(&self) -> String {
+        self.serial.read().map(|g| g.clone()).unwrap_or_default()
     }
 
     pub fn with_region(mut self, region: Rect) -> Self {
@@ -34,8 +46,9 @@ impl AdbMemoryCapture {
     }
 
     async fn run_screencap(&self, png: bool) -> Result<Vec<u8>> {
+        let serial = self.current_serial();
         let mut cmd = Command::new(&self.adb_path);
-        cmd.arg("-s").arg(&self.serial).arg("exec-out").arg("screencap");
+        cmd.arg("-s").arg(&serial).arg("exec-out").arg("screencap");
         if png {
             cmd.arg("-p");
         }

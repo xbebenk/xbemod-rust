@@ -1,10 +1,10 @@
 //! Village view convergence: zoom-out + center base using stone & village size.
 
-use crate::helpers::minitouch::minitouch_random_center_drag;
+use crate::helpers::click::random_center_drag;
 use crate::village::objects::StoneResult;
 use crate::village::scenery::diamond_center;
 use crate::village::size::get_village_size;
-use std::path::Path;
+
 
 /// Preset pinch-in (zoom-out) statis yang di-push sekali ke device.
 #[derive(Debug, Clone, Copy)]
@@ -15,27 +15,10 @@ pub enum ZoomPreset {
     Fine,
 }
 
-impl ZoomPreset {
-    fn file_name(self) -> &'static str {
-        match self {
-            ZoomPreset::Coarse => "ZoomOut.MuMu.minitouch",
-            ZoomPreset::Fine => "ZoomOutFine.MuMu.minitouch",
-        }
-    }
-}
-
-/// Jalankan satu langkah zoom-out memakai preset statis (push sekali, pakai ulang).
+/// Jalankan satu langkah zoom-out melalui emulator backend.
 async fn run_zoomout(bot: &crate::bot::Bot, preset: ZoomPreset) {
-    let name = preset.file_name();
-    let local = Path::new("tools").join("minitouch").join(name);
-    let script = match std::fs::read_to_string(&local) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("run_zoomout: gagal baca {}: {}", local.display(), e);
-            return;
-        }
-    };
-    match bot.emulator.run_touch_script(&script).await {
+    let fine = matches!(preset, ZoomPreset::Fine);
+    match bot.emulator.zoom_out(fine).await {
         Ok(()) => tracing::info!("run_zoomout: {:?} selesai", preset),
         Err(e) => tracing::warn!("run_zoomout: {:?} gagal: {}", preset, e),
     }
@@ -151,7 +134,7 @@ pub async fn converge_view(
             if !dry_run {
                 if !centered {
                     prev_drag_from = Some((stone.x, stone.y));
-                    minitouch_random_center_drag(bot, dx, dy, sw, sh).await;
+                    random_center_drag(&*bot.emulator, dx, dy, sw, sh).await;
                 } else {
                     run_zoomout(bot, ZoomPreset::Fine).await;
                 }
@@ -183,7 +166,7 @@ pub async fn converge_view(
                 z, zmin
             );
             if !dry_run && !centered {
-                minitouch_random_center_drag(bot, dx, dy, sw, sh).await;
+                random_center_drag(&*bot.emulator, dx, dy, sw, sh).await;
                 last.centered = true;
                 last.delta = (0, 0);
             }
@@ -194,7 +177,7 @@ pub async fn converge_view(
         if !dry_run {
             if !centered {
                 prev_drag_from = Some((stone.x, stone.y));
-                minitouch_random_center_drag(bot, dx, dy, sw, sh).await;
+                random_center_drag(&*bot.emulator, dx, dy, sw, sh).await;
             } else {
                 run_zoomout(bot, ZoomPreset::Fine).await;
             }

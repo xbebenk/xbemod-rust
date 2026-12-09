@@ -11,7 +11,7 @@ use crate::auto_upgrade::models::{ResourceType, UpgradeCategory};
 use crate::auto_upgrade::scoring::{can_use_builder, check_resource_for_upgrade};
 use crate::auto_upgrade::vision::find_upgrade_rows;
 use crate::bot::{Bot, RunState};
-use crate::helpers::minitouch::minitouch_swipe;
+
 use crate::village::view::converge_view;
 use anyhow::Result;
 use std::time::Duration;
@@ -201,7 +201,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         if scroll_idx == 1 && skip_1st {
             tracing::info!("Skip 1st scroll (drag up)");
             let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
-            minitouch_swipe(&bot, sx, sy_start, sx, sy_end, 300).await;
+            let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
             wait_ms(500).await;
         }
 
@@ -344,7 +344,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         // Drag builder list up if needed (scroll down for next iteration)
         if scroll_idx < 15 {
             let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
-            minitouch_swipe(&bot, sx, sy_start, sx, sy_end, 300).await;
+            let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
             wait_ms(800).await;
         }
     }

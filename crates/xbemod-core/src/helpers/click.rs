@@ -2,14 +2,34 @@
 
 use crate::bot::Bot;
 use crate::helpers::image_search::{rect_center, Rect};
-use crate::helpers::minitouch::{
-    adjust_click_coordinates, build_drag_script_with_delay, next_random_u64
-};
 use anyhow::Result;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::sleep;
 use xbemod_emulator::EmulatorControl;
 
+static RNG_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_random_u64() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let seq = RNG_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut s = nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    s
+}
+
+pub(crate) fn rand_range(lo: i32, hi: i32) -> i32 {
+    if hi <= lo {
+        return lo;
+    }
+    let span = (hi - lo + 1) as u64;
+    lo + ((next_random_u64() >> 33) % span) as i32
+}
 
 /// Standard delay between taps (ms).
 pub const TAP_DELAY_MS: u64 = 300;
@@ -75,7 +95,7 @@ pub async fn click_away(emulator: &dyn EmulatorControl, rect: Rect) -> Result<()
     tap_rect_center(emulator, rect).await
 }
 
-/// Drag dari `(sx, sy)` ke `(ex, ey)` (game-space) dengan delay akhir `stop_delay_ms` via minitouch.
+/// Drag dari `(sx, sy)` ke `(ex, ey)` (game-space) dengan delay akhir `stop_delay_ms`.
 pub async fn click_drag(
     bot: &Bot,
     sx: i32,
@@ -84,15 +104,34 @@ pub async fn click_drag(
     ey: i32,
     stop_delay_ms: u32,
 ) {
-    let (dsx, dsy) = adjust_click_coordinates(sx, sy);
-    let (dex, dey) = adjust_click_coordinates(ex, ey);
-    let script = build_drag_script_with_delay(dsx, dsy, dex, dey, stop_delay_ms);
+    tracing::debug!(
+        "click_drag: game ({},{})->({},{}) stop_delay={}ms",
+        sx, sy, ex, ey, stop_delay_ms
+    );
+    if let Err(e) = bot.emulator.swipe(sx, sy, ex, ey, stop_delay_ms).await {
+        tracing::warn!("click_drag: gagal: {}", e);
+    }
+}
+
+/// Drag centering halus dengan titik awal acak +-100px di sekitar pusat layar `(sw, sh)`.
+pub async fn random_center_drag(
+    emulator: &dyn EmulatorControl,
+    dx: i32,
+    dy: i32,
+    sw: u32,
+    sh: u32,
+) {
+    let cx = sw as i32 / 2;
+    let cy = sh as i32 / 2;
+    let sx = (cx + rand_range(-100, 100)).clamp(0, sw as i32 - 1);
+    let sy = (cy + rand_range(-100, 100)).clamp(0, sh as i32 - 1);
 
     tracing::debug!(
-        "click_drag: game ({},{})->({},{}) stop_delay={}ms -> device ({},{})->({},{})",
-        sx, sy, ex, ey, stop_delay_ms, dsx, dsy, dex, dey
+        "random_center_drag: game start=({},{}) delta=({},{})",
+        sx, sy, dx, dy
     );
-    if let Err(e) = bot.emulator.run_touch_script(&script).await {
-        tracing::warn!("click_drag: gagal: {}", e);
+    match emulator.swipe(sx, sy, sx + dx, sy + dy, 1000).await {
+        Ok(()) => tracing::info!("run_drag: drag selesai (start={},{})", sx, sy),
+        Err(e) => tracing::warn!("run_drag: gagal: {}", e),
     }
 }

@@ -3,25 +3,23 @@
 //! Provides a unified EmulatorControl trait with MuMu-specific implementations,
 //! plus instance detection, launch, ADB connect, and shared-folder checks.
 
-//#![warn(missing_docs)]
-
-pub mod app;
+mod app;
 pub mod capture;
 pub mod detect;
 pub mod launch;
-pub mod minitouch;
+mod minitouch;
 pub mod mumu_adb;
+pub mod session;
 pub mod settings;
 pub mod shared;
 pub mod window;
 
-pub use app::{ensure_app_foreground, get_pid, is_foreground, launch_app, DEFAULT_PACKAGE};
+pub use app::DEFAULT_PACKAGE;
 pub use capture::{AdbCapture, AdbMemoryCapture};
-
 pub use detect::{detect_mumu_paths, detect_running_mumu, list_mumu_instances};
 pub use launch::{build_control, launch_mumu, set_window, stop_instance};
-pub use minitouch::{push_binary, run_script, MINITOUCH_REMOTE_PATH};
 pub use mumu_adb::MuMuAdbControl;
+pub use session::{connect_mumu_session, EmulatorSession, EmulatorSessionConfig};
 pub use settings::{
     detect_settings, get_all_settings, get_setting, get_version, rename_instance, set_density,
     set_font_scale, set_renderer, set_resolution, set_settings, EmulatorSettings, RendererMode,
@@ -31,10 +29,6 @@ pub use window::{get_window_rect, WindowRect};
 
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-
-pub use minitouch::{
-    adjust_click_coordinates, build_drag_script, build_drag_script_with_delay, MinitouchCaps, MinitouchDaemon
-};
 
 /// Abstract emulator control interface.
 #[async_trait]
@@ -53,9 +47,37 @@ pub trait EmulatorControl: Send + Sync {
     fn is_foreground(&self) -> bool;
     /// Take a screenshot and save it to a file path. Returns the path saved.
     async fn take_screenshot(&self, save_path: &Path) -> anyhow::Result<PathBuf>;
-    /// Execute raw minitouch script lines (e.g. multi-touch pinch or calibrated drag).
+    /// Execute raw touch script lines (e.g. multi-touch pinch or calibrated drag).
     async fn run_touch_script(&self, _script: &str) -> anyhow::Result<()> {
         anyhow::bail!("run_touch_script is not supported by this emulator backend")
+    }
+    /// Perform a two-finger pinch-in (zoom out) gesture (`fine = true` for smaller step).
+    async fn zoom_out(&self, _fine: bool) -> anyhow::Result<()> {
+        anyhow::bail!("zoom_out is not supported by this emulator backend")
+    }
+    /// Active device/emulator identifier (if applicable).
+    fn serial(&self) -> &str {
+        ""
+    }
+    /// Active emulator instance index (if applicable).
+    fn instance_index(&self) -> Option<u32> {
+        None
+    }
+    /// Detect detailed emulator settings for logging/diagnostics.
+    async fn detect_info(&self) -> anyhow::Result<Option<EmulatorSettings>> {
+        Ok(None)
+    }
+    /// Ensure emulator instance is running (relaunch if needed).
+    async fn ensure_ready(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Force relaunch of the emulator instance and reconnect.
+    async fn relaunch(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Ensure `package` is running in foreground; returns `true` if it had to launch/focus it.
+    async fn ensure_app_running(&self, _package: &str) -> anyhow::Result<bool> {
+        Ok(false)
     }
 }
 

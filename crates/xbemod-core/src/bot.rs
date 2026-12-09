@@ -14,11 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use xbemod_common::{BotConfig, Profile};
-use xbemod_emulator::app::{get_pid, is_foreground, launch_app};
-use xbemod_emulator::{
-    build_control, detect_settings, launch_mumu, EmulatorControl, EmulatorState, MuMuPaths,
-    TouchBackend,
-};
+use xbemod_emulator::EmulatorControl;
 use xbemod_vision::{ScreenCapture, SymbolOcr, TemplateMatcher};
 
 use std::collections::HashMap;
@@ -51,18 +47,12 @@ pub struct Bot {
     pub last_action: Instant,
     /// Shared control state (Running / Paused / Stopped).
     pub control: Arc<Mutex<RunState>>,
-    /// Path to adb executable (for game-liveness checks).
-    pub adb_path: PathBuf,
-    /// ADB serial of the running instance.
-    pub serial: String,
     /// Android package name of the game.
     pub package: String,
     /// Path where screenshots are written before capture.
     pub screenshot_path: PathBuf,
     /// Screen-detection config (coords/colors/tolerance).
     pub screen_cfg: CoCScreenConfig,
-    /// Local path to the minitouch binary to push to the device.
-    pub minitouch_path: PathBuf,
     /// Auto-Upgrade OCR engine (RefCell for interior mutability).
     pub auto_upgrade_ocr: RefCell<SymbolOcr>,
     /// Auto-Upgrade ROI config.
@@ -73,10 +63,7 @@ pub struct Bot {
     pub auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig,
     /// Auto-Upgrade session state (RefCell for interior mutability).
     pub auto_upgrade_session: RefCell<crate::auto_upgrade::models::UpgradeSession>,
-    /// Optional MuMu paths for emulator-level health check & recovery.
-    pub mumu_paths: Option<MuMuPaths>,
-    /// Optional MuMu instance index for emulator-level health check & recovery.
-    pub instance_index: Option<u32>,
+
     /// Whether the village view should be zoomed-out/centered before acting.
     pub needs_converge: bool,
     /// Cooldown trackers for periodic village tasks.
@@ -129,19 +116,15 @@ impl Bot {
             emulator,
             capture,
             control: Arc::new(Mutex::new(RunState::Running)),
-            adb_path: PathBuf::new(),
-            serial: String::new(),
             package: String::new(),
             screenshot_path: PathBuf::new(),
             screen_cfg: CoCScreenConfig::default(),
-            minitouch_path: PathBuf::new(),
             auto_upgrade_ocr: RefCell::new(SymbolOcr::new()),
             auto_upgrade_roi: crate::auto_upgrade::roi::AutoUpgradeRoiConfig::default(),
             auto_upgrade_assets: crate::auto_upgrade::assets::AutoUpgradeAssets::default(),
             auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig::default(),
             auto_upgrade_session: RefCell::new(crate::auto_upgrade::models::UpgradeSession::default()),
-            mumu_paths: None,
-            instance_index: None,
+
             needs_converge: true,
             last_collect: None,
             last_upgrade_check: None,
@@ -158,79 +141,28 @@ impl Bot {
 
     /// Ensure emulator and game are both running, focused, and on a usable screen.
     pub async fn ensure_ready(&mut self) -> Result<()> {
-        if let (Some(paths), Some(index)) = (self.mumu_paths.clone(), self.instance_index) {
-            let emu_running = match detect_settings(&paths, index).await {
-                Ok(s) => s.state == EmulatorState::Running,
-                Err(_) => false,
-            };
-            if !emu_running {
-                self.recover_emulator(&paths, index).await?;
-            }
-        }
+        self.emulator.ensure_ready().await?;
 
         if let Err(e) = self.ensure_game_alive().await {
-            if let (Some(paths), Some(index)) = (self.mumu_paths.clone(), self.instance_index) {
-                tracing::warn!("ensure_game_alive gagal ({}), mencoba recover emulator...", e);
-                self.recover_emulator(&paths, index).await?;
-                self.ensure_game_alive().await?;
-            } else {
-                return Err(e);
-            }
+            tracing::warn!("ensure_game_alive gagal ({}), mencoba recover emulator...", e);
+            self.emulator.relaunch().await?;
+            self.needs_converge = true;
+            self.village_diamond = None;
+            self.ensure_game_alive().await?;
         }
 
-        Ok(())
-    }
-
-    /// Relaunch MuMu instance and rebuild the emulator controller.
-    async fn recover_emulator(&mut self, paths: &MuMuPaths, index: u32) -> Result<()> {
-        tracing::warn!(
-            "Emulator instance {} tidak aktif; mencoba launch ulang...",
-            index
-        );
-        let info = launch_mumu(paths, index, self.config.general.auto_launch).await?;
-        self.serial = info.serial.clone();
-
-        let touch_backend = match self.config.general.input_mode {
-            xbemod_common::InputMode::Minitouch => TouchBackend::Minitouch,
-            xbemod_common::InputMode::LegacyAdb => TouchBackend::LegacyAdb,
-        };
-        let minitouch = if self.minitouch_path.as_os_str().is_empty() {
-            "tools/minitouch/minitouch".to_string()
-        } else {
-            self.minitouch_path.to_string_lossy().into_owned()
-        };
-        self.emulator = Box::new(
-            build_control(paths, &info).with_touch_backend(touch_backend, &minitouch),
-        );
-        self.needs_converge = true;
-        self.village_diamond = None;
         Ok(())
     }
 
     /// Ensure the game is running and in the foreground; recover if not.
-    ///
-    /// If the game died or lost focus, it is (re)launched and the bot waits
-    /// for the main screen again before continuing.
     pub async fn ensure_game_alive(&mut self) -> Result<()> {
-        if self.adb_path.as_os_str().is_empty() || self.serial.is_empty() || self.package.is_empty() {
+        if self.package.is_empty() {
             return Ok(());
         }
-        let pid = get_pid(&self.adb_path, &self.serial, &self.package).await?;
-        let foreground = match pid {
-            Some(_) => is_foreground(&self.adb_path, &self.serial, &self.package).await?,
-            None => false,
-        };
-
-        if pid.is_some() && foreground {
+        let launched = self.emulator.ensure_app_running(&self.package).await?;
+        if !launched {
             return Ok(());
         }
-
-        tracing::warn!(
-            "Game not ready (pid={:?}, foreground={}); recovering...",
-            pid,
-            foreground
-        );
-        launch_app(&self.adb_path, &self.serial, &self.package).await?;
 
         let emu = &*self.emulator;
         let cap = &mut *self.capture;
