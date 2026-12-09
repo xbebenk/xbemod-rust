@@ -1,9 +1,8 @@
-//! ADB-based screen capture backends.
+﻿//! ADB-based screen capture backends.
 
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use tokio::process::Command;
 use xbemod_common::{Result, XbeModError};
 use xbemod_vision::{ImageBuf, Rect, ScreenCapture};
 
@@ -47,7 +46,7 @@ impl AdbMemoryCapture {
 
     async fn run_screencap(&self, png: bool) -> Result<Vec<u8>> {
         let serial = self.current_serial();
-        let mut cmd = Command::new(&self.adb_path);
+        let mut cmd = crate::adb_command(&self.adb_path);
         cmd.arg("-s").arg(&serial).arg("exec-out").arg("screencap");
         if png {
             cmd.arg("-p");
@@ -175,7 +174,7 @@ impl AdbCapture {
 #[async_trait]
 impl ScreenCapture for AdbCapture {
     async fn capture(&mut self, _region: Option<Rect>) -> Result<ImageBuf> {
-        let output = Command::new(&self.adb_path)
+        let output = crate::adb_command(&self.adb_path)
             .arg("-s")
             .arg(&self.serial)
             .arg("exec-out")

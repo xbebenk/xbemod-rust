@@ -264,7 +264,7 @@ fn extract_serial(s: &str) -> Option<String> {
 }
 
 async fn list_from_adb_devices(paths: &MuMuPaths) -> Result<Vec<EmulatorInfo>> {
-    let output = Command::new(&paths.adb)
+    let output = crate::adb_command(&paths.adb)
         .arg("devices")
         .output()
         .await
@@ -377,4 +377,5 @@ mod tests {
         assert!(err.to_string().contains("install_dir"));
     }
 }
+
 

@@ -165,7 +165,7 @@ async fn wait_for_adb_serial(
 
 async fn adb_connect(paths: &MuMuPaths, port: u16) -> Result<()> {
     let target = format!("127.0.0.1:{}", port);
-    let output = Command::new(&paths.adb)
+    let output = crate::adb_command(&paths.adb)
         .arg("connect")
         .arg(&target)
         .output()
@@ -183,7 +183,7 @@ async fn adb_connect(paths: &MuMuPaths, port: u16) -> Result<()> {
 }
 
 async fn adb_wait_for_device(paths: &MuMuPaths, serial: &str) -> Result<()> {
-    let fut = Command::new(&paths.adb)
+    let fut = crate::adb_command(&paths.adb)
         .arg("-s")
         .arg(serial)
         .arg("wait-for-device")
@@ -212,7 +212,7 @@ pub async fn verify_adb_ready(
     let mut last_err = String::new();
 
     loop {
-        let state_out = Command::new(&paths.adb)
+        let state_out = crate::adb_command(&paths.adb)
             .arg("-s")
             .arg(serial)
             .arg("get-state")
@@ -240,7 +240,7 @@ pub async fn verify_adb_ready(
         };
 
         if is_device {
-            let boot_out = Command::new(&paths.adb)
+            let boot_out = crate::adb_command(&paths.adb)
                 .arg("-s")
                 .arg(serial)
                 .arg("shell")
@@ -251,7 +251,7 @@ pub async fn verify_adb_ready(
                 Ok(out) if out.status.success() => {
                     let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
                     if val == "1" {
-                        let pm_out = Command::new(&paths.adb)
+                        let pm_out = crate::adb_command(&paths.adb)
                             .arg("-s")
                             .arg(serial)
                             .arg("shell")
@@ -279,7 +279,7 @@ pub async fn verify_adb_ready(
                 }
             }
         } else if serial.contains(':') {
-            let _ = Command::new(&paths.adb)
+            let _ = crate::adb_command(&paths.adb)
                 .arg("connect")
                 .arg(serial)
                 .output()
@@ -409,4 +409,5 @@ mod tests {
         assert_eq!(ctl.screen_size, (1080, 760));
     }
 }
+
 

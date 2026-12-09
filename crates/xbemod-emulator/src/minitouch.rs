@@ -1,4 +1,4 @@
-//! Minitouch-based touch injection via ADB (one-shot scripts + persistent socket daemon).
+﻿//! Minitouch-based touch injection via ADB (one-shot scripts + persistent socket daemon).
 
 use anyhow::{anyhow, Result};
 use std::net::TcpListener;
@@ -39,7 +39,7 @@ impl Default for MinitouchCaps {
     }
 }
 
-/// Mapping koordinat MyBot (MumuAdjustClickCoordinates): rotasi 90°, tanpa scale.
+/// Mapping koordinat MyBot (MumuAdjustClickCoordinates): rotasi 90Â°, tanpa scale.
 /// game (1080x760) -> device (760x1080): `dev = (GAME_HEIGHT - y, x)`.
 #[inline]
 pub fn adjust_click_coordinates(x: i32, y: i32) -> (i32, i32) {
@@ -99,7 +99,7 @@ pub async fn push_binary(adb: &Path, serial: &str, local_bin: &Path) -> Result<(
         ));
     }
     tracing::info!("minitouch: pushing {} -> {}", local_bin.display(), MINITOUCH_REMOTE_PATH);
-    let push = Command::new(adb)
+    let push = crate::adb_command(adb)
         .args(["-s", serial, "push", &local_bin.to_string_lossy(), MINITOUCH_REMOTE_PATH])
         .output()
         .await
@@ -110,7 +110,7 @@ pub async fn push_binary(adb: &Path, serial: &str, local_bin: &Path) -> Result<(
             String::from_utf8_lossy(&push.stderr)
         ));
     }
-    let chmod = Command::new(adb)
+    let chmod = crate::adb_command(adb)
         .args(["-s", serial, "shell", "chmod", "755", MINITOUCH_REMOTE_PATH])
         .output()
         .await
@@ -137,7 +137,7 @@ pub async fn run_script(
     }
     let remote_path = format!("{}/{}", MINITOUCH_REMOTE_DIR, remote_name);
     tracing::info!("minitouch: pushing script {} -> {}", local_script.display(), remote_path);
-    let push = Command::new(adb)
+    let push = crate::adb_command(adb)
         .args(["-s", serial, "push", &local_script.to_string_lossy(), &remote_path])
         .output()
         .await
@@ -147,7 +147,7 @@ pub async fn run_script(
     }
 
     tracing::info!("minitouch: running -i -f {}", remote_path);
-    let output = Command::new(adb)
+    let output = crate::adb_command(adb)
         .args(["-s", serial, "shell", MINITOUCH_REMOTE_PATH, "-i", "-f", &remote_path])
         .output()
         .await
@@ -181,7 +181,7 @@ impl Drop for MinitouchSession {
         if let Some(mut child) = self.child.take() {
             let _ = child.start_kill();
         }
-        let _ = std::process::Command::new(&self.adb_path)
+        let _ = crate::adb_std_command(&self.adb_path)
             .args(["-s", &self.serial, "forward", "--remove", &format!("tcp:{}", self.port)])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -312,7 +312,7 @@ impl MinitouchDaemon {
     }
 
     async fn ensure_remote_binary(&self) -> Result<()> {
-        let exists = Command::new(&self.adb_path)
+        let exists = crate::adb_command(&self.adb_path)
             .args(["-s", &self.serial, "shell", "ls", MINITOUCH_REMOTE_PATH])
             .output()
             .await
@@ -334,7 +334,7 @@ impl MinitouchDaemon {
         self.ensure_remote_binary().await?;
 
         let port = pick_free_local_port()?;
-        let forward = Command::new(&self.adb_path)
+        let forward = crate::adb_command(&self.adb_path)
             .args([
                 "-s",
                 &self.serial,
@@ -370,7 +370,7 @@ impl MinitouchDaemon {
         }
 
         // 2. Belum berjalan -> spawn daemon baru.
-        let mut child = Command::new(&self.adb_path)
+        let mut child = crate::adb_command(&self.adb_path)
             .args([
                 "-s",
                 &self.serial,
@@ -399,12 +399,12 @@ impl MinitouchDaemon {
                     use tokio::io::AsyncReadExt;
                     let _ = stderr.read_to_string(&mut err_msg).await;
                 }
-                let _ = Command::new(&self.adb_path)
+                let _ = crate::adb_command(&self.adb_path)
                     .args(["-s", &self.serial, "forward", "--remove", &format!("tcp:{}", port)])
                     .output()
                     .await;
                 return Err(anyhow!(
-                    "minitouch daemon exited immediately ({}): {} — periksa device/binary atau ubah input_mode = \"legacy_adb\" di config",
+                    "minitouch daemon exited immediately ({}): {} â€” periksa device/binary atau ubah input_mode = \"legacy_adb\" di config",
                     status,
                     err_msg.trim()
                 ));
@@ -427,7 +427,7 @@ impl MinitouchDaemon {
 
             if tokio::time::Instant::now() >= deadline {
                 let _ = child.start_kill();
-                let _ = Command::new(&self.adb_path)
+                let _ = crate::adb_command(&self.adb_path)
                     .args(["-s", &self.serial, "forward", "--remove", &format!("tcp:{}", port)])
                     .output()
                     .await;
