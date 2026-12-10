@@ -1,7 +1,7 @@
 //! Village size measurement: pair stone + tree, compute zoom factor & diamond bounds.
 
 use crate::village::objects::{find_stone_candidates_with_scope, find_tree, StoneResult, TreeResult};
-use crate::village::scenery::{get_scenery_ref, resolve_ref_1080, ScanScope};
+use crate::village::scenery::{compute_dynamic_diamond, get_scenery_ref, resolve_ref_1080, ScanScope};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use xbemod_vision::Image;
@@ -71,14 +71,14 @@ pub fn get_village_size_with_scope(screen: &Image, scope: ScanScope) -> VillageS
             continue;
         }
 
-        let resolved = get_scenery_ref(&stone.scenery).map(resolve_ref_1080);
+        let scenery_ref = get_scenery_ref(&stone.scenery);
         let dx = (tree.x - stone.x) as f32;
         let dy = (tree.y - stone.y) as f32;
         let measured_distance = (dx * dx + dy * dy).sqrt();
 
-        let (reference_distance, diamond) = match resolved {
-            Some((dist, d)) => (dist, Some(d)),
-            None => (measured_distance, None),
+        let reference_distance = match scenery_ref {
+            Some(r) => resolve_ref_1080(r).0,
+            None => measured_distance,
         };
 
         let zoom = if reference_distance > 0.0 {
@@ -86,6 +86,7 @@ pub fn get_village_size_with_scope(screen: &Image, scope: ScanScope) -> VillageS
         } else {
             1.0
         };
+        let diamond = scenery_ref.map(|r| compute_dynamic_diamond(r, (stone.x, stone.y), stone.reference, zoom));
 
         let res = VillageSizeResult {
             scenery: stone.scenery.clone(),
@@ -104,8 +105,14 @@ pub fn get_village_size_with_scope(screen: &Image, scope: ScanScope) -> VillageS
     }
 
     let stone = candidates[0].clone();
-    let resolved = get_scenery_ref(&stone.scenery).map(resolve_ref_1080);
-    let (fallback_dist, fallback_diamond) = resolved.unwrap_or((675.36, (99, 903, 59, 672)));
+    let scenery_ref = get_scenery_ref(&stone.scenery);
+    let (fallback_dist, fallback_diamond) = match scenery_ref {
+        Some(r) => (
+            resolve_ref_1080(r).0,
+            compute_dynamic_diamond(r, (stone.x, stone.y), stone.reference, 1.0),
+        ),
+        None => (675.36, (99, 903, 59, 672)),
+    };
     VillageSizeResult {
         scenery: stone.scenery.clone(),
         size: fallback_dist,

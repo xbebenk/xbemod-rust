@@ -45,15 +45,6 @@ pub struct AttackRoiConfig {
     /// Optional pixel check to confirm Dark Elixir loot row is visible.
     pub enemy_has_dark: PixelPoint,
 
-    // --- Battle remaining loot OCR (AttackPage after deploying) ---
-    /// Remaining Gold region during live attack.
-    pub battle_gold: OcrRegion,
-    /// Remaining Elixir region during live attack.
-    pub battle_elixir: OcrRegion,
-    /// Remaining Dark Elixir region during live attack.
-    pub battle_dark: OcrRegion,
-    /// Optional pixel check to confirm Dark Elixir loot row during live attack.
-    pub battle_has_dark: PixelPoint,
 
     /// Font name loaded in `SymbolOcr` for reading enemy/battle loot.
     pub loot_font: String,
@@ -129,11 +120,6 @@ impl Default for AttackRoiConfig {
             enemy_dark: (60, 153, 90, 20),
             enemy_has_dark: PixelPoint::todo(40, 165), //312431
 
-            // TODO: calibrate live battle remaining loot OCR regions (x, y, w, h)
-            battle_gold: (850, 26, 175, 15),
-            battle_elixir: (850, 69, 175, 15),
-            battle_dark: (925, 113, 110, 15),
-            battle_has_dark: PixelPoint::todo(1050, 125), //3E303E
 
             loot_font: "coc-loot".to_string(),
             loot_invert: false,

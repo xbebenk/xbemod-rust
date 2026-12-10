@@ -173,10 +173,6 @@ pub struct CoCScreenConfig {
     /// Outside click-away rect to dismiss Multiplayer window (no close X).
     pub multiplayer_window_close: Rect,
 
-    /// Army training / overview window.
-    pub army_window: [PixelPoint; 2],
-    /// Rect to close the Army window.
-    pub army_window_close: Rect,
 
     /// Start Attack / Find Now confirmation popup (Builder Base).
     pub start_attack_window: [PixelPoint; 2],
@@ -343,29 +339,24 @@ impl Default for CoCScreenConfig {
             ],
             multiplayer_window_close: (880, 320, 120, 120), // click away outside right border
 
-            army_window: [
-                PixelPoint::todo(995, 155), // TODO: cek ulang koordinat red X #CF1C25 (rect 980,140,30,30)
-                PixelPoint::todo(70, 630),  // TODO: aktifkan 0x52,0x33,0x2C bareng pixel 1
-            ],
-            army_window_close: (980, 140, 30, 30),
 
             start_attack_window: [
                 PixelPoint::rgb(940, 192, 0xE0, 0x21, 0x25), // red X (Builder Base)
                 PixelPoint::rgb(815, 505, 0x8B, 0xD4, 0x3B), // green find now button
             ],
-            start_attack_window_close: (920, 160, 40, 40),
+            start_attack_window_close: (920, 160, 40, 40), //close button
 
             army_overview_window: [
-                PixelPoint::rgb(995, 168, 0xCF, 0x1C, 0x25), // TODO: calibrate ArmyOverview anchor 1 (1080x760) CF1C25 red x
-                PixelPoint::rgb(990, 585, 0xD3, 0xFC, 0xA2), // TODO: calibrate green Attack btn on ArmyOverview D3FCA2
+                PixelPoint::rgb(995, 168, 0xCF, 0x1C, 0x25), // CF1C25 red x
+                PixelPoint::rgb(70, 630, 0x52, 0x33, 0x2C), // 52332C left bottom border 
             ],
-            army_overview_close: (980, 140, 30, 30),
+            army_overview_close: (980, 140, 30, 30), //close button
 
             confirm_attack_window: [
-                PixelPoint::rgb(660, 495, 0x6D, 0xBC, 0x20), // TODO: calibrate OK/Cancel Break Shield popup anchor 1 6DBC20
-                PixelPoint::rgb(405, 495, 0xDB, 0x4F, 0x22), // TODO: calibrate OK/Cancel Break Shield popup anchor 2 DB4F22
+                PixelPoint::rgb(660, 495, 0x6D, 0xBC, 0x20), // button confirm attack ok 6DBC20
+                PixelPoint::rgb(405, 495, 0xDB, 0x4F, 0x22), // button confirm attack cancel DB4F22
             ],
-            confirm_attack_close: (560, 430, 200, 80),
+            confirm_attack_close: (340, 450, 170, 70), //button cancel nya
 
             magic_item_window: [
                 PixelPoint::rgb(1032, 167, 0xF4, 0x24, 0x28), // red X
@@ -417,8 +408,7 @@ pub enum ScreenStep {
     StartAttackWindow,
     /// Multiplayer / Attack mode selection window.
     MultiplayerWindow,
-    /// Army training / overview window.
-    ArmyWindow,
+
     /// Events window.
     EventWindow,
     /// Daily / Season Challenges window.
@@ -526,7 +516,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "army_overview_window", &cfg.army_overview_window, cfg.tolerance);
     log_stage(analyzer, img, "start_attack_window", &cfg.start_attack_window, cfg.tolerance);
     log_stage(analyzer, img, "multiplayer_window", &cfg.multiplayer_window, cfg.tolerance);
-    log_stage(analyzer, img, "army_window", &cfg.army_window, cfg.tolerance);
+
     log_stage(analyzer, img, "event_window", &cfg.event_window, cfg.tolerance);
     log_stage(analyzer, img, "dailychallenge_window", &cfg.dailychallenge_window, cfg.tolerance);
     log_stage(analyzer, img, "shop_window", &cfg.shop_window, cfg.tolerance);
@@ -602,8 +592,7 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::StartAttackWindow
     } else if is_multiplayer_window(analyzer, img, cfg) {
         ScreenStep::MultiplayerWindow
-    } else if is_army_window(analyzer, img, cfg) {
-        ScreenStep::ArmyWindow
+
     } else if is_event_window(analyzer, img, cfg) {
         ScreenStep::EventWindow
     } else if is_dailychallenge_window(analyzer, img, cfg) {
@@ -652,7 +641,7 @@ pub fn matching_screens(
     if is_army_overview_window(analyzer, img, cfg) { hits.push(ScreenStep::ArmyOverviewWindow); }
     if is_start_attack_window(analyzer, img, cfg) { hits.push(ScreenStep::StartAttackWindow); }
     if is_multiplayer_window(analyzer, img, cfg) { hits.push(ScreenStep::MultiplayerWindow); }
-    if is_army_window(analyzer, img, cfg) { hits.push(ScreenStep::ArmyWindow); }
+
     if is_event_window(analyzer, img, cfg) { hits.push(ScreenStep::EventWindow); }
     if is_dailychallenge_window(analyzer, img, cfg) { hits.push(ScreenStep::DailyChallengeWindow); }
     if is_shop_window(analyzer, img, cfg) { hits.push(ScreenStep::ShopWindow); }
@@ -819,10 +808,6 @@ pub fn is_multiplayer_window(
     all_match(analyzer, img, &cfg.multiplayer_window, cfg.tolerance)
 }
 
-/// Army training / overview window.
-pub fn is_army_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.army_window, cfg.tolerance)
-}
 
 /// OK/Cancel confirmation popup (e.g. Break Shield before search).
 pub fn is_confirm_attack_window(
@@ -995,9 +980,7 @@ pub async fn dismiss_screen_step(
         ScreenStep::MultiplayerWindow => {
             tap_if_calibrated(emulator, "Multiplayer window", cfg.multiplayer_window_close).await
         }
-        ScreenStep::ArmyWindow => {
-            tap_if_calibrated(emulator, "Army window", cfg.army_window_close).await
-        }
+
         ScreenStep::EventWindow => {
             tap_if_calibrated(emulator, "Event window", cfg.event_window_close).await
         }
@@ -1293,11 +1276,7 @@ mod tests {
 
     #[test]
     fn detect_each_stage() {
-        let mut cfg = CoCScreenConfig::default();
-        cfg.army_window = [
-            PixelPoint::rgb(995, 155, 0xCF, 0x1C, 0x25),
-            PixelPoint::rgb(70, 630, 0x52, 0x33, 0x2C),
-        ];
+        let cfg = CoCScreenConfig::default();
 
         let analyzer = ColorAnalyzer::new();
 
@@ -1393,8 +1372,8 @@ mod tests {
             ScreenStep::MultiplayerWindow
         );
         assert_eq!(
-            detect_screen(&analyzer, &img_with(&cfg.army_window), &cfg),
-            ScreenStep::ArmyWindow
+            detect_screen(&analyzer, &img_with(&cfg.army_overview_window), &cfg),
+            ScreenStep::ArmyOverviewWindow
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.start_attack_window), &cfg),
@@ -1422,7 +1401,7 @@ mod tests {
         let cfg = CoCScreenConfig::default();
         let analyzer = ColorAnalyzer::new();
         let all_black = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
-        assert!(!is_army_window(&analyzer, &all_black, &cfg));
+        assert!(!is_army_overview_window(&analyzer, &all_black, &cfg));
         assert_eq!(detect_screen(&analyzer, &all_black, &cfg), ScreenStep::Unknown);
     }
 

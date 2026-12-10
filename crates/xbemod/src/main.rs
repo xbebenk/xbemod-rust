@@ -163,13 +163,9 @@ enum Commands {
         /// Account number (1-16).
         account_number: u32,
     },
-    /// Test reading enemy/battle loot OCR on AttackPage (saves debug crops).
+    /// Test reading enemy loot OCR on AttackPage (saves debug crops).
     #[command(name = "test-loot-ocr")]
-    TestLootOcr {
-        /// Read battle remaining loot regions instead of scouting regions.
-        #[arg(long)]
-        battle: bool,
-    },
+    TestLootOcr,
     /// Scan the bottom attack bar on AttackPage (saves debug overlay).
     #[command(name = "test-attack-bar")]
     TestAttackBar,
@@ -342,11 +338,10 @@ fn main() -> Result<()> {
             cli.instance,
             account_number,
         )),
-        Commands::TestLootOcr { battle } => block_on_async(test_loot_ocr_cmd(
+        Commands::TestLootOcr => block_on_async(test_loot_ocr_cmd(
             cli.profile,
             cli.profiles_dir,
             cli.instance,
-            battle,
         )),
         Commands::TestAttackBar => block_on_async(test_attack_bar_cmd(
             cli.profile,
@@ -939,20 +934,14 @@ async fn test_loot_ocr_cmd(
     profile_name: String,
     profiles_dir: PathBuf,
     instance_override: Option<String>,
-    battle: bool,
 ) -> Result<()> {
     let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
     bot.emulator.take_screenshot(&bot.screenshot_path).await?;
     let screen = bot.capture.capture(None).await?;
     let ocr = bot.auto_upgrade_ocr.borrow();
-    let loot = if battle {
-        xbemod_core::attack::read_battle_loot(&screen, &ocr, &bot.attack_roi, true)
-    } else {
-        xbemod_core::attack::read_enemy_loot(&screen, &ocr, &bot.attack_roi, true)
-    };
+    let loot = xbemod_core::attack::read_enemy_loot(&screen, &ocr, &bot.attack_roi, true);
     println!(
-        "{} loot: [G] {} [E] {} [D] {} (ok={}) -> saved Logs/attack_crops/",
-        if battle { "Battle" } else { "Enemy" },
+        "Enemy loot: [G] {} [E] {} [D] {} (ok={}) -> saved Logs/attack_crops/",
         loot.gold,
         loot.elixir,
         loot.dark,

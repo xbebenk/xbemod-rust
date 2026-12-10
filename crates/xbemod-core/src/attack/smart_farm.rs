@@ -4,13 +4,13 @@
 use crate::attack::bar::refresh_remaining_bar;
 use crate::attack::models::{AttackBar, AttackSummary, LootInfo, UnitKind};
 use crate::attack::roi::AttackRoiConfig;
-use crate::attack::search::{end_battle_and_return_home, read_battle_loot};
+use crate::attack::search::end_battle_and_return_home;
 use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
 use crate::helpers::click::{rand_range, tap};
 use crate::helpers::pixels::draw_rect;
 use crate::screen::{capture_screen, detect_screen, dismiss_screen_step, ScreenStep};
-use crate::village::scenery::{is_inside_diamond, ScanScope};
+use crate::village::scenery::{expand_diamond_tiles, is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
 use std::path::Path;
@@ -365,7 +365,7 @@ async fn deploy_slot_along_diamond(
         let (start, end) = edge_from_diamond(
             diamond,
             side,
-            bot.attack_roi.tile_px,
+            1,
             bot.attack_roi.deploy_bounds,
         );
         let drop_n = edge_quota.min(max_points_per_edge.max(1)).max(1);
@@ -380,11 +380,11 @@ async fn deploy_slot_along_diamond(
                     break;
                 }
                 check_control().await?;
-                let jx = (px + rand_range(-4, 4)).clamp(
+                let jx = (px + rand_range(-1, 1)).clamp(
                     bot.attack_roi.deploy_bounds.0,
                     bot.attack_roi.deploy_bounds.1,
                 );
-                let jy = (py + rand_range(-4, 4)).clamp(
+                let jy = (py + rand_range(-1, 1)).clamp(
                     bot.attack_roi.deploy_bounds.2,
                     bot.attack_roi.deploy_bounds.3,
                 );
@@ -400,7 +400,7 @@ async fn deploy_slot_along_diamond(
         let (start, end) = edge_from_diamond(
             diamond,
             sides[0],
-            bot.attack_roi.tile_px,
+            1,
             bot.attack_roi.deploy_bounds,
         );
         let mid = ((start.0 + end.0) / 2, (start.1 + end.1) / 2);
@@ -419,7 +419,7 @@ async fn deploy_slot_along_diamond(
 pub(crate) async fn monitor_battle_until_end(
     bot: &mut Bot,
     bar: &mut AttackBar,
-    target_loot: &LootInfo,
+    _target_loot: &LootInfo,
     dropped_hero_taps: &[(String, i32, i32)],
     started: Instant,
 ) -> Result<LootInfo> {
@@ -427,8 +427,6 @@ pub(crate) async fn monitor_battle_until_end(
     let max_battle = Duration::from_secs(bot.attack_roi.max_battle_secs);
     let hero_delay = Duration::from_secs(bot.attack_roi.hero_ability_delay_secs);
     let mut heroes_activated = false;
-    let mut last_loot = *target_loot;
-    let save_debug = bot.config.advanced.debug_images;
 
     loop {
         check_control().await?;
@@ -456,27 +454,16 @@ pub(crate) async fn monitor_battle_until_end(
                 break;
             }
             ScreenStep::AttackPage => {
-                let (rem_loot, rem_units) = {
+                let rem_units = {
                     let ocr = bot.auto_upgrade_ocr.borrow();
-                    let l = read_battle_loot(&img, &ocr, &bot.attack_roi, save_debug);
                     refresh_remaining_bar(&img, bar, &ocr, &bot.attack_roi);
-                    (l, bar.total_remaining())
+                    bar.total_remaining()
                 };
-                last_loot = rem_loot;
                 tracing::debug!(
-                    "Battle monitor ({}s): sisa loot [G:{} E:{} D:{}], sisa unit={}",
+                    "Battle monitor ({}s): sisa unit={}",
                     elapsed.as_secs(),
-                    rem_loot.gold,
-                    rem_loot.elixir,
-                    rem_loot.dark,
                     rem_units
                 );
-
-                if rem_units == 0 && rem_loot.ok && rem_loot.total() == 0 {
-                    tracing::info!("Semua unit & loot sudah habis, akhiri battle");
-                    end_battle_and_return_home(bot).await?;
-                    break;
-                }
             }
             other => {
                 tracing::debug!("Battle monitor: screen={:?}", other);
@@ -492,7 +479,7 @@ pub(crate) async fn monitor_battle_until_end(
         sleep_control(Duration::from_secs(2)).await?;
     }
 
-    Ok(last_loot)
+    Ok(LootInfo::default())
 }
 
 /// Execute SmartFarm on `AttackPage`, deploy tank-first along diamond sides,
@@ -507,7 +494,8 @@ pub async fn run_smart_farm(
 
     let initial_img =
         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    let (diamond, sides) = plan_smart_farm_sides(&initial_img, &bot.attack_roi, save_debug);
+    let (raw_diamond, sides) = plan_smart_farm_sides(&initial_img, &bot.attack_roi, save_debug);
+    let diamond = expand_diamond_tiles(raw_diamond, 1.0);
 
     let mut units_deployed = 0u32;
 
