@@ -943,18 +943,17 @@ impl ConfigApp {
                 .iter()
                 .map(|a| a.to_string())
                 .collect();
-            let start_flag = if self.config.general.switch_to_first_on_start {
-                "ON"
-            } else {
-                "OFF"
+            let start_flag = match self.config.general.start_account {
+                Some(acc) => format!("#{}", acc),
+                None => "current".to_string(),
             };
             if list.len() > 6 {
                 let mid = (list.len() + 1) / 2;
                 let row1 = list[..mid].join(" -> ");
                 let row2 = list[mid..].join(" -> ");
-                format!("{} ->\n{}  (start switch: {})", row1, row2, start_flag)
+                format!("{} ->\n{}  (start: {})", row1, row2, start_flag)
             } else {
-                format!("{}\n(start switch: {})", list.join(" -> "), start_flag)
+                format!("{}\n(start: {})", list.join(" -> "), start_flag)
             }
         };
 
@@ -1498,8 +1497,57 @@ impl ConfigApp {
                                 };
                                 s.add_log("INFO", &s.vision_status.clone());
                             }
+
+                            if ui.button(format!("{}  Test Battle EBO", icons::EYE)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Battle EBO...");
+                                s.vision_status = match s.make_action_bot_with(true, false) {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            if !b.screenshot_path.as_os_str().is_empty() {
+                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                            }
+                                            let img = b.capture.capture(None).await?;
+                                            let ocr = b.auto_upgrade_ocr.borrow();
+                                            let snap = xbemod_core::attack::inspect_battle_ebo(
+                                                &img,
+                                                &ocr,
+                                                &b.attack_roi,
+                                                true,
+                                            );
+                                            Ok::<String, anyhow::Error>(format!(
+                                                "EBO -> pct={:?} raw={:?} | stars={} {:?} | storage_full={} {:?} | saved Logs/attack_crops/ebo_overlay.png",
+                                                snap.damage_pct,
+                                                snap.damage_raw,
+                                                snap.stars,
+                                                snap.star_hits,
+                                                snap.storage_full,
+                                                snap.storage_hits,
+                                            ))
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                let msg = s.vision_status.clone();
+                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                            }
                         });
                     });
+                    if !s.vision_status.is_empty() {
+                        ui.add_space(8.0);
+                        egui::Frame::none()
+                            .fill(BG_INPUT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&s.vision_status)
+                                        .monospace()
+                                        .color(TEXT_PRIMARY),
+                                );
+                            });
+                    }
                 },
             );
 
@@ -1901,19 +1949,59 @@ impl ConfigApp {
             let msg = (|| -> anyhow::Result<String> {
                 let rt = tokio::runtime::Runtime::new()?;
                 rt.block_on(async move {
-                    let session = connect_mumu_session_with_progress(&sess_cfg, |step| {
-                        let _ = tx_prog.send(format!("PROGRESS:{}", step));
-                    })
-                    .await?;
+                    async fn wait_until_stopped(ctrl: Arc<Mutex<RunState>>) {
+                        loop {
+                            let stopped = ctrl
+                                .lock()
+                                .map(|g| *g == RunState::Stopped)
+                                .unwrap_or(true);
+                            if stopped {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        }
+                    }
+
+                    let session = tokio::select! {
+                        res = connect_mumu_session_with_progress(&sess_cfg, |step| {
+                            let _ = tx_prog.send(format!("PROGRESS:{}", step));
+                        }) => res?,
+                        _ = wait_until_stopped(Arc::clone(&control)) => {
+                            return Ok("Bot stopped.".to_string());
+                        }
+                    };
+
+                    if control
+                        .lock()
+                        .map(|g| *g == RunState::Stopped)
+                        .unwrap_or(true)
+                    {
+                        return Ok("Bot stopped.".to_string());
+                    }
+
                     let _ = tx_prog.send("PROGRESS:Bot running.".to_string());
                     let mut bot = Bot::new(profile, session.emulator, session.capture);
-                    bot.control = control;
+                    bot.control = Arc::clone(&control);
                     bot.telemetry = telemetry;
                     bot.package = session.package;
                     bot.screenshot_path = session.screenshot_path;
                     bot.screen_cfg = CoCScreenConfig::default();
                     init_bot_assets(&mut bot)?;
-                    bot.run().await?;
+
+                    let ctrl_grace = Arc::clone(&control);
+                    tokio::select! {
+                        res = bot.run() => {
+                            res?;
+                        }
+                        _ = async move {
+                            wait_until_stopped(ctrl_grace).await;
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        } => {
+                            tracing::warn!(
+                                "Bot tidak selesai dalam 2s setelah Stop (kemungkinan menunggu ADB/emulator); tugas dibatalkan."
+                            );
+                        }
+                    }
                     Ok("Bot stopped.".to_string())
                 })
             })();
@@ -1981,6 +2069,9 @@ impl ConfigApp {
                             self.running = false;
                             self.stopping = false;
                             self.paused = false;
+                            self.bot_control = None;
+                            self.bot_telemetry = None;
+                            self.preview_seq = 0;
                         }
                         if msg.starts_with("Error") {
                             self.add_log("ERROR", &msg);
@@ -1999,6 +2090,9 @@ impl ConfigApp {
                     self.running = false;
                     self.stopping = false;
                     self.paused = false;
+                    self.bot_control = None;
+                    self.bot_telemetry = None;
+                    self.preview_seq = 0;
                     self.emu.status = "Background task ended unexpectedly.".to_string();
                     self.emu.pending = false;
                     keep = false;

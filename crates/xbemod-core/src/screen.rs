@@ -123,6 +123,16 @@ pub struct CoCScreenConfig {
     /// Rect to close the chat drawer (arrow/tab on right edge of drawer).
     pub chat_drawer_close: Rect,
 
+    /// Left chat popup/bubble open over the village (no close X, click-away).
+    pub left_chat_popup: [PixelPoint; 2],
+    /// Outside click-away rect to dismiss the left chat popup.
+    pub left_chat_popup_close: Rect,
+
+    /// Left chat gacha/event popup over the village (no close X, click-away).
+    pub left_chat_popup_gatcha: [PixelPoint; 2],
+    /// Outside click-away rect to dismiss the left chat gacha popup.
+    pub left_chat_popup_gatcha_close: Rect,
+
     /// Wider global/clan chat drawer open over the village.
     pub globalchat_drawer: [PixelPoint; 2],
     /// Rect to close the global chat drawer.
@@ -132,6 +142,11 @@ pub struct CoCScreenConfig {
     pub shop_window: [PixelPoint; 2],
     /// Rect/coord to close the Shop window.
     pub shop_window_close: Rect,
+
+    /// In-battle event 3-card choice popup (33% / 66% / 100% destruction).
+    pub battle_card_choice: [PixelPoint; 2],
+    /// Clickable rects for the 3 horizontal cards: [left, middle, right].
+    pub battle_card_rects: [Rect; 3],
 
     /// Live attack / scouting page (End Battle + gold icon).
     pub attack_page: [PixelPoint; 2],
@@ -175,13 +190,12 @@ pub struct CoCScreenConfig {
     /// Outside click-away rect to dismiss Multiplayer window (no close X).
     pub multiplayer_window_close: Rect,
 
-
     /// Start Attack / Find Now confirmation popup (Builder Base).
     pub start_attack_window: [PixelPoint; 2],
     /// Rect to close the Start Attack confirmation popup.
     pub start_attack_window_close: Rect,
 
-    /// Normal-village Army Overview popup (opened after Find a Match).
+    /// Normal-village Army Overview popup (after Find a Match).
     pub army_overview_window: [PixelPoint; 2],
     /// Rect to close the Army Overview popup.
     pub army_overview_close: Rect,
@@ -197,6 +211,11 @@ pub struct CoCScreenConfig {
     pub magic_item_window: [PixelPoint; 2],
     /// Rect/coord to close the Magic Items window.
     pub magic_item_window_close: Rect,
+
+    /// "Update Available" popup (optional event/content update, no close X, click-away).
+    pub update_available: [PixelPoint; 2],
+    /// Outside click-away rect to dismiss the "Update Available" popup.
+    pub update_available_close: Rect,
 
     /// Per-channel RGB tolerance for every pixel check.
     pub tolerance: u8,
@@ -283,6 +302,18 @@ impl Default for CoCScreenConfig {
             ],
             chat_drawer_close: (440, 310, 50, 80),
 
+            left_chat_popup: [
+                PixelPoint::rgb(400, 438, 0xFF, 0xFF, 0xFF), // left chat popup white pixel 1
+                PixelPoint::rgb(400, 534, 0xFF, 0xFF, 0xFF), // left chat popup white pixel 2
+            ],
+            left_chat_popup_close: (880, 320, 120, 120), // click-away on right side
+
+            left_chat_popup_gatcha: [
+                PixelPoint::rgb(290, 500, 0xFF, 0xFF, 0xFF), // gacha popup white pixel 1
+                PixelPoint::rgb(540, 500, 0xFF, 0xFF, 0xFF), // gacha popup white pixel 2
+            ],
+            left_chat_popup_gatcha_close: (880, 320, 120, 120), // click-away on right side
+
             globalchat_drawer: [
                 PixelPoint::rgb(660, 375, 0xE6, 0x86, 0x3E), // global chat close button
                 PixelPoint::rgb(300, 30, 0x41, 0x3B, 0x38),  // global chat top border
@@ -294,6 +325,16 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(15, 101, 0xE9, 0xE9, 0xE8),  // left border under menu
             ],
             shop_window_close: (1035, 45, 0, 0),
+
+            battle_card_choice: [
+                PixelPoint::rgb(310, 120, 0x9F, 0x2C, 0x2C), // red left flag / pita
+                PixelPoint::rgb(645, 122, 0xFF, 0xFF, 0xCC), // yellow "Pick a reward!" char !
+            ],
+            battle_card_rects: [
+                (175, 245, 200, 300), // left card
+                (445, 245, 200, 300), // center card
+                (715, 245, 200, 300), // right card
+            ],
 
             attack_page: [
                 PixelPoint::rgb(24, 610, 0xD0, 0x0D, 0x0D),  // left end battle button
@@ -373,6 +414,12 @@ impl Default for CoCScreenConfig {
             ],
             magic_item_window_close: (1020, 165, 0, 0),
 
+            update_available: [
+                PixelPoint::rgb(535, 495, 0x6D, 0xBC, 0x20), // green button Update
+                PixelPoint::rgb(535, 247, 0xFF, 0xFF, 0xFF), // header "Update Available" letter A
+            ],
+            update_available_close: (524, 60, 120, 140), // click-away outside right border
+
             tolerance: 20,
         }
     }
@@ -385,6 +432,8 @@ pub enum ScreenStep {
     Logo,
     /// Loading bar.
     Loading,
+    /// "Update Available" optional update popup (dismiss via click-away).
+    UpdateAvailable,
     /// "Welcome Back" popup over the main screen.
     Welcome,
     /// Gold Pass popup.
@@ -426,10 +475,16 @@ pub enum ScreenStep {
     DailyChallengeWindow,
     /// Shop window open.
     ShopWindow,
+    /// Left chat popup open (dismiss via click-away).
+    LeftChatPopup,
+    /// Left chat gacha/event popup open (dismiss via click-away).
+    LeftChatPopupGatcha,
     /// Wider global/clan chat drawer open.
     GlobalChatDrawer,
     /// Left chat tab drawer open.
     ChatDrawer,
+    /// In-battle event 3-card choice popup (33% / 66% / 100%).
+    BattleCardChoice,
     /// Live attack / scouting page (End Battle).
     AttackPage,
     /// Post-battle / visit screen with Return Home button (Victory / bonus badge).
@@ -515,6 +570,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
     log_stage(analyzer, img, "return_home", &cfg.return_home, cfg.tolerance);
     log_stage(analyzer, img, "return_home_lose", &cfg.return_home_lose, cfg.tolerance);
+    log_stage(analyzer, img, "update_available", &cfg.update_available, cfg.tolerance);
     log_stage(analyzer, img, "welcome", &cfg.welcome, cfg.tolerance);
     log_stage(analyzer, img, "goldpass", &cfg.goldpass, cfg.tolerance);
     log_stage(analyzer, img, "snackpack", &cfg.snackpack, cfg.tolerance);
@@ -534,8 +590,11 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "event_window", &cfg.event_window, cfg.tolerance);
     log_stage(analyzer, img, "dailychallenge_window", &cfg.dailychallenge_window, cfg.tolerance);
     log_stage(analyzer, img, "shop_window", &cfg.shop_window, cfg.tolerance);
+    log_stage(analyzer, img, "left_chat_popup", &cfg.left_chat_popup, cfg.tolerance);
+    log_stage(analyzer, img, "left_chat_popup_gatcha", &cfg.left_chat_popup_gatcha, cfg.tolerance);
     log_stage(analyzer, img, "globalchat_drawer", &cfg.globalchat_drawer, cfg.tolerance);
     log_stage(analyzer, img, "chat_drawer", &cfg.chat_drawer, cfg.tolerance);
+    log_stage(analyzer, img, "battle_card_choice", &cfg.battle_card_choice, cfg.tolerance);
     log_stage(analyzer, img, "attack_page", &cfg.attack_page, cfg.tolerance);
     log_stage(analyzer, img, "main", &cfg.main, cfg.tolerance);
     log_stage(analyzer, img, "mode", &[cfg.main_mode, cfg.builder_mode], cfg.tolerance);
@@ -578,6 +637,8 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::ReturnHome
     } else if is_return_home_lose(analyzer, img, cfg) {
         ScreenStep::ReturnHomeLose
+    } else if is_update_available(analyzer, img, cfg) {
+        ScreenStep::UpdateAvailable
     } else if is_welcome_page(analyzer, img, cfg) {
         ScreenStep::Welcome
     } else if is_goldpass_page(analyzer, img, cfg) {
@@ -617,10 +678,16 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::DailyChallengeWindow
     } else if is_shop_window(analyzer, img, cfg) {
         ScreenStep::ShopWindow
+    } else if is_left_chat_popup(analyzer, img, cfg) {
+        ScreenStep::LeftChatPopup
+    } else if is_left_chat_popup_gatcha(analyzer, img, cfg) {
+        ScreenStep::LeftChatPopupGatcha
     } else if is_globalchat_drawer(analyzer, img, cfg) {
         ScreenStep::GlobalChatDrawer
     } else if is_chat_drawer(analyzer, img, cfg) {
         ScreenStep::ChatDrawer
+    } else if is_battle_card_choice(analyzer, img, cfg) {
+        ScreenStep::BattleCardChoice
     } else if is_attack_page(analyzer, img, cfg) {
         ScreenStep::AttackPage
     } else if is_main_screen(analyzer, img, cfg) {
@@ -648,6 +715,7 @@ pub fn matching_screens(
     } else if is_return_home_lose(analyzer, img, cfg) {
         hits.push(ScreenStep::ReturnHomeLose);
     }
+    if is_update_available(analyzer, img, cfg) { hits.push(ScreenStep::UpdateAvailable); }
     if is_welcome_page(analyzer, img, cfg) { hits.push(ScreenStep::Welcome); }
     if is_goldpass_page(analyzer, img, cfg) { hits.push(ScreenStep::GoldPass); }
     if is_snackpack_collect_page(analyzer, img, cfg) { hits.push(ScreenStep::SnackPackCollect); }
@@ -671,8 +739,11 @@ pub fn matching_screens(
     if is_event_window(analyzer, img, cfg) { hits.push(ScreenStep::EventWindow); }
     if is_dailychallenge_window(analyzer, img, cfg) { hits.push(ScreenStep::DailyChallengeWindow); }
     if is_shop_window(analyzer, img, cfg) { hits.push(ScreenStep::ShopWindow); }
+    if is_left_chat_popup(analyzer, img, cfg) { hits.push(ScreenStep::LeftChatPopup); }
+    if is_left_chat_popup_gatcha(analyzer, img, cfg) { hits.push(ScreenStep::LeftChatPopupGatcha); }
     if is_globalchat_drawer(analyzer, img, cfg) { hits.push(ScreenStep::GlobalChatDrawer); }
     if is_chat_drawer(analyzer, img, cfg) { hits.push(ScreenStep::ChatDrawer); }
+    if is_battle_card_choice(analyzer, img, cfg) { hits.push(ScreenStep::BattleCardChoice); }
     if is_attack_page(analyzer, img, cfg) { hits.push(ScreenStep::AttackPage); }
     if is_main_screen(analyzer, img, cfg) { hits.push(ScreenStep::MainScreen); }
     if is_loading(analyzer, img, cfg) { hits.push(ScreenStep::Loading); }
@@ -710,6 +781,11 @@ pub fn is_loading(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) 
 /// Main screen (either normal village or builder base).
 pub fn is_main_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.main, cfg.tolerance)
+}
+
+/// "Update Available" popup (optional mini-update modal).
+pub fn is_update_available(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.update_available, cfg.tolerance)
 }
 
 /// "Welcome Back" popup.
@@ -776,6 +852,20 @@ pub fn is_chat_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     all_match(analyzer, img, &cfg.chat_drawer, cfg.tolerance)
 }
 
+/// Left chat popup open.
+pub fn is_left_chat_popup(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.left_chat_popup, cfg.tolerance)
+}
+
+/// Left chat gacha/event popup open.
+pub fn is_left_chat_popup_gatcha(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    all_match(analyzer, img, &cfg.left_chat_popup_gatcha, cfg.tolerance)
+}
+
 /// Wider global/clan chat drawer open.
 pub fn is_globalchat_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.globalchat_drawer, cfg.tolerance)
@@ -784,6 +874,11 @@ pub fn is_globalchat_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScre
 /// Shop window open.
 pub fn is_shop_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.shop_window, cfg.tolerance)
+}
+
+/// In-battle event 3-card choice popup open.
+pub fn is_battle_card_choice(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.battle_card_choice, cfg.tolerance)
 }
 
 /// Live attack / scouting page open.
@@ -964,6 +1059,9 @@ pub async fn dismiss_screen_step(
 ) -> Result<bool> {
     match step {
         ScreenStep::MainScreen => Ok(false),
+        ScreenStep::UpdateAvailable => {
+            tap_if_calibrated(emulator, "Update Available popup", cfg.update_available_close).await
+        }
         ScreenStep::Welcome => tap_if_calibrated(emulator, "Welcome Back window", cfg.welcome_ok).await,
         ScreenStep::GoldPass => tap_if_calibrated(emulator, "Gold Pass popup", cfg.goldpass_ok).await,
         ScreenStep::SnackPack => {
@@ -1043,11 +1141,38 @@ pub async fn dismiss_screen_step(
         ScreenStep::ShopWindow => {
             tap_if_calibrated(emulator, "Shop window", cfg.shop_window_close).await
         }
+        ScreenStep::LeftChatPopup => {
+            tap_if_calibrated(emulator, "Left chat popup", cfg.left_chat_popup_close).await
+        }
+        ScreenStep::LeftChatPopupGatcha => {
+            tap_if_calibrated(
+                emulator,
+                "Left chat gacha popup",
+                cfg.left_chat_popup_gatcha_close,
+            )
+            .await
+        }
         ScreenStep::GlobalChatDrawer => {
             tap_if_calibrated(emulator, "Global chat drawer", cfg.globalchat_drawer_close).await
         }
         ScreenStep::ChatDrawer => {
             tap_if_calibrated(emulator, "Chat drawer", cfg.chat_drawer_close).await
+        }
+        ScreenStep::BattleCardChoice => {
+            let valid: Vec<Rect> = cfg
+                .battle_card_rects
+                .iter()
+                .copied()
+                .filter(|&r| r != (0, 0, 0, 0))
+                .collect();
+            if valid.is_empty() {
+                tracing::warn!("BattleCardChoice: belum ada battle_card_rects yang dikalibrasi");
+                Ok(false)
+            } else {
+                let idx = (crate::helpers::click::rand_range(0, valid.len() as i32 - 1) as usize)
+                    .min(valid.len() - 1);
+                tap_if_calibrated(emulator, "Battle card choice popup", valid[idx]).await
+            }
         }
         ScreenStep::AttackPage => {
             tap_if_calibrated(emulator, "Attack page", cfg.attack_page_close).await
@@ -1278,6 +1403,7 @@ pub async fn wait_main_screen(
     let analyzer = ColorAnalyzer::new();
     let mut deadline = tokio::time::Instant::now() + timeout;
     let interval = Duration::from_millis(1000);
+    let mut saw_non_main = false;
 
     loop {
         deadline += crate::control::check_control().await?;
@@ -1286,6 +1412,20 @@ pub async fn wait_main_screen(
         log_all_pixels(&analyzer, &img, cfg);
         let step = detect_screen(&analyzer, &img, cfg);
         if step == ScreenStep::MainScreen {
+            if saw_non_main {
+                deadline += crate::control::sleep_control(Duration::from_millis(900)).await?;
+                let confirm_img = capture_screen(emulator, capture, screenshot_path).await?;
+                let confirm_step = detect_screen(&analyzer, &confirm_img, cfg);
+                if confirm_step != ScreenStep::MainScreen {
+                    tracing::info!(
+                        "MainScreen sempat tampil lalu ketimpa {:?}; dismiss dulu...",
+                        confirm_step
+                    );
+                    dismiss_screen_step(emulator, confirm_step, cfg).await?;
+                    deadline += crate::control::sleep_control(interval).await?;
+                    continue;
+                }
+            }
             match detect_main_kind(&analyzer, &img, cfg) {
                 MainKind::Normal => tracing::info!("Main screen detected (normal village); ready."),
                 MainKind::Builder => tracing::info!("Main screen detected (builder base); ready."),
@@ -1294,6 +1434,7 @@ pub async fn wait_main_screen(
             return Ok(());
         }
 
+        saw_non_main = true;
         dismiss_screen_step(emulator, step, cfg).await?;
         deadline += crate::control::check_control().await?;
 
@@ -1331,6 +1472,7 @@ mod tests {
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.logo), &cfg), ScreenStep::Logo);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.loading), &cfg), ScreenStep::Loading);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.main), &cfg), ScreenStep::MainScreen);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.update_available), &cfg), ScreenStep::UpdateAvailable);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.welcome), &cfg), ScreenStep::Welcome);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.goldpass), &cfg), ScreenStep::GoldPass);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.snackpack), &cfg), ScreenStep::SnackPack);
@@ -1388,12 +1530,24 @@ mod tests {
             ScreenStep::ChatDrawer
         );
         assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.left_chat_popup), &cfg),
+            ScreenStep::LeftChatPopup
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.left_chat_popup_gatcha), &cfg),
+            ScreenStep::LeftChatPopupGatcha
+        );
+        assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.globalchat_drawer), &cfg),
             ScreenStep::GlobalChatDrawer
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.shop_window), &cfg),
             ScreenStep::ShopWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.battle_card_choice), &cfg),
+            ScreenStep::BattleCardChoice
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.attack_page), &cfg),
@@ -1449,6 +1603,7 @@ mod tests {
         let cfg = CoCScreenConfig::default();
         let analyzer = ColorAnalyzer::new();
         let all_black = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
+        assert!(!is_battle_card_choice(&analyzer, &all_black, &cfg));
         assert!(!is_army_overview_window(&analyzer, &all_black, &cfg));
         assert_eq!(detect_screen(&analyzer, &all_black, &cfg), ScreenStep::Unknown);
     }

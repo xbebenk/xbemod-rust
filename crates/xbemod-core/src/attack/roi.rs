@@ -104,6 +104,16 @@ pub struct AttackRoiConfig {
     pub deploy_bounds: (i32, i32, i32, i32),
     /// Outward offset (px) from diamond edge to deploy line (~15px ≈ 1 tile on 1080x760).
     pub tile_px: i32,
+
+    // --- Live Battle EBO sensors (1080x760 placeholders -> calibrate!) ---
+    /// Overall destruction percentage OCR region on AttackPage ((0,0,0,0) = disabled).
+    pub damage_pct: OcrRegion,
+    /// Font name loaded in `SymbolOcr` for reading destruction percentage.
+    pub damage_pct_font: String,
+    /// Battle star pixels on AttackPage: [1-star, 2-star, 3-star].
+    pub battle_stars: [PixelPoint; 3],
+    /// Own storage bar full pixels on AttackPage: [gold, elixir, dark].
+    pub own_storage_full: [PixelPoint; 3],
 }
 
 impl Default for AttackRoiConfig {
@@ -122,20 +132,19 @@ impl Default for AttackRoiConfig {
             enemy_dark: (60, 153, 90, 20),
             enemy_has_dark: PixelPoint::todo(40, 165), //312431
 
-
             loot_font: "coc-loot".to_string(),
             loot_invert: false,
 
             // TODO: calibrate AttackBar ROI & drop edges for 1080x760
             attack_bar_templates_dir: PathBuf::from("assets/templates/attack_bar"),
-            bar_region: (0, 672, 1080, 745),
+            bar_region: (0, 660, 1080, 745),
             slot_tap_y: 685,
             bar_min_confidence: 0.78,
             amount_x_min_confidence: 0.75,
             slot_dedup_x: 32,
             amount_x_y_bounds: (650, 675),
             amount_fallback_crop: (-25, 612, 54, 22),
-            amount_after_x_crop: (2, 654, 26, 18),
+            amount_after_x_crop: (-1, 652, 26, 20),
             bar_font: "coc-troopcount".to_string(),
             special_header_pixel: (0, 656),
             normal_header_pixel: (-15, 656),
@@ -174,6 +183,19 @@ impl Default for AttackRoiConfig {
             smartfarm_max_sides: 4,
             deploy_bounds: (18, 1062, 58, 588),
             tile_px: 15,
+
+            damage_pct: (995, 589, 50, 28),
+            damage_pct_font: "coc-damage".to_string(),
+            battle_stars: [
+                PixelPoint::rgb(902,597, 0xFF, 0xFF, 0xFF), // 902,597, FFFFFF
+                PixelPoint::rgb(931,597, 0xFF, 0xFF, 0xFF), // 931,597, FFFFFF
+                PixelPoint::rgb(959,597, 0xFF, 0xFF, 0xFF), // 959,597, FFFFFF
+            ],
+            own_storage_full: [
+                PixelPoint::rgb(833,41, 0xE7, 0xC0, 0x0D), // 833,41, E7C00D
+                PixelPoint::rgb(833, 82, 0xC0, 0x27, 0xC0), // 833,82, C027C0
+                PixelPoint::rgb(893, 128, 0x3B, 0x30, 0x33),  //893,128, 3B3033
+            ],
         }
     }
 }

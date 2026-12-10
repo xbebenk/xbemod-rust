@@ -102,7 +102,7 @@ pub struct Bot {
     account_cursor: usize,
     account_timers: HashMap<u32, AccountState>,
     just_switched_account: bool,
-    needs_initial_account_switch: bool,
+    pending_start_account: Option<u32>,
 }
 
 impl Bot {
@@ -123,6 +123,36 @@ impl Bot {
             RunState::Paused => Some(true),
             RunState::Stopped => Some(false),
         }
+    }
+
+    async fn ensure_converged(&mut self) -> Result<Option<bool>> {
+        if !self.needs_converge {
+            return Ok(None);
+        }
+        self.set_telemetry_step("Converging camera");
+        tracing::info!("Menyesuaikan kamera desa (zoomout & center)...");
+        let res = converge_view(self, 6, 25, 0.9, 1.2, false).await?;
+        tracing::info!(
+            "converge_view: success={} zoom={:.3} centered={} reason={}",
+            res.success,
+            res.zoom,
+            res.centered,
+            res.reason
+        );
+        if let Some(cont) = self.check_abort() {
+            return Ok(Some(cont));
+        }
+        if !res.scenery.is_empty() {
+            if let Some((_, diamond)) = crate::village::scenery::get_scenery_ref(&res.scenery)
+                .map(crate::village::scenery::resolve_ref_1080)
+            {
+                self.village_diamond = Some(diamond);
+            }
+        }
+        if !res.reason.starts_with("blocked:") {
+            self.needs_converge = false;
+        }
+        Ok(None)
     }
 
     fn set_telemetry_step(&self, label: &str) {
@@ -195,8 +225,10 @@ impl Bot {
         let config = profile.config.clone();
         let package = config.general.package_name.clone();
         let switch_accounts = config.general.switch_accounts.clone();
-        let needs_initial_account_switch =
-            config.general.switch_to_first_on_start && !switch_accounts.is_empty();
+        let pending_start_account = config.general.start_account;
+        let initial_cursor = pending_start_account
+            .and_then(|acc| switch_accounts.iter().position(|&x| x == acc))
+            .unwrap_or(0);
         let auto_upgrade_config =
             crate::auto_upgrade::models::AutoUpgradeConfig::from(&config.upgrade);
         Self {
@@ -231,10 +263,10 @@ impl Bot {
             upgrade_interval: Duration::from_secs(300),
             village_diamond: None,
             switch_accounts,
-            account_cursor: 0,
+            account_cursor: initial_cursor,
             account_timers: HashMap::new(),
             just_switched_account: false,
-            needs_initial_account_switch,
+            pending_start_account,
         }
     }
 
@@ -464,18 +496,19 @@ impl Bot {
             return Ok(cont);
         }
 
-        // 2.5. Opsional: paksa pindah ke akun urutan pertama saat bot baru start
-        if self.needs_initial_account_switch && !self.switch_accounts.is_empty() {
-            let first_account = self.switch_accounts[0];
+        // 2.5. Opsional: pindah ke akun awal pilihan user (`start_account`) saat bot baru start
+        if let Some(start_account) = self.pending_start_account {
             tracing::info!(
                 "Initial account sync: switching ke akun awal #{} sebelum routine",
-                first_account
+                start_account
             );
-            crate::village::switch_account(self, first_account).await?;
-            self.account_cursor = 0;
+            crate::village::switch_account(self, start_account).await?;
+            if let Some(pos) = self.switch_accounts.iter().position(|&x| x == start_account) {
+                self.account_cursor = pos;
+            }
             self.needs_converge = true;
             self.village_diamond = None;
-            self.needs_initial_account_switch = false;
+            self.pending_start_account = None;
 
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
@@ -512,6 +545,11 @@ impl Bot {
 
         self.maybe_refresh_preview().await;
 
+        // 2.6. Pastikan kamera sudah zoomout & ter-center (ukur village) sebelum attack/routine
+        if let Some(cont) = self.ensure_converged().await? {
+            return Ok(cont);
+        }
+
         // 3. Attack / Search dulu (bila search.enabled) supaya loot langsung bisa dipakai upgrade
         let should_attack = self.config.search.enabled
             && self
@@ -533,34 +571,14 @@ impl Bot {
             }
         }
 
-        // 4. Collect resources (converge kamera dulu sebelum collect agar diamond akurat)
+        // 4. Collect resources (re-converge jika kamera di-reset setelah attack)
         let should_collect = self
             .last_collect
             .map(|t| t.elapsed() >= self.collect_interval)
             .unwrap_or(true);
         if should_collect {
-            if self.needs_converge {
-                self.set_telemetry_step("Converging camera");
-                tracing::info!("Menyesuaikan kamera desa (zoomout & center)...");
-                let res = converge_view(self, 6, 25, 0.9, 1.2, false).await?;
-                tracing::info!(
-                    "converge_view: success={} zoom={:.3} centered={} reason={}",
-                    res.success,
-                    res.zoom,
-                    res.centered,
-                    res.reason
-                );
-                if let Some(cont) = self.check_abort() {
-                    return Ok(cont);
-                }
-                if !res.scenery.is_empty() {
-                    if let Some((_, diamond)) = crate::village::scenery::get_scenery_ref(&res.scenery)
-                        .map(crate::village::scenery::resolve_ref_1080)
-                    {
-                        self.village_diamond = Some(diamond);
-                    }
-                }
-                self.needs_converge = false;
+            if let Some(cont) = self.ensure_converged().await? {
+                return Ok(cont);
             }
 
             self.set_telemetry_step("Collecting resources");
