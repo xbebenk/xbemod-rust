@@ -31,13 +31,11 @@ impl OcrFonts {
     }
 }
 
-/// Load all OCR fonts into an existing [`SymbolOcr`] instance.
+/// Load all OCR fonts under `assets/ocr_symbols` into an existing [`SymbolOcr`] instance.
 pub fn load_ocr_fonts_into(ocr: &mut SymbolOcr) -> Result<()> {
-    let fonts = OcrFonts::default();
-    ocr.load_font("coc-ms", &fonts.coc_ms)?;
-    ocr.load_font("coc-Builders", &fonts.coc_builders)?;
-    ocr.load_font("coc-upgrademenu-name", &fonts.coc_upgrademenu_name)?;
-    ocr.load_font("coc-upgrademenu-cost", &fonts.coc_upgrademenu_cost)?;
+    let base = PathBuf::from("assets").join("ocr_symbols");
+    let loaded = ocr.load_fonts_dir(&base)?;
+    tracing::debug!("Loaded {} OCR font folder(s) from {}", loaded, base.display());
     ocr.min_confidence = 0.60;
     Ok(())
 }
@@ -79,6 +77,7 @@ pub async fn setup_bot(
     bot.screen_cfg = CoCScreenConfig::default();
 
     bot.auto_upgrade_assets = AutoUpgradeAssets::load(Path::new("assets/templates/auto_upgrade"));
+    bot.attack_assets = xbemod_core::attack::AttackBarAssets::load(Path::new("assets/templates/attack_bar"));
     {
         let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
         load_ocr_fonts_into(&mut ocr)?;

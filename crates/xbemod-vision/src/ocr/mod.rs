@@ -155,6 +155,29 @@ impl SymbolOcr {
 		}
 	}
 
+    /// Load every font subdirectory inside `base_dir` (e.g. `assets/ocr_symbols`).
+    pub fn load_fonts_dir(&mut self, base_dir: &std::path::Path) -> Result<usize> {
+        if !base_dir.is_dir() {
+            return Err(XbeModError::NotFound(format!(
+                "ocr_symbols directory not found: {}",
+                base_dir.display()
+            )));
+        }
+        let mut count = 0usize;
+        for entry in std::fs::read_dir(base_dir).map_err(XbeModError::Io)? {
+            let entry = entry.map_err(XbeModError::Io)?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                self.load_font(name, &path)?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     pub fn load_font(
         &mut self,
         name: &str,
@@ -503,6 +526,94 @@ fn parse_symbol_char(stem: &str) -> char {
     }
 }
 
+/// Segment bright text (`max(R, G, B) >= threshold`, e.g. `230`) into tight-cropped
+/// white-on-black RGBA character PNGs for building `assets/ocr_symbols/<font>` templates.
+pub fn extract_glyph_crops(
+    image: &Image,
+    out_dir: &std::path::Path,
+    prefix: &str,
+    threshold: u8,
+) -> Result<usize> {
+    let gray = max_channel_gray(image);
+    let (w, h) = gray.dimensions();
+    if w == 0 || h == 0 {
+        return Ok(0);
+    }
+
+    // 1. Detect horizontal text lines (height >= 6)
+    let mut rows: Vec<(u32, u32)> = Vec::new();
+    let mut in_row = false;
+    let mut y_start = 0u32;
+    for y in 0..=h {
+        let active = y < h && (0..w).any(|x| gray.get_pixel(x, y).0[0] >= threshold);
+        if active && !in_row {
+            in_row = true;
+            y_start = y;
+        } else if !active && in_row {
+            in_row = false;
+            if y - y_start >= 6 {
+                rows.push((y_start, y));
+            }
+        }
+    }
+    if rows.is_empty() {
+        return Ok(0);
+    }
+
+    std::fs::create_dir_all(out_dir).map_err(XbeModError::Io)?;
+    let mut idx = 0usize;
+
+    // 2. Segment characters left -> right inside each row (width >= 2)
+    for (r_idx, (ry1, ry2)) in rows.into_iter().enumerate() {
+        let rh = ry2 - ry1;
+        let mut in_char = false;
+        let mut x_start = 0u32;
+        for x in 0..=w {
+            let active = x < w && (0..rh).any(|dy| gray.get_pixel(x, ry1 + dy).0[0] >= threshold);
+            if active && !in_char {
+                in_char = true;
+                x_start = x;
+            } else if !active && in_char {
+                in_char = false;
+                let cw = x - x_start;
+                if cw >= 2 {
+                    let mut min_dy = rh;
+                    let mut max_dy = 0u32;
+                    let mut found = false;
+                    for dy in 0..rh {
+                        if (0..cw).any(|dx| gray.get_pixel(x_start + dx, ry1 + dy).0[0] >= threshold)
+                        {
+                            found = true;
+                            min_dy = min_dy.min(dy);
+                            max_dy = max_dy.max(dy);
+                        }
+                    }
+                    if found {
+                        let ch_h = max_dy - min_dy + 1;
+                        let mut out =
+                            ImageBuf::from_pixel(cw, ch_h, image::Rgba([0, 0, 0, 255]));
+                        for dy in 0..ch_h {
+                            for dx in 0..cw {
+                                if gray.get_pixel(x_start + dx, ry1 + min_dy + dy).0[0]
+                                    >= threshold
+                                {
+                                    out.put_pixel(dx, dy, image::Rgba([255, 255, 255, 255]));
+                                }
+                            }
+                        }
+                        let fname = format!("{}_r{:02}_c{:03}.png", prefix, r_idx, idx);
+                        out.save(out_dir.join(fname))
+                            .map_err(|e| XbeModError::Image(e.to_string()))?;
+                        idx += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(idx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,5 +659,25 @@ mod tests {
         assert_eq!(parse_symbol_char("a+"), 'A');
         assert_eq!(parse_symbol_char("a+_2"), 'A');
         assert_eq!(parse_symbol_char("0"), '0');
+    }
+
+    #[test]
+    fn extract_glyph_crops_splits_two_chars() {
+        let mut img = image::ImageBuffer::from_pixel(20, 12, image::Rgba([0, 0, 0, 255]));
+        for y in 2..10 {
+            for x in 2..5 {
+                img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+            for x in 8..11 {
+                img.put_pixel(x, y, image::Rgba([250, 250, 250, 255]));
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("xbemod_glyph_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let n = extract_glyph_crops(&img, &dir, "test", 230).unwrap();
+        assert_eq!(n, 2);
+        assert!(dir.join("test_r00_c000.png").exists());
+        assert!(dir.join("test_r00_c001.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

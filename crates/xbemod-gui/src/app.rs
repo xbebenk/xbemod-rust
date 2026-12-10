@@ -29,6 +29,18 @@ pub struct LogEntry {
 }
 
 static GLOBAL_LOGS: OnceLock<Arc<Mutex<Vec<LogEntry>>>> = OnceLock::new();
+static LOG_LEVEL_HANDLER: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
+
+/// Register a callback from the binary crate to switch runtime tracing verbosity (e.g. DEBUG toggle).
+pub fn set_log_level_handler(handler: Box<dyn Fn(bool) + Send + Sync>) {
+    let _ = LOG_LEVEL_HANDLER.set(handler);
+}
+
+fn apply_runtime_debug_flag(enabled: bool) {
+    if let Some(cb) = LOG_LEVEL_HANDLER.get() {
+        cb(enabled);
+    }
+}
 
 /// Shared global log buffer connected to both GUI actions and `tracing` events.
 pub fn global_log_buffer() -> Arc<Mutex<Vec<LogEntry>>> {
@@ -58,19 +70,24 @@ pub fn push_global_log(level: &str, message: &str) {
     }
 }
 
+fn init_bot_ocr_only(bot: &mut Bot) -> anyhow::Result<()> {
+    let ocr_dir = std::path::Path::new("assets").join("ocr_symbols");
+    let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+    let loaded = ocr.load_fonts_dir(&ocr_dir)?;
+    tracing::debug!("Loaded {} OCR font folder(s) from {}", loaded, ocr_dir.display());
+    ocr.min_confidence = 0.60;
+    Ok(())
+}
+
 fn init_bot_assets(bot: &mut Bot) -> anyhow::Result<()> {
     let assets_dir = std::path::Path::new("assets");
     bot.auto_upgrade_assets = xbemod_core::auto_upgrade::assets::AutoUpgradeAssets::load(
         &assets_dir.join("templates").join("auto_upgrade"),
     );
-    let ocr_dir = assets_dir.join("ocr_symbols");
-    let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
-    ocr.load_font("coc-ms", &ocr_dir.join("coc-ms"))?;
-    ocr.load_font("coc-Builders", &ocr_dir.join("coc-Builders"))?;
-    ocr.load_font("coc-upgrademenu-name", &ocr_dir.join("coc-upgrademenu-name"))?;
-    ocr.load_font("coc-upgrademenu-cost", &ocr_dir.join("coc-upgrademenu-cost"))?;
-    ocr.min_confidence = 0.60;
-    Ok(())
+    bot.attack_assets = xbemod_core::attack::AttackBarAssets::load(
+        &assets_dir.join("templates").join("attack_bar"),
+    );
+    init_bot_ocr_only(bot)
 }
 
 /// Mutable UI state for the Emulator tab.
@@ -122,6 +139,7 @@ pub struct ConfigApp {
     pub config: BotConfig,
     pub active_tab: usize,
     pub running: bool,
+    pub stopping: bool,
     pub paused: bool,
     pub emu_hidden: bool,
     pub log_buffer: Arc<Mutex<Vec<LogEntry>>>,
@@ -252,6 +270,7 @@ impl ConfigApp {
             config,
             active_tab: NAV_DASHBOARD,
             running: false,
+            stopping: false,
             paused: false,
             emu_hidden: false,
             log_buffer: global_log_buffer(),
@@ -263,7 +282,7 @@ impl ConfigApp {
             log_show_info: true,
             log_show_warn: true,
             log_show_error: true,
-            log_show_debug: true,
+            log_show_debug: false,
             log_wrap: true,
             hovered_log_row: None,
             vision_status: String::new(),
@@ -292,6 +311,14 @@ impl ConfigApp {
     }
 
     fn add_log(&self, level: &str, message: &str) {
+        if message.starts_with("VisionTester") {
+            match level {
+                "ERROR" => tracing::error!("{}", message),
+                "WARN" => tracing::warn!("{}", message),
+                _ => tracing::info!("{}", message),
+            }
+            return;
+        }
         let mut buffer = self.log_buffer.lock().unwrap();
         let time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -384,8 +411,12 @@ impl ConfigApp {
         Ok(())
     }
 
-    /// Build a one-shot Bot (launch/foreground, shared folder, capture) for actions.
+    /// Build a lightweight one-shot Bot (no heavy template loading) for Vision Tester / village actions.
     fn make_action_bot(&mut self) -> anyhow::Result<Bot> {
+        self.make_action_bot_with(false, false)
+    }
+
+    fn make_action_bot_with(&mut self, load_ocr: bool, load_attack_bar: bool) -> anyhow::Result<Bot> {
         let profile = self.build_runtime_profile()?;
         let sess_cfg = self.session_config_from_gui();
 
@@ -394,7 +425,13 @@ impl ConfigApp {
         bot.package = session.package;
         bot.screenshot_path = session.screenshot_path;
         bot.screen_cfg = CoCScreenConfig::default();
-        init_bot_assets(&mut bot)?;
+        if load_ocr {
+            init_bot_ocr_only(&mut bot)?;
+        }
+        if load_attack_bar {
+            let dir = std::path::Path::new("assets").join("templates").join("attack_bar");
+            bot.attack_assets = xbemod_core::attack::AttackBarAssets::load(&dir);
+        }
         Ok(bot)
     }
 
@@ -516,19 +553,26 @@ impl eframe::App for ConfigApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.running {
-                            if widgets::cta_button(ui, icons::STOP, "Stop Bot", DANGER_SOLID)
-                                .clicked()
-                            {
-                                self.stop_bot();
-                            }
-                            let pause_clicked = if self.paused {
-                                widgets::cta_button(ui, icons::PLAY, "Resume", SUCCESS_SOLID)
-                                    .clicked()
+                            if self.stopping {
+                                ui.add_enabled(
+                                    false,
+                                    egui::Button::new(format!("{}  Stopping...", icons::STOP)),
+                                );
                             } else {
-                                ui.button(format!("{}  Pause", icons::PAUSE)).clicked()
-                            };
-                            if pause_clicked {
-                                self.toggle_pause_bot();
+                                if widgets::cta_button(ui, icons::STOP, "Stop Bot", DANGER_SOLID)
+                                    .clicked()
+                                {
+                                    self.stop_bot();
+                                }
+                                let pause_clicked = if self.paused {
+                                    widgets::cta_button(ui, icons::PLAY, "Resume", SUCCESS_SOLID)
+                                        .clicked()
+                                } else {
+                                    ui.button(format!("{}  Pause", icons::PAUSE)).clicked()
+                                };
+                                if pause_clicked {
+                                    self.toggle_pause_bot();
+                                }
                             }
                         } else if widgets::cta_button(ui, icons::PLAY, "Start Bot", SUCCESS_SOLID)
                             .clicked()
@@ -557,7 +601,9 @@ impl eframe::App for ConfigApp {
                             self.show_window = false;
                         }
 
-                        if self.running && self.paused {
+                        if self.running && self.stopping {
+                            widgets::status_badge(ui, "STOPPING", WARNING);
+                        } else if self.running && self.paused {
                             widgets::status_badge(ui, "PAUSED", WARNING);
                         } else if self.running {
                             widgets::status_badge(ui, "RUNNING", SUCCESS);
@@ -1292,7 +1338,8 @@ impl ConfigApp {
                     ui.add_enabled_ui(!s.running, |ui| {
                     ui.horizontal(|ui| {
                         if ui.button(format!("{}  Get Village Size", icons::SCAN)).clicked() {
-                            s.vision_status = match s.make_action_bot() {
+                            s.add_log("INFO", "VisionTester: running Get Village Size...");
+                            let msg = match s.make_action_bot() {
                                 Ok(mut b) => s
                                     .rt
                                     .block_on(async {
@@ -1307,9 +1354,12 @@ impl ConfigApp {
                                     .unwrap_or_else(|e| format!("error: {}", e)),
                                 Err(e) => format!("error: {}", e),
                             };
+                            s.add_log("INFO", &format!("VisionTester [Get Village Size]: {}", msg));
+                            s.vision_status = msg;
                         }
                         if ui.button(format!("{}  Find Stone", icons::CROSSHAIR)).clicked() {
-                            s.vision_status = match s.make_action_bot() {
+                            s.add_log("INFO", "VisionTester: running Find Stone...");
+                            let msg = match s.make_action_bot() {
                                 Ok(mut b) => s
                                     .rt
                                     .block_on(async {
@@ -1324,6 +1374,8 @@ impl ConfigApp {
                                     .unwrap_or_else(|e| format!("error: {}", e)),
                                 Err(e) => format!("error: {}", e),
                             };
+                            s.add_log("INFO", &format!("VisionTester [Find Stone]: {}", msg));
+                            s.vision_status = msg;
                         }
                     });
                     ui.add_space(4.0);
@@ -1336,7 +1388,8 @@ impl ConfigApp {
                         );
                         if ui.button(format!("{}  Find Tree", icons::TREE)).clicked() {
                             let code = s.vision_scenery.clone();
-                            s.vision_status = match s.make_action_bot() {
+                            s.add_log("INFO", &format!("VisionTester: running Find Tree ({})...", code));
+                            let msg = match s.make_action_bot() {
                                 Ok(mut b) => s
                                     .rt
                                     .block_on(async {
@@ -1351,6 +1404,8 @@ impl ConfigApp {
                                     .unwrap_or_else(|e| format!("error: {}", e)),
                                 Err(e) => format!("error: {}", e),
                             };
+                            s.add_log("INFO", &format!("VisionTester [Find Tree]: {}", msg));
+                            s.vision_status = msg;
                         }
                     });
                     });
@@ -1369,6 +1424,109 @@ impl ConfigApp {
                                 );
                             });
                     }
+                },
+            );
+
+            self.card_with_icon(
+                ui,
+                icons::SWORD,
+                "Attack & Search Calibration",
+                Some("Test loot OCR & AttackBar detection on AttackPage (saves overlays to Logs/attack_crops)"),
+                |s, ui| {
+                    ui.add_enabled_ui(!s.running, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(format!("{}  Test Enemy Loot OCR", icons::COINS)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Enemy Loot OCR...");
+                                s.vision_status = match s.make_action_bot_with(true, false) {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            if !b.screenshot_path.as_os_str().is_empty() {
+                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                            }
+                                            let img = b.capture.capture(None).await?;
+                                            let ocr = b.auto_upgrade_ocr.borrow();
+                                            let loot = xbemod_core::attack::read_enemy_loot(
+                                                &img,
+                                                &ocr,
+                                                &b.attack_roi,
+                                                true,
+                                            );
+                                            Ok::<String, anyhow::Error>(format!(
+                                                "Enemy Loot -> G:{} E:{} D:{} (ok={}) | saved Logs/attack_crops/enemy_loot_overlay.png",
+                                                loot.gold, loot.elixir, loot.dark, loot.ok
+                                            ))
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                s.add_log("INFO", &s.vision_status.clone());
+                            }
+
+                            if ui.button(format!("{}  Test Battle Loot OCR", icons::COINS)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Battle Loot OCR...");
+                                s.vision_status = match s.make_action_bot_with(true, false) {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            if !b.screenshot_path.as_os_str().is_empty() {
+                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                            }
+                                            let img = b.capture.capture(None).await?;
+                                            let ocr = b.auto_upgrade_ocr.borrow();
+                                            let loot = xbemod_core::attack::read_battle_loot(
+                                                &img,
+                                                &ocr,
+                                                &b.attack_roi,
+                                                true,
+                                            );
+                                            Ok::<String, anyhow::Error>(format!(
+                                                "Battle Loot -> G:{} E:{} D:{} (ok={}) | saved Logs/attack_crops/battle_loot_overlay.png",
+                                                loot.gold, loot.elixir, loot.dark, loot.ok
+                                            ))
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                s.add_log("INFO", &s.vision_status.clone());
+                            }
+
+                            if ui.button(format!("{}  Scan AttackBar", icons::SCAN)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Scan AttackBar...");
+                                s.vision_status = match s.make_action_bot_with(true, true) {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            if !b.screenshot_path.as_os_str().is_empty() {
+                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                            }
+                                            let img = b.capture.capture(None).await?;
+                                            let ocr = b.auto_upgrade_ocr.borrow();
+                                            let bar = xbemod_core::attack::scan_attack_bar(
+                                                &img,
+                                                &ocr,
+                                                &b.attack_roi,
+                                                &b.attack_assets,
+                                                true,
+                                            );
+                                            let desc: Vec<String> = bar
+                                                .slots
+                                                .iter()
+                                                .map(|sl| format!("[{}] {}x{}", sl.slot_index, sl.name, sl.amount))
+                                                .collect();
+                                            Ok::<String, anyhow::Error>(format!(
+                                                "AttackBar ({} slots): {} | saved Logs/attack_crops/attack_bar_overlay.png",
+                                                bar.slots.len(),
+                                                if desc.is_empty() { "<empty>".into() } else { desc.join(", ") }
+                                            ))
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                s.add_log("INFO", &s.vision_status.clone());
+                            }
+                        });
+                    });
                 },
             );
 
@@ -1447,12 +1605,14 @@ impl ConfigApp {
                         self.log_show_warn = true;
                         self.log_show_error = true;
                         self.log_show_debug = true;
+                        apply_runtime_debug_flag(true);
                     }
                     if widgets::subtab_pill(ui, "", "None", none_on).clicked() {
                         self.log_show_info = false;
                         self.log_show_warn = false;
                         self.log_show_error = false;
                         self.log_show_debug = false;
+                        apply_runtime_debug_flag(false);
                     }
                     if widgets::subtab_pill(ui, "", "INFO", self.log_show_info).clicked() {
                         self.log_show_info = !self.log_show_info;
@@ -1465,6 +1625,7 @@ impl ConfigApp {
                     }
                     if widgets::subtab_pill(ui, "", "DEBUG", self.log_show_debug).clicked() {
                         self.log_show_debug = !self.log_show_debug;
+                        apply_runtime_debug_flag(self.log_show_debug);
                     }
                     ui.separator();
                     if widgets::subtab_pill(ui, "", "Wrap", self.log_wrap).clicked() {
@@ -1760,6 +1921,7 @@ impl ConfigApp {
         self.emu.pending = true;
         self.emu.status = "Starting bot...".to_string();
         self.running = true;
+        self.stopping = false;
 
         let tx_prog = tx.clone();
         std::thread::spawn(move || {
@@ -1793,9 +1955,10 @@ impl ConfigApp {
         if let Some(c) = &self.bot_control {
             *c.lock().unwrap() = RunState::Stopped;
         }
-        self.running = false;
+        self.stopping = true;
         self.paused = false;
-        self.add_log("INFO", "Stop requested.");
+        self.emu.status = "Stopping bot...".to_string();
+        self.add_log("INFO", "Stop requested (waiting for active step to exit)...");
     }
 
     fn emu_detect(&mut self, paths: &MuMuPaths) {
@@ -1843,6 +2006,7 @@ impl ConfigApp {
                     } else {
                         if msg == "Bot stopped." || msg.starts_with("Error") {
                             self.running = false;
+                            self.stopping = false;
                             self.paused = false;
                         }
                         if msg.starts_with("Error") {
@@ -1860,6 +2024,7 @@ impl ConfigApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.running = false;
+                    self.stopping = false;
                     self.paused = false;
                     self.emu.status = "Background task ended unexpectedly.".to_string();
                     self.emu.pending = false;
@@ -2215,6 +2380,7 @@ mod tests {
             config,
             active_tab: NAV_DASHBOARD,
             running: false,
+            stopping: false,
             paused: false,
             emu_hidden: false,
             log_buffer: global_log_buffer(),
@@ -2226,7 +2392,7 @@ mod tests {
             log_show_info: true,
             log_show_warn: true,
             log_show_error: true,
-            log_show_debug: true,
+            log_show_debug: false,
             log_wrap: true,
             hovered_log_row: None,
             vision_status: String::new(),

@@ -3,12 +3,20 @@
 //! Parses the xbebenkMod CSV format (see CSV\Attack\xbebenkMod-EdragLoon.csv).
 //! Sections: NOTE, TRAIN, REDLN/DRPLN, CCREQ, SIDE, SIDEB, MAKE, DROP, WAIT.
 
-use xbemod_common::{Result, XbeModError};
 use std::collections::HashMap;
 use std::path::Path;
+use xbemod_common::{Result, XbeModError};
+
+/// Ordered execution step in a CSV attack script.
+#[derive(Debug, Clone)]
+pub enum CsvStep {
+    Make(MakeCommand),
+    Drop(DropCommand),
+    Wait(WaitCommand),
+}
 
 /// Parsed CSV attack script.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AttackCsv {
     pub notes: Vec<String>,
     pub train: TrainConfig,
@@ -19,22 +27,8 @@ pub struct AttackCsv {
     pub make: Vec<MakeCommand>,
     pub drop: Vec<DropCommand>,
     pub wait: Vec<WaitCommand>,
-}
-
-impl Default for AttackCsv {
-    fn default() -> Self {
-        Self {
-            notes: Vec::new(),
-            train: TrainConfig::default(),
-            redln_drpln: RedLineConfig::default(),
-            ccreq: CCRequestConfig::default(),
-            side: SideConfig::default(),
-            sideb: SideBuildingConfig::default(),
-            make: Vec::new(),
-            drop: Vec::new(),
-            wait: Vec::new(),
-        }
-    }
+    /// Preserves exact line order across MAKE, DROP, and WAIT directives.
+    pub steps: Vec<CsvStep>,
 }
 
 /// TRAIN section: troop/spell/hero counts per Town Hall level.
@@ -131,8 +125,7 @@ pub struct WaitCommand {
 
 /// Parse a CSV attack file from a Path.
 pub fn parse_attack_csv(path: &Path) -> Result<AttackCsv> {
-    let contents = std::fs::read_to_string(path)
-        .map_err(|e| XbeModError::Io(e))?;
+    let contents = std::fs::read_to_string(path).map_err(XbeModError::Io)?;
     parse_attack_csv_str(&contents)
 }
 
@@ -142,7 +135,7 @@ pub fn parse_attack_csv_str(contents: &str) -> Result<AttackCsv> {
 
     for line in contents.lines() {
         let line = line.trim();
-        if line.is_empty() {
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
 
@@ -150,19 +143,34 @@ pub fn parse_attack_csv_str(contents: &str) -> Result<AttackCsv> {
         if parts.len() < 2 {
             continue;
         }
-        let tag = parts[0].trim();
+        let tag = parts[0].trim().to_ascii_uppercase();
         let rest = parts[1];
 
-        match tag {
+        match tag.as_str() {
             "NOTE" => {
                 csv.notes.push(rest.trim().to_string());
             }
             "TRAIN" => parse_train_line(rest, &mut csv.train)?,
+            "REDLN" => parse_redline_line(rest, &mut csv.redln_drpln.redln),
+            "DRPLN" => parse_redline_line(rest, &mut csv.redln_drpln.drpln),
             "CCREQ" => parse_ccreq_line(rest, &mut csv.ccreq)?,
             "SIDE" => parse_side_line(rest, &mut csv.side)?,
-            "MAKE" => csv.make.push(parse_make_line(rest)?),
-            "DROP" => csv.drop.push(parse_drop_line(rest)?),
-            "WAIT" => csv.wait.push(parse_wait_line(rest)?),
+            "SIDEB" => parse_sideb_line(rest, &mut csv.sideb),
+            "MAKE" => {
+                let cmd = parse_make_line(rest)?;
+                csv.make.push(cmd.clone());
+                csv.steps.push(CsvStep::Make(cmd));
+            }
+            "DROP" => {
+                let cmd = parse_drop_line(rest)?;
+                csv.drop.push(cmd.clone());
+                csv.steps.push(CsvStep::Drop(cmd));
+            }
+            "WAIT" => {
+                let cmd = parse_wait_line(rest)?;
+                csv.wait.push(cmd.clone());
+                csv.steps.push(CsvStep::Wait(cmd));
+            }
             _ => {}
         }
     }
@@ -188,6 +196,16 @@ fn parse_train_line(rest: &str, train: &mut TrainConfig) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn parse_redline_line(rest: &str, out: &mut HashMap<String, u32>) {
+    let fields: Vec<&str> = rest.split('|').collect();
+    for (i, field) in fields.iter().enumerate() {
+        let val: u32 = field.trim().parse().unwrap_or(0);
+        if val > 0 {
+            out.insert(format!("TH{}", i + 1), val);
+        }
+    }
 }
 
 fn parse_ccreq_line(rest: &str, ccreq: &mut CCRequestConfig) -> Result<()> {
@@ -218,36 +236,63 @@ fn parse_side_line(rest: &str, side: &mut SideConfig) -> Result<()> {
     Ok(())
 }
 
+fn parse_sideb_line(rest: &str, sideb: &mut SideBuildingConfig) {
+    let fields: Vec<&str> = rest.split('|').collect();
+    if fields.len() < 2 {
+        return;
+    }
+    let key = fields[0].trim().to_string();
+    let list: Vec<String> = fields[1..]
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !key.is_empty() && !list.is_empty() {
+        sideb.priorities.insert(key, list);
+    }
+}
+
+fn opt_field(fields: &[&str], idx: usize) -> Option<String> {
+    fields
+        .get(idx)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn parse_make_line(rest: &str) -> Result<MakeCommand> {
     let fields: Vec<&str> = rest.split('|').collect();
     Ok(MakeCommand {
-        vector: fields.get(0).and_then(|s| s.trim().chars().next()).unwrap_or('Q'),
+        vector: fields
+            .first()
+            .and_then(|s| s.trim().chars().next())
+            .unwrap_or('Q'),
         side: fields.get(1).unwrap_or(&"").trim().to_string(),
         drop_points: fields.get(2).unwrap_or(&"0").trim().parse().unwrap_or(0),
         add_tiles: fields.get(3).unwrap_or(&"0").trim().parse().unwrap_or(0),
         versus: fields.get(4).unwrap_or(&"").trim().to_string(),
         random_x: fields.get(5).unwrap_or(&"0").trim().parse().unwrap_or(0),
         random_y: fields.get(6).unwrap_or(&"0").trim().parse().unwrap_or(0),
-        target_building: None,
+        target_building: opt_field(&fields, 7),
     })
 }
 
 fn parse_drop_line(rest: &str) -> Result<DropCommand> {
     let fields: Vec<&str> = rest.split('|').collect();
     Ok(DropCommand {
-        vector: fields.get(0).unwrap_or(&"").trim().to_string(),
+        vector: fields.first().unwrap_or(&"").trim().to_string(),
         index: fields.get(1).unwrap_or(&"0").trim().to_string(),
         qty_per_vector: fields.get(2).unwrap_or(&"0").trim().parse().unwrap_or(0),
         troop_name: fields.get(3).unwrap_or(&"").trim().to_string(),
         delay_drop: fields.get(4).unwrap_or(&"0").trim().to_string(),
         delay_change: fields.get(5).unwrap_or(&"0").trim().to_string(),
         sleep_after: fields.get(6).unwrap_or(&"0").trim().to_string(),
-        target_building: None,
+        target_building: opt_field(&fields, 7),
     })
 }
 
 fn parse_wait_line(rest: &str) -> Result<WaitCommand> {
-    let ms: u32 = rest.trim().parse().unwrap_or(0);
+    let first = rest.split('|').next().unwrap_or("").trim();
+    let ms: u32 = first.parse().unwrap_or(0);
     Ok(WaitCommand { ms })
 }
 
@@ -256,11 +301,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_simple_csv() {
-        let contents = "NOTE  |Test note\nTRAIN |EDrag|0|0|0|0|0|0|0|7|7|8|\nWAIT |6000\n";
+    fn parse_simple_csv_preserves_order() {
+        let contents = "\
+NOTE  |Test note
+TRAIN |EDrag|0|0|0|0|0|0|0|7|7|8|
+SIDE  |0|0|0|0|0|0|0|FRONT-LEFT|
+MAKE  |A|FRONT-LEFT|5|1|EXT-INT|5|5|EAGLE|
+DROP  |A|1-5|1|EDrag|50-70|200|500||
+WAIT  |6000|
+";
         let csv = parse_attack_csv_str(contents).unwrap();
         assert_eq!(csv.notes.len(), 1);
+        assert_eq!(csv.side.forced_side, "FRONT-LEFT");
+        assert_eq!(csv.make.len(), 1);
+        assert_eq!(csv.make[0].target_building.as_deref(), Some("EAGLE"));
+        assert_eq!(csv.drop.len(), 1);
         assert_eq!(csv.wait.len(), 1);
         assert_eq!(csv.wait[0].ms, 6000);
+        assert_eq!(csv.steps.len(), 3);
+        assert!(matches!(csv.steps[0], CsvStep::Make(_)));
+        assert!(matches!(csv.steps[1], CsvStep::Drop(_)));
+        assert!(matches!(csv.steps[2], CsvStep::Wait(_)));
     }
 }

@@ -1,0 +1,477 @@
+//! Attack bar scanner (Rust port of AutoIt `GetAttackBar` / `PrepareAttack`).
+//!
+//! Scans the bottom unit bar on `AttackPage`, classifies Troops, Spells, Heroes,
+//! Siege Machines, and Clan Castle, reads quantities (`xN`), and records header
+//! pixels for live remaining-troop checks.
+
+use crate::attack::models::{AttackBar, AttackSlot, UnitKind};
+use crate::attack::roi::{AttackRoiConfig, OcrRegion};
+use crate::helpers::pixels::draw_rect;
+use image::Rgba;
+use std::collections::HashMap;
+use std::path::Path;
+use xbemod_vision::{ColorAnalyzer, Image, ImageBuf, SymbolOcr, Template, TemplateMatcher};
+
+/// Loaded templates for scanning the battle attack bar.
+#[derive(Default)]
+pub struct AttackBarAssets {
+    pub units: HashMap<String, Template>,
+    pub amount_x: Vec<(String, Template)>,
+}
+
+impl AttackBarAssets {
+    /// Load all `.png` unit templates and `AmountX*.png` prefix templates from `dir`.
+    /// Missing directory or files log a warning and do not panic.
+    pub fn load(dir: &Path) -> Self {
+        let mut out = Self::default();
+        if !dir.is_dir() {
+            tracing::warn!(
+                "attack_bar: folder template {} belum ada (buat & isi PNG unit untuk scan bar)",
+                dir.display()
+            );
+            return out;
+        }
+
+        let entries = match std::fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!("attack_bar: gagal baca {}: {}", dir.display(), e);
+                return out;
+            }
+        };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("png") {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            if stem.is_empty() {
+                continue;
+            }
+            match Template::load(&path) {
+                Ok(t) => {
+                    if stem.starts_with("AmountX") {
+                        out.amount_x.push((stem, t));
+                    } else {
+                        out.units.insert(stem, t);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("attack_bar: gagal muat {}: {}", path.display(), e);
+                }
+            }
+        }
+
+        tracing::info!(
+            "attack_bar: loaded {} unit templates, {} AmountX templates dari {}",
+            out.units.len(),
+            out.amount_x.len(),
+            dir.display()
+        );
+        out
+    }
+}
+
+/// Normalize variant suffixes (e.g. `Barbarian+`, `King_2` -> `Barbarian`, `King`).
+fn canonical_unit_name(stem: &str) -> &str {
+    let base = stem.split('_').next().unwrap_or(stem);
+    base.trim_end_matches('+')
+}
+
+/// Classify a unit stem into Troop / Spell / Hero / Siege / ClanCastle.
+pub fn classify_unit(stem: &str) -> UnitKind {
+    let name = canonical_unit_name(stem);
+    if matches!(
+        name,
+        "King" | "Queen" | "Warden" | "Champion" | "MinionP" | "Duke"
+    ) {
+        return UnitKind::Hero;
+    }
+    if name == "Castle" {
+        return UnitKind::ClanCastle;
+    }
+    if matches!(
+        name,
+        "WallW" | "BattleB" | "StoneS" | "SiegeB" | "LogL" | "FlameF" | "BattleD" | "TroopL" | "SkyW"
+    ) {
+        return UnitKind::Siege;
+    }
+    if name.ends_with("Spell") || name.contains("Spell") {
+        return UnitKind::Spell;
+    }
+    UnitKind::Troop
+}
+
+fn crop_safe(img: &Image, r: OcrRegion) -> ImageBuf {
+    let iw = img.width() as i32;
+    let ih = img.height() as i32;
+    let x = r.0.clamp(0, (iw - 1).max(0)) as u32;
+    let y = r.1.clamp(0, (ih - 1).max(0)) as u32;
+    let w = (r.2 as i32).min(iw - x as i32).max(1) as u32;
+    let h = (r.3 as i32).min(ih - y as i32).max(1) as u32;
+    image::imageops::crop_imm(img, x, y, w, h).to_image()
+}
+
+/// Keep only near-white pixels (`min(R,G,B) >= min_rgb`) and zero out cyan/blue card highlights.
+fn isolate_white_digits(img: &Image, min_rgb: u8) -> ImageBuf {
+    let (w, h) = img.dimensions();
+    let mut out = ImageBuf::from_pixel(w, h, Rgba([0, 0, 0, 255]));
+    for (x, y, p) in img.enumerate_pixels() {
+        let min_c = p[0].min(p[1]).min(p[2]);
+        if min_c >= min_rgb {
+            out.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+        }
+    }
+    out
+}
+
+fn ocr_slot_amount(
+    img: &Image,
+    ocr: &SymbolOcr,
+    region: OcrRegion,
+    font: &str,
+    debug_crop_name: Option<&str>,
+) -> u32 {
+    let raw_crop = crop_safe(img, region);
+    let crop = isolate_white_digits(&raw_crop, 200);
+    if let Some(fname) = debug_crop_name {
+        let dir = Path::new("Logs").join("attack_crops");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = raw_crop.save(dir.join(fname));
+        let stem = Path::new(fname)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("qty");
+        let _ = xbemod_vision::ocr::extract_glyph_crops(
+            &crop,
+            &dir.join("glyphs"),
+            stem,
+            230,
+        );
+    }
+    let active_font = if ocr.fonts.contains_key(font) {
+        font
+    } else {
+        tracing::warn!("attack_bar: font '{}' belum ada, fallback ke 'coc-ms'", font);
+        "coc-ms"
+    };
+    match ocr.recognize(&crop, active_font) {
+        Ok(res) => {
+            let digits: String = res.text.chars().filter(|c| c.is_ascii_digit()).collect();
+            let val: u32 = digits.parse().unwrap_or(0);
+            let out = if val == 111 { 10 } else { val };
+            if debug_crop_name.is_some() {
+                tracing::info!(
+                    "attack_bar OCR {:?} font={} raw={:?} -> {} (conf={:.2})",
+                    region,
+                    font,
+                    res.text,
+                    out,
+                    res.confidence
+                );
+            }
+            out
+        }
+        Err(e) => {
+            tracing::warn!("attack_bar: OCR count error ({}): {}", font, e);
+            0
+        }
+    }
+}
+
+/// Scan the bottom attack bar on `AttackPage`, returning slots sorted left-to-right.
+pub fn scan_attack_bar(
+    screen: &Image,
+    ocr: &SymbolOcr,
+    roi: &AttackRoiConfig,
+    assets: &AttackBarAssets,
+    save_debug: bool,
+) -> AttackBar {
+    if assets.units.is_empty() {
+        tracing::warn!(
+            "scan_attack_bar: tidak ada template unit di {:?}",
+            roi.attack_bar_templates_dir
+        );
+        return AttackBar::default();
+    }
+
+    let unit_matcher = TemplateMatcher {
+        min_confidence: roi.bar_min_confidence,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+
+    // 1. Precompute integral image 1x saja untuk bar_region, lalu match semua template unit.
+    let Some(bar_cache) = TemplateMatcher::prepare_region_cache(screen, roi.bar_region) else {
+        tracing::warn!("scan_attack_bar: bar_region {:?} tidak valid", roi.bar_region);
+        return AttackBar::default();
+    };
+
+    let unit_list: Vec<(&String, &Template)> = assets.units.iter().collect();
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(unit_list.len().max(1));
+    let chunk_size = (unit_list.len() + threads - 1) / threads;
+
+    let mut raw_hits: Vec<(String, i32, i32, u32, u32, f32)> = Vec::new();
+    let matcher_ref = &unit_matcher;
+    let cache_ref = &bar_cache;
+    std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(threads);
+        for chunk in unit_list.chunks(chunk_size.max(1)) {
+            handles.push(s.spawn(move || {
+                let mut local = Vec::new();
+                for &(stem, tmpl) in chunk {
+                    for m in matcher_ref.find_all_cached(cache_ref, tmpl) {
+                        let (cx, cy) = m.center();
+                        local.push((
+                            canonical_unit_name(stem).to_string(),
+                            cx,
+                            cy,
+                            m.w,
+                            m.h,
+                            m.confidence,
+                        ));
+                    }
+                }
+                local
+            }));
+        }
+        for h in handles {
+            if let Ok(local) = h.join() {
+                raw_hits.extend(local);
+            }
+        }
+    });
+
+    let x_matcher = TemplateMatcher {
+        min_confidence: roi.amount_x_min_confidence,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+
+    // 2. Untuk Troop/Spell, validasi AmountX dulu SEBELUM deduplikasi agar false-match tanpa 'x'
+    //    tidak menggeser Hero/CC yang berdekatan.
+    let mut validated: Vec<(String, i32, i32, u32, u32, f32, Option<(i32, i32, f32)>)> =
+        Vec::with_capacity(raw_hits.len());
+    for (name, cx, cy, mw, mh, conf) in raw_hits {
+        let kind = classify_unit(&name);
+        if kind.is_special() {
+            validated.push((name, cx, cy, mw, mh, conf, None));
+            continue;
+        }
+        let search_bounds = (
+            (cx - 40).max(0),
+            roi.amount_x_y_bounds.0,
+            (cx + 45).min(screen.width() as i32),
+            roi.amount_x_y_bounds.1,
+        );
+        let mut found_x: Option<(i32, i32, f32)> = None;
+        if let Some(x_cache) = TemplateMatcher::prepare_region_cache(screen, search_bounds) {
+            for (_, x_tmpl) in &assets.amount_x {
+                if let Some(xm) = x_matcher.find_best_cached(&x_cache, x_tmpl) {
+                    if found_x.map_or(true, |prev| xm.confidence > prev.2) {
+                        found_x = Some((xm.x + xm.w as i32, xm.y, xm.confidence));
+                    }
+                }
+            }
+        }
+        if found_x.is_none() && !assets.amount_x.is_empty() {
+            tracing::debug!(
+                "attack_bar: abaikan kandidat {} di ({},{}) conf={:.2} karena AmountX tidak ada",
+                name,
+                cx,
+                cy,
+                conf
+            );
+            continue;
+        }
+        validated.push((name, cx, cy, mw, mh, conf, found_x));
+    }
+
+    // 3. Deduplikasi per kolom X (confidence desc), lalu urutkan X asc.
+    let dedup_x = roi.slot_dedup_x.max(48);
+    validated.sort_by(|a, b| b.5.total_cmp(&a.5));
+    let mut deduped: Vec<(String, i32, i32, u32, u32, f32, Option<(i32, i32, f32)>)> = Vec::new();
+    for hit in validated {
+        let overlaps = deduped.iter().any(|k| (k.1 - hit.1).abs() < dedup_x);
+        if !overlaps {
+            deduped.push(hit);
+        }
+    }
+    deduped.sort_by_key(|h| h.1);
+
+    let analyzer = ColorAnalyzer::new();
+
+    let mut overlay = if save_debug { Some(screen.clone()) } else { None };
+    let mut slots = Vec::with_capacity(deduped.len());
+
+    for (idx, (name, cx, cy, mw, mh, conf, found_x)) in deduped.into_iter().enumerate() {
+        let kind = classify_unit(&name);
+
+        let (amount, ocr_x, ocr_y, header_pos) = if kind.is_special() {
+            let hx = cx + roi.special_header_pixel.0;
+            let hy = roi.special_header_pixel.1;
+            (1u32, cx, cy, (hx, hy))
+        } else {
+            let (crop_region, anchor_x) = if let Some((ax, ay, xconf)) = found_x {
+                if save_debug {
+                    tracing::info!(
+                        "attack_bar[{} {}]: AmountX match at x={} y={} conf={:.2}",
+                        idx,
+                        name,
+                        ax,
+                        ay,
+                        xconf
+                    );
+                }
+                let r = (
+                    ax + roi.amount_after_x_crop.0,
+                    roi.amount_after_x_crop.1,
+                    roi.amount_after_x_crop.2,
+                    roi.amount_after_x_crop.3,
+                );
+                (r, ax)
+            } else {
+                let r = (
+                    cx + roi.amount_fallback_crop.0,
+                    roi.amount_fallback_crop.1,
+                    roi.amount_fallback_crop.2,
+                    roi.amount_fallback_crop.3,
+                );
+                (r, cx)
+            };
+
+            let crop_fname = save_debug.then(|| format!("bar_slot_{}_{}_qty.png", idx, name));
+            let qty = ocr_slot_amount(
+                screen,
+                ocr,
+                crop_region,
+                &roi.bar_font,
+                crop_fname.as_deref(),
+            )
+            .max(1);
+            if let Some(ov) = overlay.as_mut() {
+                draw_rect(
+                    ov,
+                    crop_region.0,
+                    crop_region.1,
+                    crop_region.2,
+                    crop_region.3,
+                    (0, 220, 255, 255),
+                    1,
+                );
+            }
+            let hx = anchor_x + roi.normal_header_pixel.0;
+            let hy = roi.normal_header_pixel.1;
+            (qty, crop_region.0, crop_region.1, (hx, hy))
+        };
+
+        let header_pixel = if header_pos.0 >= 0 && header_pos.1 >= 0 {
+            analyzer
+                .pixel_color(screen, header_pos.0 as u32, header_pos.1 as u32)
+                .map(|c| (header_pos.0 as u32, header_pos.1 as u32, c))
+        } else {
+            None
+        };
+
+        if let Some(ov) = overlay.as_mut() {
+            draw_rect(
+                ov,
+                cx - (mw as i32) / 2,
+                cy - (mh as i32) / 2,
+                mw,
+                mh,
+                (0, 255, 0, 255),
+                2,
+            );
+        }
+
+        tracing::info!(
+            "AttackBar[{}]: {} ({:?}) x{} at ({},{}) conf={:.2}",
+            idx,
+            name,
+            kind,
+            amount,
+            cx,
+            cy,
+            conf
+        );
+
+        slots.push(AttackSlot {
+            slot_index: idx,
+            name,
+            kind,
+            amount,
+            tap_x: cx,
+            tap_y: cy,
+            ocr_x,
+            ocr_y,
+            header_pixel,
+        });
+    }
+
+    if let Some(ov) = overlay {
+        let dir = Path::new("Logs").join("attack_crops");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = ov.save(dir.join("attack_bar_overlay.png"));
+    }
+
+    AttackBar { slots }
+}
+
+/// Re-check remaining units in the attack bar (Rust port of AutoIt `$bRemaining = True`).
+pub fn refresh_remaining_bar(
+    screen: &Image,
+    bar: &mut AttackBar,
+    ocr: &SymbolOcr,
+    roi: &AttackRoiConfig,
+) {
+    let analyzer = ColorAnalyzer::new();
+    for slot in &mut bar.slots {
+        if slot.amount == 0 {
+            continue;
+        }
+        let Some((hx, hy, expected_color)) = slot.header_pixel else {
+            continue;
+        };
+        let still_active = analyzer.color_at(screen, hx, hy, expected_color, roi.header_tolerance);
+        if !still_active {
+            slot.amount = 0;
+            continue;
+        }
+        if !slot.kind.is_special() {
+            let r = (
+                slot.ocr_x,
+                slot.ocr_y,
+                roi.amount_after_x_crop.2,
+                roi.amount_after_x_crop.3,
+            );
+            let rem = ocr_slot_amount(screen, ocr, r, &roi.bar_font, None);
+            if rem > 0 && rem <= slot.amount {
+                slot.amount = rem;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_units_correctly() {
+        assert_eq!(classify_unit("King"), UnitKind::Hero);
+        assert_eq!(classify_unit("Duke+"), UnitKind::Hero);
+        assert_eq!(classify_unit("Castle"), UnitKind::ClanCastle);
+        assert_eq!(classify_unit("LogL"), UnitKind::Siege);
+        assert_eq!(classify_unit("LSpell_2"), UnitKind::Spell);
+        assert_eq!(classify_unit("EDrag"), UnitKind::Troop);
+    }
+}

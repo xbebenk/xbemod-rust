@@ -43,3 +43,6 @@ codegen-units = 1
 panic = "abort"
 strip = true
 opt-level = 3
+
+[profile.dev.package.xbemod-vision]
+opt-level = 3
