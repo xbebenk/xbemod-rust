@@ -1,4 +1,4 @@
-﻿//! xbeMod - Clash of Clans bot main binary.
+//! xbeMod - Clash of Clans bot main binary.
 //!
 //! Usage:
 //!   xbemod list-instances
@@ -20,7 +20,8 @@ use xbemod_common::{list_profiles, Profile};
 use xbemod_core::village::collect_resources;
 use xbemod_core::village::objects::{find_stone, find_tree};
 use xbemod_core::village::report::{run_village_report, VillageConfig};
-use xbemod_core::village::size::get_village_size;
+use xbemod_core::village::scenery::ScanScope;
+use xbemod_core::village::size::get_village_size_with_scope;
 use xbemod_core::village::view::converge_view;
 use xbemod_core::{CoCScreenConfig, RunState};
 use xbemod_emulator::{
@@ -133,6 +134,9 @@ enum Commands {
     /// Capture the main screen and measure the village size (zoom + scenery).
     #[command(name = "getvillagesize")]
     GetVillageSize,
+    /// Capture the main screen and measure the village size across all sceneries.
+    #[command(name = "getvillagesizeall")]
+    GetVillageSizeAll,
     /// Capture the main screen and locate the stone (scenery detection).
     #[command(name = "findstone")]
     FindStone,
@@ -159,6 +163,16 @@ enum Commands {
         /// Account number (1-16).
         account_number: u32,
     },
+    /// Test reading enemy/battle loot OCR on AttackPage (saves debug crops).
+    #[command(name = "test-loot-ocr")]
+    TestLootOcr {
+        /// Read battle remaining loot regions instead of scouting regions.
+        #[arg(long)]
+        battle: bool,
+    },
+    /// Scan the bottom attack bar on AttackPage (saves debug overlay).
+    #[command(name = "test-attack-bar")]
+    TestAttackBar,
 }
 
 /// Hanya membuat Tokio runtime untuk subcommand async agar GUI & perintah sync
@@ -171,7 +185,21 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     let file_appender = rolling::daily("Logs", "xbemod.log");
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let has_rust_log = std::env::var_os("RUST_LOG").is_some();
+    let initial_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let (filter_layer, reload_handle) = tracing_subscriber::reload::Layer::new(initial_filter);
+    if !has_rust_log {
+        xbemod_gui::set_log_level_handler(Box::new(move |debug_on| {
+            let spec = if debug_on {
+                "info,xbemod=debug,xbemod_core=debug,xbemod_vision=debug,xbemod_emulator=debug"
+            } else {
+                "info"
+            };
+            if let Ok(next) = EnvFilter::try_new(spec) {
+                let _ = reload_handle.reload(next);
+            }
+        }));
+    }
     struct GuiLogVisitor(String);
     impl tracing::field::Visit for GuiLogVisitor {
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
@@ -208,7 +236,7 @@ fn main() -> Result<()> {
     }
 
     tracing_subscriber::registry()
-        .with(filter)
+        .with(filter_layer)
         .with(fmt::layer().with_writer(io::stdout))
         .with(fmt::layer().with_writer(file_appender).with_ansi(false))
         .with(GuiLogLayer)
@@ -281,7 +309,10 @@ fn main() -> Result<()> {
             args,
         )),
         Commands::GetVillageSize => {
-            block_on_async(get_village_size_cmd(cli.profile, cli.profiles_dir, cli.instance))
+            block_on_async(get_village_size_cmd(cli.profile, cli.profiles_dir, cli.instance, ScanScope::HomeVillage))
+        }
+        Commands::GetVillageSizeAll => {
+            block_on_async(get_village_size_cmd(cli.profile, cli.profiles_dir, cli.instance, ScanScope::AllSceneries))
         }
         Commands::FindStone => {
             block_on_async(find_stone_cmd(cli.profile, cli.profiles_dir, cli.instance))
@@ -310,6 +341,17 @@ fn main() -> Result<()> {
             cli.profiles_dir,
             cli.instance,
             account_number,
+        )),
+        Commands::TestLootOcr { battle } => block_on_async(test_loot_ocr_cmd(
+            cli.profile,
+            cli.profiles_dir,
+            cli.instance,
+            battle,
+        )),
+        Commands::TestAttackBar => block_on_async(test_attack_bar_cmd(
+            cli.profile,
+            cli.profiles_dir,
+            cli.instance,
         )),
     }
 }
@@ -768,16 +810,17 @@ async fn get_village_size_cmd(
     profile_name: String,
     profiles_dir: PathBuf,
     instance_override: Option<String>,
+    scope: ScanScope,
 ) -> Result<()> {
     let screen = crate::setup::capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
-    let vs = get_village_size(&screen);
+    let vs = get_village_size_with_scope(&screen, scope);
     if vs.scenery.is_empty() {
         println!("getvillagesize: no stone found (scenery unknown)");
         return Ok(());
     }
     println!(
-        "village size: size={:.2} zoom={:.3} scenery={} stone={:?} tree={:?}",
-        vs.size, vs.zoom, vs.scenery, vs.stone, vs.tree
+        "village size: size={:.2} zoom={:.3} scenery={} diamond={:?} stone={:?} tree={:?}",
+        vs.size, vs.zoom, vs.scenery, vs.diamond, vs.stone, vs.tree
     );
     Ok(())
 }
@@ -889,6 +932,58 @@ async fn switch_account_cmd(
     let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
     xbemod_core::village::switch_account(&mut bot, account_number).await?;
     println!("Switched to account {}.", account_number);
+    Ok(())
+}
+
+async fn test_loot_ocr_cmd(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+    battle: bool,
+) -> Result<()> {
+    let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
+    bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    let screen = bot.capture.capture(None).await?;
+    let ocr = bot.auto_upgrade_ocr.borrow();
+    let loot = if battle {
+        xbemod_core::attack::read_battle_loot(&screen, &ocr, &bot.attack_roi, true)
+    } else {
+        xbemod_core::attack::read_enemy_loot(&screen, &ocr, &bot.attack_roi, true)
+    };
+    println!(
+        "{} loot: [G] {} [E] {} [D] {} (ok={}) -> saved Logs/attack_crops/",
+        if battle { "Battle" } else { "Enemy" },
+        loot.gold,
+        loot.elixir,
+        loot.dark,
+        loot.ok
+    );
+    Ok(())
+}
+
+async fn test_attack_bar_cmd(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+) -> Result<()> {
+    let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
+    bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    let screen = bot.capture.capture(None).await?;
+    let ocr = bot.auto_upgrade_ocr.borrow();
+    let bar = xbemod_core::attack::scan_attack_bar(
+        &screen,
+        &ocr,
+        &bot.attack_roi,
+        &bot.attack_assets,
+        true,
+    );
+    println!("AttackBar detected {} slot(s) -> saved Logs/attack_crops/attack_bar_overlay.png", bar.slots.len());
+    for slot in &bar.slots {
+        println!(
+            "  [{}] {} ({:?}) x{} tap=({},{}) ocr=({},{})",
+            slot.slot_index, slot.name, slot.kind, slot.amount, slot.tap_x, slot.tap_y, slot.ocr_x, slot.ocr_y
+        );
+    }
     Ok(())
 }
 

@@ -41,7 +41,7 @@ pub const VILLAGE_REF_SIZE: &[SceneryRef] = &[
     SceneryRef { code: "RY", name: "Royal", stone2tree_dist: 610.20, diamond_left: 57, diamond_right: 799, diamond_top: 48, diamond_bottom: 603, calibrated_1080: false },
     SceneryRef { code: "SM", name: "Summer", stone2tree_dist: 576.93, diamond_left: 82, diamond_right: 788, diamond_top: 52, diamond_bottom: 580, calibrated_1080: false },
     SceneryRef { code: "CA", name: "Clash A-Rama", stone2tree_dist: 619.0, diamond_left: 59, diamond_right: 785, diamond_top: 57, diamond_bottom: 598, calibrated_1080: false },
-    SceneryRef { code: "MA", name: "Mash A-Rama", stone2tree_dist: 620.15, diamond_left: 60, diamond_right: 796, diamond_top: 45, diamond_bottom: 599, calibrated_1080: false },
+    SceneryRef { code: "MA", name: "Mash A-Rama", stone2tree_dist: 690.98, diamond_left: 130, diamond_right: 961, diamond_top: 59, diamond_bottom: 681, calibrated_1080: true },
     SceneryRef { code: "PS", name: "Pixel", stone2tree_dist: 617.0, diamond_left: 56, diamond_right: 796, diamond_top: 61, diamond_bottom: 618, calibrated_1080: false },
     SceneryRef { code: "DE", name: "Dragon Escape", stone2tree_dist: 681.68, diamond_left: 40, diamond_right: 768, diamond_top: 81, diamond_bottom: 627, calibrated_1080: false },
     SceneryRef { code: "10", name: "10th Clasivery", stone2tree_dist: 561.0, diamond_left: 92, diamond_right: 791, diamond_top: 47, diamond_bottom: 570, calibrated_1080: false },
