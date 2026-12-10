@@ -2,6 +2,7 @@
 //!
 //! Orchestrates the main loop using VisionSystem + EmulatorControl.
 
+pub mod attack;
 pub mod attack_csv;
 pub mod auto_upgrade;
 pub mod bot;

@@ -178,10 +178,20 @@ pub struct CoCScreenConfig {
     /// Rect to close the Army window.
     pub army_window_close: Rect,
 
-    /// Start Attack / Find Now confirmation popup.
+    /// Start Attack / Find Now confirmation popup (Builder Base).
     pub start_attack_window: [PixelPoint; 2],
     /// Rect to close the Start Attack confirmation popup.
     pub start_attack_window_close: Rect,
+
+    /// Normal-village Army Overview popup (opened after Find a Match).
+    pub army_overview_window: [PixelPoint; 2],
+    /// Rect to close the Army Overview popup.
+    pub army_overview_close: Rect,
+
+    /// OK/Cancel confirmation popup (e.g. Break Shield before search).
+    pub confirm_attack_window: [PixelPoint; 2],
+    /// Rect to dismiss/cancel the OK/Cancel confirmation popup.
+    pub confirm_attack_close: Rect,
 
     /// Magic Items window open.
     pub magic_item_window: [PixelPoint; 2],
@@ -340,10 +350,22 @@ impl Default for CoCScreenConfig {
             army_window_close: (980, 140, 30, 30),
 
             start_attack_window: [
-                PixelPoint::rgb(940, 192, 0xE0, 0x21, 0x25), // red X
+                PixelPoint::rgb(940, 192, 0xE0, 0x21, 0x25), // red X (Builder Base)
                 PixelPoint::rgb(815, 505, 0x8B, 0xD4, 0x3B), // green find now button
             ],
             start_attack_window_close: (920, 160, 40, 40),
+
+            army_overview_window: [
+                PixelPoint::rgb(995, 168, 0xCF, 0x1C, 0x25), // TODO: calibrate ArmyOverview anchor 1 (1080x760) CF1C25 red x
+                PixelPoint::rgb(990, 585, 0xD3, 0xFC, 0xA2), // TODO: calibrate green Attack btn on ArmyOverview D3FCA2
+            ],
+            army_overview_close: (980, 140, 30, 30),
+
+            confirm_attack_window: [
+                PixelPoint::rgb(660, 495, 0x6D, 0xBC, 0x20), // TODO: calibrate OK/Cancel Break Shield popup anchor 1 6DBC20
+                PixelPoint::rgb(405, 495, 0xDB, 0x4F, 0x22), // TODO: calibrate OK/Cancel Break Shield popup anchor 2 DB4F22
+            ],
+            confirm_attack_close: (560, 430, 200, 80),
 
             magic_item_window: [
                 PixelPoint::rgb(1032, 167, 0xF4, 0x24, 0x28), // red X
@@ -387,7 +409,11 @@ pub enum ScreenStep {
     UpgradeWindow,
     /// Top-right Builder upgrade dropdown menu.
     BuilderMenu,
-    /// Start Attack / Find Now confirmation popup.
+    /// OK/Cancel confirmation popup (e.g. Break Shield before search).
+    ConfirmAttackWindow,
+    /// Normal-village Army Overview popup (after Find a Match).
+    ArmyOverviewWindow,
+    /// Start Attack / Find Now confirmation popup (Builder Base).
     StartAttackWindow,
     /// Multiplayer / Attack mode selection window.
     MultiplayerWindow,
@@ -496,6 +522,8 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "magic_item_window", &cfg.magic_item_window, cfg.tolerance);
     log_stage(analyzer, img, "upgrade_window", &cfg.upgrade_window, cfg.tolerance);
     log_stage(analyzer, img, "builder_menu", &cfg.builder_menu, cfg.tolerance);
+    log_stage(analyzer, img, "confirm_attack_window", &cfg.confirm_attack_window, cfg.tolerance);
+    log_stage(analyzer, img, "army_overview_window", &cfg.army_overview_window, cfg.tolerance);
     log_stage(analyzer, img, "start_attack_window", &cfg.start_attack_window, cfg.tolerance);
     log_stage(analyzer, img, "multiplayer_window", &cfg.multiplayer_window, cfg.tolerance);
     log_stage(analyzer, img, "army_window", &cfg.army_window, cfg.tolerance);
@@ -566,6 +594,10 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::UpgradeWindow
     } else if is_builder_menu(analyzer, img, cfg) {
         ScreenStep::BuilderMenu
+    } else if is_confirm_attack_window(analyzer, img, cfg) {
+        ScreenStep::ConfirmAttackWindow
+    } else if is_army_overview_window(analyzer, img, cfg) {
+        ScreenStep::ArmyOverviewWindow
     } else if is_start_attack_window(analyzer, img, cfg) {
         ScreenStep::StartAttackWindow
     } else if is_multiplayer_window(analyzer, img, cfg) {
@@ -616,6 +648,8 @@ pub fn matching_screens(
     if is_magic_item_window(analyzer, img, cfg) { hits.push(ScreenStep::MagicItemWindow); }
     if is_upgrade_window(analyzer, img, cfg) { hits.push(ScreenStep::UpgradeWindow); }
     if is_builder_menu(analyzer, img, cfg) { hits.push(ScreenStep::BuilderMenu); }
+    if is_confirm_attack_window(analyzer, img, cfg) { hits.push(ScreenStep::ConfirmAttackWindow); }
+    if is_army_overview_window(analyzer, img, cfg) { hits.push(ScreenStep::ArmyOverviewWindow); }
     if is_start_attack_window(analyzer, img, cfg) { hits.push(ScreenStep::StartAttackWindow); }
     if is_multiplayer_window(analyzer, img, cfg) { hits.push(ScreenStep::MultiplayerWindow); }
     if is_army_window(analyzer, img, cfg) { hits.push(ScreenStep::ArmyWindow); }
@@ -790,7 +824,25 @@ pub fn is_army_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     all_match(analyzer, img, &cfg.army_window, cfg.tolerance)
 }
 
-/// Start Attack / Find Now confirmation popup.
+/// OK/Cancel confirmation popup (e.g. Break Shield before search).
+pub fn is_confirm_attack_window(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    all_match(analyzer, img, &cfg.confirm_attack_window, cfg.tolerance)
+}
+
+/// Normal-village Army Overview popup (after Find a Match).
+pub fn is_army_overview_window(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    all_match(analyzer, img, &cfg.army_overview_window, cfg.tolerance)
+}
+
+/// Start Attack / Find Now confirmation popup (Builder Base).
 pub fn is_start_attack_window(
     analyzer: &ColorAnalyzer,
     img: &Image,
@@ -930,6 +982,12 @@ pub async fn dismiss_screen_step(
         }
         ScreenStep::BuilderMenu => {
             tap_if_calibrated(emulator, "Builder menu", cfg.builder_menu_close).await
+        }
+        ScreenStep::ConfirmAttackWindow => {
+            tap_if_calibrated(emulator, "Confirm Attack popup", cfg.confirm_attack_close).await
+        }
+        ScreenStep::ArmyOverviewWindow => {
+            tap_if_calibrated(emulator, "Army Overview window", cfg.army_overview_close).await
         }
         ScreenStep::StartAttackWindow => {
             tap_if_calibrated(emulator, "Start Attack window", cfg.start_attack_window_close).await

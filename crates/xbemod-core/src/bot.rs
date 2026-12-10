@@ -21,6 +21,7 @@ use std::collections::HashMap;
 
 #[derive(Default, Clone)]
 struct AccountState {
+    last_attack: Option<Instant>,
     last_collect: Option<Instant>,
     last_upgrade_check: Option<Instant>,
     upgrade_session: crate::auto_upgrade::models::UpgradeSession,
@@ -80,13 +81,19 @@ pub struct Bot {
     pub auto_upgrade_config: crate::auto_upgrade::models::AutoUpgradeConfig,
     /// Auto-Upgrade session state (RefCell for interior mutability).
     pub auto_upgrade_session: RefCell<crate::auto_upgrade::models::UpgradeSession>,
+    /// Attack & Search ROI config (1080x760).
+    pub attack_roi: crate::attack::roi::AttackRoiConfig,
+    /// Loaded attack bar unit templates.
+    pub attack_assets: crate::attack::bar::AttackBarAssets,
 
     /// Whether the village view should be zoomed-out/centered before acting.
     pub needs_converge: bool,
     /// Cooldown trackers for periodic village tasks.
+    pub last_attack: Option<Instant>,
     pub last_collect: Option<Instant>,
     pub last_upgrade_check: Option<Instant>,
     pub cycle_interval: Duration,
+    pub attack_interval: Duration,
     pub collect_interval: Duration,
     pub upgrade_interval: Duration,
     /// Cached village diamond (left, right, top, bottom) dari scenery hasil converge_view.
@@ -168,7 +175,15 @@ impl Bot {
             collect_rem
         };
 
-        collect_rem.min(upgrade_rem)
+        let mut min_rem = collect_rem.min(upgrade_rem);
+        if self.config.search.enabled {
+            let atk_rem = self
+                .last_attack
+                .map(|t| self.attack_interval.saturating_sub(t.elapsed()))
+                .unwrap_or(Duration::ZERO);
+            min_rem = min_rem.min(atk_rem);
+        }
+        min_rem
     }
 
     /// Create a new Bot from a loaded profile.
@@ -203,11 +218,15 @@ impl Bot {
             auto_upgrade_assets: crate::auto_upgrade::assets::AutoUpgradeAssets::default(),
             auto_upgrade_config,
             auto_upgrade_session: RefCell::new(crate::auto_upgrade::models::UpgradeSession::default()),
+            attack_roi: crate::attack::roi::AttackRoiConfig::default(),
+            attack_assets: crate::attack::bar::AttackBarAssets::default(),
 
             needs_converge: true,
+            last_attack: None,
             last_collect: None,
             last_upgrade_check: None,
             cycle_interval: Duration::from_secs(30),
+            attack_interval: Duration::ZERO,
             collect_interval: Duration::from_secs(600),
             upgrade_interval: Duration::from_secs(300),
             village_diamond: None,
@@ -493,37 +512,57 @@ impl Bot {
 
         self.maybe_refresh_preview().await;
 
-        // 3. Zoom-out & center kamera saat baru start atau habis restart game
-        if self.needs_converge {
-            self.set_telemetry_step("Converging camera");
-            tracing::info!("Menyesuaikan kamera desa (zoomout & center)...");
-            let res = converge_view(self, 6, 25, 0.9, 1.2, false).await?;
-            tracing::info!(
-                "converge_view: success={} zoom={:.3} centered={} reason={}",
-                res.success,
-                res.zoom,
-                res.centered,
-                res.reason
-            );
+        // 3. Attack / Search dulu (bila search.enabled) supaya loot langsung bisa dipakai upgrade
+        let should_attack = self.config.search.enabled
+            && self
+                .last_attack
+                .map(|t| t.elapsed() >= self.attack_interval)
+                .unwrap_or(true);
+        if should_attack {
+            self.set_telemetry_step("Searching & attacking");
+            let _summary = crate::attack::run_attack_cycle(self).await?;
+            self.last_attack = Some(Instant::now());
+            self.needs_converge = true;
+            self.village_diamond = None;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
             }
-            if !res.scenery.is_empty() {
-                if let Some((_, diamond)) = crate::village::scenery::get_scenery_ref(&res.scenery)
-                    .map(crate::village::scenery::resolve_ref_1080)
-                {
-                    self.village_diamond = Some(diamond);
-                }
+            self.recover_main_screen(Duration::from_secs(60)).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
             }
-            self.needs_converge = false;
         }
 
-        // 4. Collect resources (berdasarkan cooldown)
+        // 4. Collect resources (converge kamera dulu sebelum collect agar diamond akurat)
         let should_collect = self
             .last_collect
             .map(|t| t.elapsed() >= self.collect_interval)
             .unwrap_or(true);
         if should_collect {
+            if self.needs_converge {
+                self.set_telemetry_step("Converging camera");
+                tracing::info!("Menyesuaikan kamera desa (zoomout & center)...");
+                let res = converge_view(self, 6, 25, 0.9, 1.2, false).await?;
+                tracing::info!(
+                    "converge_view: success={} zoom={:.3} centered={} reason={}",
+                    res.success,
+                    res.zoom,
+                    res.centered,
+                    res.reason
+                );
+                if let Some(cont) = self.check_abort() {
+                    return Ok(cont);
+                }
+                if !res.scenery.is_empty() {
+                    if let Some((_, diamond)) = crate::village::scenery::get_scenery_ref(&res.scenery)
+                        .map(crate::village::scenery::resolve_ref_1080)
+                    {
+                        self.village_diamond = Some(diamond);
+                    }
+                }
+                self.needs_converge = false;
+            }
+
             self.set_telemetry_step("Collecting resources");
             collect_resources(self).await?;
             if let Some(cont) = self.check_abort() {
@@ -595,6 +634,7 @@ impl Bot {
             self.account_timers.insert(
                 current_account,
                 AccountState {
+                    last_attack: self.last_attack,
                     last_collect: self.last_collect,
                     last_upgrade_check: self.last_upgrade_check,
                     upgrade_session: self.auto_upgrade_session.borrow().clone(),
@@ -620,6 +660,7 @@ impl Bot {
                 .get(&next_account)
                 .cloned()
                 .unwrap_or_default();
+            self.last_attack = next_state.last_attack;
             self.last_collect = next_state.last_collect;
             self.last_upgrade_check = next_state.last_upgrade_check;
             *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;

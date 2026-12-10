@@ -1,0 +1,641 @@
+//! SmartFarm deployment (collector-side scoring, inner/outer diamond, tank-first waves)
+//! and live battle monitor.
+
+use crate::attack::bar::refresh_remaining_bar;
+use crate::attack::models::{AttackBar, AttackSummary, LootInfo, UnitKind};
+use crate::attack::roi::AttackRoiConfig;
+use crate::attack::search::{end_battle_and_return_home, read_battle_loot};
+use crate::bot::Bot;
+use crate::control::{check_control, sleep_control};
+use crate::helpers::click::{rand_range, tap};
+use crate::helpers::pixels::draw_rect;
+use crate::screen::{capture_screen, detect_screen, dismiss_screen_step, ScreenStep};
+use crate::village::scenery::{is_inside_diamond, ScanScope};
+use crate::village::size::get_village_size_with_scope;
+use anyhow::Result;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
+
+/// Four quadrants of the village diamond.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side4 {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Side4 {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "TL",
+            Self::TopRight => "TR",
+            Self::BottomLeft => "BL",
+            Self::BottomRight => "BR",
+        }
+    }
+
+    pub fn all() -> [Self; 4] {
+        [
+            Self::TopLeft,
+            Self::TopRight,
+            Self::BottomLeft,
+            Self::BottomRight,
+        ]
+    }
+}
+
+/// Compute the outer deploy edge `(start, end)` for `side` from a 1080x760 village `diamond`
+/// `(left, right, top, bottom)` pushed outward by `outward_px` and clamped to `bounds`.
+pub fn edge_from_diamond(
+    diamond: (i32, i32, i32, i32),
+    side: Side4,
+    outward_px: i32,
+    bounds: (i32, i32, i32, i32),
+) -> ((i32, i32), (i32, i32)) {
+    let (left, right, top, bottom) = diamond;
+    let mid_x = (left + right) / 2;
+    let mid_y = (top + bottom) / 2;
+
+    let (raw_s, raw_e) = match side {
+        Side4::TopLeft => ((left - outward_px, mid_y - outward_px / 2), (mid_x - outward_px / 2, top - outward_px)),
+        Side4::TopRight => ((mid_x + outward_px / 2, top - outward_px), (right + outward_px, mid_y - outward_px / 2)),
+        Side4::BottomLeft => ((left - outward_px, mid_y + outward_px / 2), (mid_x - outward_px / 2, bottom + outward_px)),
+        Side4::BottomRight => ((right + outward_px, mid_y + outward_px / 2), (mid_x + outward_px / 2, bottom + outward_px)),
+    };
+
+    let clamp_pt = |(x, y): (i32, i32)| {
+        (
+            x.clamp(bounds.0, bounds.1),
+            y.clamp(bounds.2, bounds.3),
+        )
+    };
+    (clamp_pt(raw_s), clamp_pt(raw_e))
+}
+
+fn classify_side(x: i32, y: i32, diamond: (i32, i32, i32, i32)) -> Side4 {
+    let mid_x = (diamond.0 + diamond.1) / 2;
+    let mid_y = (diamond.2 + diamond.3) / 2;
+    if x < mid_x && y <= mid_y {
+        Side4::TopLeft
+    } else if x >= mid_x && y < mid_y {
+        Side4::TopRight
+    } else if x < mid_x && y > mid_y {
+        Side4::BottomLeft
+    } else {
+        Side4::BottomRight
+    }
+}
+
+fn inner_diamond(diamond: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let w = diamond.1 - diamond.0;
+    let h = diamond.3 - diamond.2;
+    let pad_x = (w as f32 * 0.16).round() as i32;
+    let pad_y = (h as f32 * 0.16).round() as i32;
+    (
+        diamond.0 + pad_x,
+        diamond.1 - pad_x,
+        diamond.2 + pad_y,
+        diamond.3 - pad_y,
+    )
+}
+
+fn load_smartfarm_templates(dir: &Path) -> Vec<(String, Template)> {
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("png") {
+                continue;
+            }
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            if let Ok(t) = Template::load(&p) {
+                out.push((stem, t));
+            }
+        }
+    }
+    out
+}
+
+/// Analyze enemy village diamond + optional collector templates to choose best SmartFarm sides.
+fn plan_smart_farm_sides(
+    screen: &Image,
+    roi: &AttackRoiConfig,
+    save_debug: bool,
+) -> ((i32, i32, i32, i32), Vec<Side4>) {
+    let vs = get_village_size_with_scope(screen, ScanScope::AllSceneries);
+    let diamond = vs.diamond.unwrap_or((99, 903, 59, 672));
+    let small_diamond = inner_diamond(diamond);
+
+    let templates = load_smartfarm_templates(&roi.smartfarm_templates_dir);
+    if templates.is_empty() {
+        tracing::info!(
+            "SmartFarm: scenery={} diamond={:?} (tanpa template {:?} -> serang 4 sisi)",
+            vs.scenery,
+            diamond,
+            roi.smartfarm_templates_dir
+        );
+        return (diamond, Side4::all().to_vec());
+    }
+
+    let matcher = TemplateMatcher {
+        min_confidence: roi.smartfarm_min_confidence,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+
+    let region = (
+        diamond.0.max(0),
+        diamond.2.max(0),
+        diamond.1.min(screen.width() as i32),
+        diamond.3.min(screen.height() as i32),
+    );
+
+    let mut counts = [0u32; 4]; // TL, TR, BL, BR
+    let mut in_count = 0u32;
+    let mut out_count = 0u32;
+    let mut detected_pts: Vec<(i32, i32, bool)> = Vec::new();
+
+    for (_name, tmpl) in &templates {
+        for m in matcher.find_all_region(screen, tmpl, region) {
+            let (cx, cy) = m.center();
+            if !is_inside_diamond(cx, cy, diamond) {
+                continue;
+            }
+            let dedup = detected_pts
+                .iter()
+                .any(|&(px, py, _)| (px - cx).abs() < 12 && (py - cy).abs() < 12);
+            if dedup {
+                continue;
+            }
+            let is_in = is_inside_diamond(cx, cy, small_diamond);
+            if is_in {
+                in_count += 1;
+            } else {
+                out_count += 1;
+            }
+            let s = classify_side(cx, cy, diamond);
+            match s {
+                Side4::TopLeft => counts[0] += 1,
+                Side4::TopRight => counts[1] += 1,
+                Side4::BottomLeft => counts[2] += 1,
+                Side4::BottomRight => counts[3] += 1,
+            }
+            detected_pts.push((cx, cy, is_in));
+        }
+    }
+
+    let total = in_count + out_count;
+    if total == 0 {
+        tracing::info!(
+            "SmartFarm: scenery={} diamond={:?} (0 kolektor terdeteksi -> serang 4 sisi)",
+            vs.scenery,
+            diamond
+        );
+        return (diamond, Side4::all().to_vec());
+    }
+
+    let mut ranked = [
+        (Side4::TopLeft, counts[0]),
+        (Side4::TopRight, counts[1]),
+        (Side4::BottomLeft, counts[2]),
+        (Side4::BottomRight, counts[3]),
+    ];
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let pct_in = (in_count * 100) / total;
+    let chosen: Vec<Side4> = if pct_in > roi.smartfarm_inside_pct {
+        tracing::info!(
+            "SmartFarm: {}% kolektor di dalam (In={}/Out={}) -> fokus sisi {}",
+            pct_in,
+            in_count,
+            out_count,
+            ranked[0].0.as_str()
+        );
+        vec![ranked[0].0]
+    } else {
+        let max_s = roi.smartfarm_max_sides.clamp(1, 4);
+        let nonzero: Vec<Side4> = ranked
+            .iter()
+            .filter(|(_, c)| *c > 0)
+            .take(max_s)
+            .map(|(s, _)| *s)
+            .collect();
+        if nonzero.is_empty() {
+            Side4::all().to_vec()
+        } else {
+            nonzero
+        }
+    };
+
+    if save_debug {
+        let mut ov = screen.clone();
+        for &(px, py, is_in) in &detected_pts {
+            let color = if is_in { (255, 60, 60, 255) } else { (0, 255, 255, 255) };
+            draw_rect(&mut ov, px - 6, py - 6, 12, 12, color, 2);
+        }
+        let dir = Path::new("Logs").join("attack_crops");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = ov.save(dir.join("smartfarm_debug.png"));
+    }
+
+    tracing::info!(
+        "SmartFarm: scenery={} TL={} TR={} BL={} BR={} -> pilih sisi {:?}",
+        vs.scenery,
+        counts[0],
+        counts[1],
+        counts[2],
+        counts[3],
+        chosen.iter().map(|s| s.as_str()).collect::<Vec<_>>()
+    );
+    (diamond, chosen)
+}
+
+/// Tactical deploy wave priority (lower = deployed first, mirroring AutoIt `$listInfoDeploy`).
+fn troop_deploy_priority(name: &str) -> (u8, usize) {
+    let order: &[(&str, u8)] = &[
+        ("Gole", 1),
+        ("Lava", 1),
+        ("IceH", 1),
+        ("IceG", 1),
+        ("Yeti", 1),
+        ("Giant", 2),
+        ("SGiant", 2),
+        ("RootR", 2),
+        ("GSkel", 2),
+        ("Drag", 3),
+        ("SDrag", 3),
+        ("Ball", 3),
+        ("RBall", 3),
+        ("EDrag", 3),
+        ("RDrag", 3),
+        ("ETitan", 3),
+        ("BabyD", 3),
+        ("InfernoD", 3),
+        ("Hogs", 3),
+        ("SHogs", 3),
+        ("Valk", 3),
+        ("SValk", 3),
+        ("Bowl", 3),
+        ("SBowl", 3),
+        ("Mine", 3),
+        ("Wall", 4),
+        ("SWall", 4),
+        ("Barb", 5),
+        ("SBarb", 5),
+        ("Arch", 5),
+        ("SArch", 5),
+        ("Wiza", 5),
+        ("SWiza", 5),
+        ("PWiza", 5),
+        ("IWiza", 5),
+        ("Mini", 5),
+        ("SMini", 5),
+        ("Witc", 5),
+        ("SWitc", 5),
+        ("Gobl", 5),
+        ("SGobl", 5),
+        ("Heal", 6),
+        ("Pekk", 6),
+        ("Hunt", 6),
+        ("AppWard", 6),
+    ];
+    for (idx, &(prefix, tier)) in order.iter().enumerate() {
+        if name.eq_ignore_ascii_case(prefix) {
+            return (tier, idx);
+        }
+    }
+    (7, usize::MAX)
+}
+
+pub(crate) fn interpolate_points(
+    start: (i32, i32),
+    end: (i32, i32),
+    count: usize,
+) -> Vec<(i32, i32)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![((start.0 + end.0) / 2, (start.1 + end.1) / 2)];
+    }
+    let mut pts = Vec::with_capacity(count);
+    for i in 0..count {
+        let t = i as f32 / (count - 1) as f32;
+        let x = (start.0 as f32 + (end.0 - start.0) as f32 * t).round() as i32;
+        let y = (start.1 as f32 + (end.1 - start.1) as f32 * t).round() as i32;
+        pts.push((x, y));
+    }
+    pts
+}
+
+async fn deploy_slot_along_diamond(
+    bot: &Bot,
+    slot_tap: (i32, i32),
+    amount: u32,
+    diamond: (i32, i32, i32, i32),
+    sides: &[Side4],
+    max_points_per_edge: usize,
+) -> Result<u32> {
+    if amount == 0 || sides.is_empty() {
+        return Ok(0);
+    }
+
+    check_control().await?;
+    bot.emulator.tap(slot_tap.0, slot_tap.1).await?;
+    sleep_control(Duration::from_millis(120)).await?;
+
+    let mut remaining = amount;
+    let mut deployed = 0u32;
+
+    for (edge_idx, &side) in sides.iter().enumerate() {
+        if remaining == 0 {
+            break;
+        }
+        let edges_left = sides.len() - edge_idx;
+        let edge_quota = ((remaining as usize) + edges_left - 1) / edges_left;
+        let (start, end) = edge_from_diamond(
+            diamond,
+            side,
+            bot.attack_roi.tile_px,
+            bot.attack_roi.deploy_bounds,
+        );
+        let drop_n = edge_quota.min(max_points_per_edge.max(1)).max(1);
+        let pts = interpolate_points(start, end, drop_n);
+        let base_taps = edge_quota / drop_n;
+        let extra_taps = edge_quota % drop_n;
+
+        for (pt_idx, (px, py)) in pts.into_iter().enumerate() {
+            let taps_here = base_taps + usize::from(pt_idx < extra_taps);
+            for _ in 0..taps_here {
+                if remaining == 0 {
+                    break;
+                }
+                check_control().await?;
+                let jx = (px + rand_range(-4, 4)).clamp(
+                    bot.attack_roi.deploy_bounds.0,
+                    bot.attack_roi.deploy_bounds.1,
+                );
+                let jy = (py + rand_range(-4, 4)).clamp(
+                    bot.attack_roi.deploy_bounds.2,
+                    bot.attack_roi.deploy_bounds.3,
+                );
+                bot.emulator.tap(jx, jy).await?;
+                remaining -= 1;
+                deployed += 1;
+                sleep_control(Duration::from_millis(55)).await?;
+            }
+        }
+    }
+
+    if remaining > 0 {
+        let (start, end) = edge_from_diamond(
+            diamond,
+            sides[0],
+            bot.attack_roi.tile_px,
+            bot.attack_roi.deploy_bounds,
+        );
+        let mid = ((start.0 + end.0) / 2, (start.1 + end.1) / 2);
+        for _ in 0..remaining {
+            check_control().await?;
+            bot.emulator.tap(mid.0, mid.1).await?;
+            deployed += 1;
+            sleep_control(Duration::from_millis(55)).await?;
+        }
+    }
+
+    Ok(deployed)
+}
+
+/// Shared battle monitoring loop: hero abilities, remaining loot/troops, ReturnHome / End Battle.
+pub(crate) async fn monitor_battle_until_end(
+    bot: &mut Bot,
+    bar: &mut AttackBar,
+    target_loot: &LootInfo,
+    dropped_hero_taps: &[(String, i32, i32)],
+    started: Instant,
+) -> Result<LootInfo> {
+    let analyzer = ColorAnalyzer::new();
+    let max_battle = Duration::from_secs(bot.attack_roi.max_battle_secs);
+    let hero_delay = Duration::from_secs(bot.attack_roi.hero_ability_delay_secs);
+    let mut heroes_activated = false;
+    let mut last_loot = *target_loot;
+    let save_debug = bot.config.advanced.debug_images;
+
+    loop {
+        check_control().await?;
+        let elapsed = started.elapsed();
+
+        if !heroes_activated && !dropped_hero_taps.is_empty() && elapsed >= hero_delay {
+            for (hname, hx, hy) in dropped_hero_taps {
+                tracing::info!("Battle: aktivasi ability Hero {}", hname);
+                let _ = tap(&*bot.emulator, *hx, *hy).await;
+            }
+            heroes_activated = true;
+        }
+
+        let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+
+        match step {
+            ScreenStep::ReturnHome => {
+                tracing::info!("Battle selesai (ReturnHome terdeteksi)");
+                dismiss_screen_step(&*bot.emulator, ScreenStep::ReturnHome, &bot.screen_cfg).await?;
+                break;
+            }
+            ScreenStep::MainScreen => {
+                tracing::info!("Sudah kembali di MainScreen");
+                break;
+            }
+            ScreenStep::AttackPage => {
+                let (rem_loot, rem_units) = {
+                    let ocr = bot.auto_upgrade_ocr.borrow();
+                    let l = read_battle_loot(&img, &ocr, &bot.attack_roi, save_debug);
+                    refresh_remaining_bar(&img, bar, &ocr, &bot.attack_roi);
+                    (l, bar.total_remaining())
+                };
+                last_loot = rem_loot;
+                tracing::debug!(
+                    "Battle monitor ({}s): sisa loot [G:{} E:{} D:{}], sisa unit={}",
+                    elapsed.as_secs(),
+                    rem_loot.gold,
+                    rem_loot.elixir,
+                    rem_loot.dark,
+                    rem_units
+                );
+
+                if rem_units == 0 && rem_loot.ok && rem_loot.total() == 0 {
+                    tracing::info!("Semua unit & loot sudah habis, akhiri battle");
+                    end_battle_and_return_home(bot).await?;
+                    break;
+                }
+            }
+            other => {
+                tracing::debug!("Battle monitor: screen={:?}", other);
+            }
+        }
+
+        if elapsed >= max_battle {
+            tracing::warn!("Battle timeout {}s; keluar ke desa", max_battle.as_secs());
+            end_battle_and_return_home(bot).await?;
+            break;
+        }
+
+        sleep_control(Duration::from_secs(2)).await?;
+    }
+
+    Ok(last_loot)
+}
+
+/// Execute SmartFarm on `AttackPage`, deploy tank-first along diamond sides,
+/// drop leftovers, monitor battle/remaining loot, and return home cleanly.
+pub async fn run_smart_farm(
+    bot: &mut Bot,
+    bar: &mut AttackBar,
+    target_loot: &LootInfo,
+) -> Result<AttackSummary> {
+    let started = Instant::now();
+    let save_debug = bot.config.advanced.debug_images;
+
+    let initial_img =
+        capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let (diamond, sides) = plan_smart_farm_sides(&initial_img, &bot.attack_roi, save_debug);
+
+    let mut units_deployed = 0u32;
+
+    // 1. Deploy normal troops in tactical tank-first order
+    let mut troop_indices: Vec<(usize, (u8, usize))> = bar
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == UnitKind::Troop && s.amount > 0)
+        .map(|(i, s)| (i, troop_deploy_priority(&s.name)))
+        .collect();
+    troop_indices.sort_by_key(|&(_, prio)| prio);
+
+    for (idx, (tier, _)) in troop_indices {
+        let (tap_pos, qty, name) = {
+            let s = &bar.slots[idx];
+            ((s.tap_x, s.tap_y), s.amount, s.name.clone())
+        };
+        let pts_per_edge = if tier <= 2 { 3 } else if tier == 4 { 2 } else { 10 };
+        tracing::info!(
+            "SmartFarm: deploy {} x{} (tier {}) di {} sisi",
+            name,
+            qty,
+            tier,
+            sides.len()
+        );
+        let n = deploy_slot_along_diamond(bot, tap_pos, qty, diamond, &sides, pts_per_edge).await?;
+        units_deployed += n;
+        sleep_control(Duration::from_millis(140)).await?;
+    }
+
+    // 2. Deploy Clan Castle / Siege on primary chosen side
+    let primary_side = [sides[0]];
+    let cc_indices: Vec<usize> = bar
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| matches!(s.kind, UnitKind::ClanCastle | UnitKind::Siege) && s.amount > 0)
+        .map(|(i, _)| i)
+        .collect();
+    for idx in cc_indices {
+        let (tap_pos, name) = {
+            let s = &bar.slots[idx];
+            ((s.tap_x, s.tap_y), s.name.clone())
+        };
+        tracing::info!("SmartFarm: deploy {} di sisi {}", name, primary_side[0].as_str());
+        units_deployed +=
+            deploy_slot_along_diamond(bot, tap_pos, 1, diamond, &primary_side, 1).await?;
+    }
+
+    // 3. Deploy Heroes on primary side(s)
+    let mut dropped_hero_taps: Vec<(String, i32, i32)> = Vec::new();
+    let hero_indices: Vec<usize> = bar
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == UnitKind::Hero && s.amount > 0)
+        .map(|(i, _)| i)
+        .collect();
+    for (k, idx) in hero_indices.into_iter().enumerate() {
+        let (tap_pos, name) = {
+            let s = &bar.slots[idx];
+            ((s.tap_x, s.tap_y), s.name.clone())
+        };
+        let hero_side = [sides[k % sides.len()]];
+        tracing::info!("SmartFarm: deploy Hero {} di sisi {}", name, hero_side[0].as_str());
+        units_deployed +=
+            deploy_slot_along_diamond(bot, tap_pos, 1, diamond, &hero_side, 1).await?;
+        dropped_hero_taps.push((name, tap_pos.0, tap_pos.1));
+    }
+
+    // 4. Leftover sweep: re-check bar once and drop any remaining troops on primary side
+    sleep_control(Duration::from_millis(800)).await?;
+    let leftover_img =
+        capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    {
+        let ocr = bot.auto_upgrade_ocr.borrow();
+        refresh_remaining_bar(&leftover_img, bar, &ocr, &bot.attack_roi);
+    }
+    let leftover_indices: Vec<usize> = bar
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == UnitKind::Troop && s.amount > 0)
+        .map(|(i, _)| i)
+        .collect();
+    for idx in leftover_indices {
+        let (tap_pos, qty, name) = {
+            let s = &bar.slots[idx];
+            ((s.tap_x, s.tap_y), s.amount, s.name.clone())
+        };
+        tracing::info!("SmartFarm: deploy sisa {} x{}", name, qty);
+        units_deployed +=
+            deploy_slot_along_diamond(bot, tap_pos, qty, diamond, &primary_side, 4).await?;
+    }
+
+    // 5. Monitor live battle
+    let last_loot =
+        monitor_battle_until_end(bot, bar, target_loot, &dropped_hero_taps, started).await?;
+
+    Ok(AttackSummary {
+        searches: 0,
+        target_loot: *target_loot,
+        remaining_loot: last_loot,
+        units_deployed,
+        duration_secs: started.elapsed().as_secs(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tank_comes_before_cleanup() {
+        assert!(troop_deploy_priority("Giant") < troop_deploy_priority("Arch"));
+        assert!(troop_deploy_priority("Gole") < troop_deploy_priority("Ball"));
+    }
+
+    #[test]
+    fn diamond_edges_stay_within_bounds() {
+        let bounds = (18, 1062, 28, 590);
+        for side in Side4::all() {
+            let (s, e) = edge_from_diamond((99, 903, 59, 672), side, 15, bounds);
+            assert!(s.0 >= bounds.0 && s.0 <= bounds.1);
+            assert!(s.1 >= bounds.2 && s.1 <= bounds.3);
+            assert!(e.0 >= bounds.0 && e.0 <= bounds.1);
+            assert!(e.1 >= bounds.2 && e.1 <= bounds.3);
+        }
+    }
+}

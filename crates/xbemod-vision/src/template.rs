@@ -237,20 +237,23 @@ fn push_top_k<const K: usize>(top: &mut [(u32, u32, f32); K], len: &mut usize, c
     }
 }
 
-impl TemplateMatcher {
-    /// Ultra-fast coarse-to-fine RGB template matching.
-    pub fn find_best_region(
-        &self,
-        haystack: &Image,
-        needle: &Template,
-        region: (i32, i32, i32, i32),
-    ) -> Option<Match> {
-        let (x_start, y_start, x_end, y_end) = region;
-        let (n_w, n_h) = needle.image.dimensions();
-        if n_w == 0 || n_h == 0 {
-            return None;
-        }
+/// Precomputed ROI buffer & integral image for matching many templates against the same region.
+pub struct RegionCache {
+    xs: usize,
+    ys: usize,
+    roi_w: usize,
+    roi_h: usize,
+    hay_roi: Vec<f32>,
+    sat: IntegralImage,
+}
 
+impl TemplateMatcher {
+    /// Precompute `RegionCache` once so many templates can be matched against the same ROI quickly.
+    pub fn prepare_region_cache(
+        haystack: &Image,
+        region: (i32, i32, i32, i32),
+    ) -> Option<RegionCache> {
+        let (x_start, y_start, x_end, y_end) = region;
         let hay_w = haystack.width() as usize;
         let x_start = x_start.max(0) as u32;
         let y_start = y_start.max(0) as u32;
@@ -260,45 +263,9 @@ impl TemplateMatcher {
         if x_end <= x_start || y_end <= y_start {
             return None;
         }
-        if x_end - x_start < n_w || y_end - y_start < n_h {
-            return None;
-        }
 
-        let nw = n_w as usize;
-        let nh = n_h as usize;
         let roi_w = (x_end - x_start) as usize;
         let roi_h = (y_end - y_start) as usize;
-        let max_rx = roi_w - nw;
-        let max_ry = roi_h - nh;
-
-        // 1. Precompute zero-mean needle dalam layout 4-float [R, G, B, 0.0] per pixel
-        //    agar sejajar 16-byte SIMD dan bebas stride-3 indexing.
-        let needle_raw = needle.image.as_raw();
-        let area_c = (nw * nh * 3) as f64;
-        let mut sum_n = 0u64;
-        for px in needle_raw.chunks_exact(4) {
-            sum_n += px[0] as u64 + px[1] as u64 + px[2] as u64;
-        }
-        let n_mean = (sum_n as f64 / area_c) as f32;
-
-        let mut needle_rgba = Vec::with_capacity(nw * nh * 4);
-        let mut n_norm_sq = 0.0f64;
-        for px in needle_raw.chunks_exact(4) {
-            let r = px[0] as f32 - n_mean;
-            let g = px[1] as f32 - n_mean;
-            let b = px[2] as f32 - n_mean;
-            needle_rgba.push(r);
-            needle_rgba.push(g);
-            needle_rgba.push(b);
-            needle_rgba.push(0.0);
-            n_norm_sq += (r as f64) * (r as f64) + (g as f64) * (g as f64) + (b as f64) * (b as f64);
-        }
-        let n_norm = n_norm_sq.sqrt();
-        if n_norm < 1e-6 {
-            return None;
-        }
-
-        // 2. Ekstrak ROI ke f32 buffer + bangun Integral Image dalam 1x pass
         let hay_raw = haystack.as_raw();
         let mut hay_roi = Vec::with_capacity(roi_w * roi_h * 4);
         let mut sat = IntegralImage::new(roi_w, roi_h);
@@ -334,23 +301,71 @@ impl TemplateMatcher {
             }
         }
 
+        Some(RegionCache {
+            xs,
+            ys,
+            roi_w,
+            roi_h,
+            hay_roi,
+            sat,
+        })
+    }
+
+    /// Match `needle` against a precomputed `RegionCache`.
+    pub fn find_best_cached(&self, cache: &RegionCache, needle: &Template) -> Option<Match> {
+        let (n_w, n_h) = needle.image.dimensions();
+        if n_w == 0 || n_h == 0 {
+            return None;
+        }
+        let nw = n_w as usize;
+        let nh = n_h as usize;
+        if cache.roi_w < nw || cache.roi_h < nh {
+            return None;
+        }
+        let max_rx = cache.roi_w - nw;
+        let max_ry = cache.roi_h - nh;
+
+        let needle_raw = needle.image.as_raw();
+        let area_c = (nw * nh * 3) as f64;
+        let mut sum_n = 0u64;
+        for px in needle_raw.chunks_exact(4) {
+            sum_n += px[0] as u64 + px[1] as u64 + px[2] as u64;
+        }
+        let n_mean = (sum_n as f64 / area_c) as f32;
+
+        let mut needle_rgba = Vec::with_capacity(nw * nh * 4);
+        let mut n_norm_sq = 0.0f64;
+        for px in needle_raw.chunks_exact(4) {
+            let r = px[0] as f32 - n_mean;
+            let g = px[1] as f32 - n_mean;
+            let b = px[2] as f32 - n_mean;
+            needle_rgba.push(r);
+            needle_rgba.push(g);
+            needle_rgba.push(b);
+            needle_rgba.push(0.0);
+            n_norm_sq += (r as f64) * (r as f64) + (g as f64) * (g as f64) + (b as f64) * (b as f64);
+        }
+        let n_norm = n_norm_sq.sqrt();
+        if n_norm < 1e-6 {
+            return None;
+        }
+
         let row_floats = nw * 4;
-        let roi_stride_floats = roi_w * 4;
+        let roi_stride_floats = cache.roi_w * 4;
 
         let eval_at = |rx: usize, ry: usize| -> f32 {
-            // Hitung varians haystack dalam O(1) lewat Integral Image
-            let (sum_x, sum_x2) = sat.query(rx, ry, nw, nh);
+            let (sum_x, sum_x2) = cache.sat.query(rx, ry, nw, nh);
             let x_var = (sum_x2 - (sum_x * sum_x) / area_c).max(0.0);
             if x_var < 1e-6 {
                 return -1.0;
             }
 
             let mut sum_xy = 0.0f32;
-            let mut h_idx = (ry * roi_w + rx) * 4;
+            let mut h_idx = (ry * cache.roi_w + rx) * 4;
             let mut n_idx = 0;
 
             for _ in 0..nh {
-                let h_slice = &hay_roi[h_idx..h_idx + row_floats];
+                let h_slice = &cache.hay_roi[h_idx..h_idx + row_floats];
                 let n_slice = &needle_rgba[n_idx..n_idx + row_floats];
                 sum_xy += dot_product_f32(h_slice, n_slice);
                 h_idx += roi_stride_floats;
@@ -361,7 +376,6 @@ impl TemplateMatcher {
             ((sum_xy as f64) / denom).clamp(-1.0, 1.0) as f32
         };
 
-        // TAHAP 1: Coarse search (stride 2) -> simpan Top-8 kandidat agar tidak miss di koordinat ganjil
         const TOP_K: usize = 8;
         let mut top_candidates = [(0u32, 0u32, f32::NEG_INFINITY); TOP_K];
         let mut top_len = 0usize;
@@ -379,7 +393,6 @@ impl TemplateMatcher {
             ry += 2;
         }
 
-        // TAHAP 2: Fine search (±1 piksel di sekitar top-K kandidat)
         let mut best: Option<(i32, i32, f32)> = None;
         for &(cx, cy, _) in &top_candidates[..top_len] {
             let fx0 = cx.saturating_sub(1) as usize;
@@ -392,7 +405,7 @@ impl TemplateMatcher {
                     let conf = eval_at(fx, fy);
                     if conf >= self.min_confidence {
                         if best.as_ref().map_or(true, |&(_, _, bc)| conf > bc) {
-                            best = Some(((xs + fx) as i32, (ys + fy) as i32, conf));
+                            best = Some(((cache.xs + fx) as i32, (cache.ys + fy) as i32, conf));
                         }
                     }
                 }
@@ -407,6 +420,157 @@ impl TemplateMatcher {
             confidence: conf,
             scale: 1.0,
         })
+    }
+
+    /// Find all non-overlapping matches of `needle` inside a precomputed `RegionCache`
+    /// (supports multiple slots of the same unit/spell on a horizontal bar).
+    pub fn find_all_cached(&self, cache: &RegionCache, needle: &Template) -> Vec<Match> {
+        let (n_w, n_h) = needle.image.dimensions();
+        if n_w == 0 || n_h == 0 {
+            return Vec::new();
+        }
+        let nw = n_w as usize;
+        let nh = n_h as usize;
+        if cache.roi_w < nw || cache.roi_h < nh {
+            return Vec::new();
+        }
+        let max_rx = cache.roi_w - nw;
+        let max_ry = cache.roi_h - nh;
+
+        let needle_raw = needle.image.as_raw();
+        let area_c = (nw * nh * 3) as f64;
+        let mut sum_n = 0u64;
+        for px in needle_raw.chunks_exact(4) {
+            sum_n += px[0] as u64 + px[1] as u64 + px[2] as u64;
+        }
+        let n_mean = (sum_n as f64 / area_c) as f32;
+
+        let mut needle_rgba = Vec::with_capacity(nw * nh * 4);
+        let mut n_norm_sq = 0.0f64;
+        for px in needle_raw.chunks_exact(4) {
+            let r = px[0] as f32 - n_mean;
+            let g = px[1] as f32 - n_mean;
+            let b = px[2] as f32 - n_mean;
+            needle_rgba.push(r);
+            needle_rgba.push(g);
+            needle_rgba.push(b);
+            needle_rgba.push(0.0);
+            n_norm_sq += (r as f64) * (r as f64) + (g as f64) * (g as f64) + (b as f64) * (b as f64);
+        }
+        let n_norm = n_norm_sq.sqrt();
+        if n_norm < 1e-6 {
+            return Vec::new();
+        }
+
+        let row_floats = nw * 4;
+        let roi_stride_floats = cache.roi_w * 4;
+
+        let eval_at = |rx: usize, ry: usize| -> f32 {
+            let (sum_x, sum_x2) = cache.sat.query(rx, ry, nw, nh);
+            let x_var = (sum_x2 - (sum_x * sum_x) / area_c).max(0.0);
+            if x_var < 1e-6 {
+                return -1.0;
+            }
+
+            let mut sum_xy = 0.0f32;
+            let mut h_idx = (ry * cache.roi_w + rx) * 4;
+            let mut n_idx = 0;
+
+            for _ in 0..nh {
+                let h_slice = &cache.hay_roi[h_idx..h_idx + row_floats];
+                let n_slice = &needle_rgba[n_idx..n_idx + row_floats];
+                sum_xy += dot_product_f32(h_slice, n_slice);
+                h_idx += roi_stride_floats;
+                n_idx += row_floats;
+            }
+
+            let denom = x_var.sqrt() * n_norm;
+            ((sum_xy as f64) / denom).clamp(-1.0, 1.0) as f32
+        };
+
+        let coarse_thresh = (self.min_confidence - 0.15).max(0.45);
+        let mut coarse_hits: Vec<(u32, u32, f32)> = Vec::new();
+        let mut ry = 0;
+        while ry <= max_ry {
+            let mut rx = 0;
+            while rx <= max_rx {
+                let conf = eval_at(rx, ry);
+                if conf >= coarse_thresh {
+                    coarse_hits.push((rx as u32, ry as u32, conf));
+                }
+                rx += 2;
+            }
+            ry += 2;
+        }
+
+        if coarse_hits.is_empty() {
+            return Vec::new();
+        }
+
+        coarse_hits.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let sep_x = (nw as i32 / 2).max(8);
+        let sep_y = (nh as i32 / 2).max(8);
+        let mut peaks: Vec<(u32, u32)> = Vec::new();
+        for (cx, cy, _) in coarse_hits {
+            let near = peaks.iter().any(|&(px, py)| {
+                (px as i32 - cx as i32).abs() < sep_x && (py as i32 - cy as i32).abs() < sep_y
+            });
+            if !near {
+                peaks.push((cx, cy));
+                if peaks.len() >= 32 {
+                    break;
+                }
+            }
+        }
+
+        let mut raw_matches: Vec<Match> = Vec::new();
+        for (cx, cy) in peaks {
+            let fx0 = cx.saturating_sub(1) as usize;
+            let fy0 = cy.saturating_sub(1) as usize;
+            let fx1 = (cx as usize + 1).min(max_rx);
+            let fy1 = (cy as usize + 1).min(max_ry);
+            let mut best_local: Option<(i32, i32, f32)> = None;
+            for fy in fy0..=fy1 {
+                for fx in fx0..=fx1 {
+                    let conf = eval_at(fx, fy);
+                    if conf >= self.min_confidence {
+                        if best_local.as_ref().map_or(true, |&(_, _, bc)| conf > bc) {
+                            best_local = Some(((cache.xs + fx) as i32, (cache.ys + fy) as i32, conf));
+                        }
+                    }
+                }
+            }
+            if let Some((x, y, conf)) = best_local {
+                raw_matches.push(Match {
+                    x,
+                    y,
+                    w: n_w,
+                    h: n_h,
+                    confidence: conf,
+                    scale: 1.0,
+                });
+            }
+        }
+
+        raw_matches.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+        let mut kept: Vec<Match> = Vec::with_capacity(raw_matches.len());
+        for m in raw_matches {
+            if !kept.iter().any(|k| iou(&m, k) > self.nms_threshold) {
+                kept.push(m);
+            }
+        }
+        kept
+    }
+
+    /// Ultra-fast coarse-to-fine RGB template matching.
+    pub fn find_best_region(
+        &self,
+        haystack: &Image,
+        needle: &Template,
+        region: (i32, i32, i32, i32),
+    ) -> Option<Match> {
+        let cache = Self::prepare_region_cache(haystack, region)?;
+        self.find_best_cached(&cache, needle)
     }
 
     /// Find the best single match of `needle` in `haystack`.
