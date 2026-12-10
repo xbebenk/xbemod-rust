@@ -17,4 +17,4 @@ pub use search::{
     click_next_base, end_battle_and_return_home, enter_search, matches_search_filters,
     read_enemy_loot, run_village_search,
 };
-pub use smart_farm::run_smart_farm;
+pub use smart_farm::{inspect_battle_ebo, run_smart_farm, BattleEboSnapshot};

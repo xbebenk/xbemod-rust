@@ -73,9 +73,9 @@ pub struct GeneralConfig {
     /// Ordered list of Supercell ID account slots (1..=16) for rotation.
     /// Empty or single item disables account switching.
     pub switch_accounts: Vec<u32>,
-    /// When true, force-switch to `switch_accounts[0]` once at bot startup
-    /// before running the first routine.
-    pub switch_to_first_on_start: bool,
+    /// Optional Supercell ID slot (1..=16) to switch to once at bot startup
+    /// before running the first routine (`None` = stay on current account).
+    pub start_account: Option<u32>,
 }
 
 impl Default for GeneralConfig {
@@ -93,7 +93,7 @@ impl Default for GeneralConfig {
             package_name: "com.supercell.clashofclans".to_string(),
             input_mode: InputMode::Minitouch,
             switch_accounts: Vec::new(),
-            switch_to_first_on_start: false,
+            start_account: None,
         }
     }
 }
@@ -107,6 +107,49 @@ pub enum InputMode {
     Minitouch,
     /// Legacy fallback via `adb shell input tap/swipe`.
     LegacyAdb,
+}
+
+/// Early End Battle options (EBO) evaluated during live battle monitoring.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EndBattleConfig {
+    /// End battle when remaining enemy Gold, Elixir, and Dark are all 0.
+    pub stop_when_loot_zero: bool,
+    /// End battle when remaining enemy loot does not change for `no_loot_change_secs`.
+    pub stop_on_no_loot_change: bool,
+    /// Seconds of unchanged enemy loot before ending battle early.
+    pub no_loot_change_secs: u64,
+    /// End battle when 1 star is reached (requires calibrated `battle_stars[0]`).
+    pub stop_on_one_star: bool,
+    /// End battle when 2 stars are reached (requires calibrated `battle_stars[1]`).
+    pub stop_on_two_stars: bool,
+    /// End battle when destruction % >= `pct_above_min` (requires calibrated `damage_pct`).
+    pub stop_on_pct_above: bool,
+    /// Destruction percentage threshold (1..=100).
+    pub pct_above_min: u8,
+    /// End battle when destruction % does not change for `pct_no_change_secs`.
+    pub stop_on_pct_no_change: bool,
+    /// Seconds of unchanged destruction % before ending battle early.
+    pub pct_no_change_secs: u64,
+    /// End battle when calibrated own storage bars are full.
+    pub stop_when_storage_full: bool,
+}
+
+impl Default for EndBattleConfig {
+    fn default() -> Self {
+        Self {
+            stop_when_loot_zero: true,
+            stop_on_no_loot_change: true,
+            no_loot_change_secs: 20,
+            stop_on_one_star: false,
+            stop_on_two_stars: false,
+            stop_on_pct_above: false,
+            pct_above_min: 70,
+            stop_on_pct_no_change: false,
+            pct_no_change_secs: 20,
+            stop_when_storage_full: false,
+        }
+    }
 }
 
 /// Attack strategy configuration.
@@ -123,6 +166,8 @@ pub struct AttackConfig {
     pub spell_usage: HashMap<String, bool>,
     /// Hero usage rules.
     pub hero_usage: HashMap<String, bool>,
+    /// Early End Battle options (EBO) during live battle monitoring.
+    pub end_battle: EndBattleConfig,
 }
 
 impl Default for AttackConfig {
@@ -133,6 +178,7 @@ impl Default for AttackConfig {
             troop_composition: HashMap::new(),
             spell_usage: HashMap::new(),
             hero_usage: HashMap::new(),
+            end_battle: EndBattleConfig::default(),
         }
     }
 }
@@ -423,6 +469,11 @@ pub fn validate_config(config: &BotConfig) -> anyhow::Result<()> {
         }
         if !seen_accounts.insert(acc) {
             anyhow::bail!("switch_accounts must not contain duplicate account {}", acc);
+        }
+    }
+    if let Some(acc) = config.general.start_account {
+        if !(1..=16).contains(&acc) {
+            anyhow::bail!("start_account must be between 1 and 16 (got {})", acc);
         }
     }
     Ok(())

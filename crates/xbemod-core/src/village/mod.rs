@@ -22,7 +22,7 @@ pub mod view;
 /// (typically 760x1080 on MuMu).
 pub async fn zoomout(bot: &mut Bot) -> Result<()> {
     bot.emulator.zoom_out(false).await?;
-    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    crate::control::sleep_control(std::time::Duration::from_millis(600)).await?;
     Ok(())
 }
 

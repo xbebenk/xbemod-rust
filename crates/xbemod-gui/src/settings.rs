@@ -528,16 +528,41 @@ impl ConfigApp {
                     .color(TEXT_MUTED),
                 );
                 ui.add_space(6.0);
-                widgets::toggle_switch(
-                    ui,
-                    &mut s.config.general.switch_to_first_on_start,
-                    "Switch to first account on start before running routine",
-                );
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Start from account").color(TEXT_SECONDARY));
+                    let selected_label = match s.config.general.start_account {
+                        Some(acc) => format!("Account #{}", acc),
+                        None => "Current (no initial switch)".to_string(),
+                    };
+                    let choices: Vec<u32> = if s.config.general.switch_accounts.is_empty() {
+                        (1..=16).collect()
+                    } else {
+                        s.config.general.switch_accounts.clone()
+                    };
+                    egui::ComboBox::from_id_source("start_account_sel")
+                        .selected_text(selected_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut s.config.general.start_account,
+                                None,
+                                "Current (no initial switch)",
+                            );
+                            for acc in choices {
+                                ui.selectable_value(
+                                    &mut s.config.general.start_account,
+                                    Some(acc),
+                                    format!("Account #{}", acc),
+                                );
+                            }
+                        });
+                });
                 ui.add_space(4.0);
-                let note = if s.config.general.switch_to_first_on_start {
-                    "Startup behavior: Bot will switch to the 1st selected slot first before collecting/upgrading."
-                } else {
-                    "Note: Make sure the game is already logged into the 1st selected slot when starting (or enable the toggle above)."
+                let note = match s.config.general.start_account {
+                    Some(acc) => format!(
+                        "Startup behavior: Bot will switch to Account #{} first before running routines, then continue rotation from there.",
+                        acc
+                    ),
+                    None => "Note: Bot starts on whichever account is currently open on screen, then follows the rotation order below.".to_string(),
                 };
                 ui.label(RichText::new(note).size(11.5).italics().color(TEXT_MUTED));
                 ui.add_space(8.0);
@@ -581,6 +606,9 @@ impl ConfigApp {
                                 if resp.clicked() {
                                     if let Some(pos) = order_pos {
                                         s.config.general.switch_accounts.remove(pos);
+                                        if s.config.general.start_account == Some(acc) {
+                                            s.config.general.start_account = None;
+                                        }
                                     } else {
                                         s.config.general.switch_accounts.push(acc);
                                     }
@@ -603,6 +631,7 @@ impl ConfigApp {
 
                     if !list.is_empty() && ui.button("Clear").clicked() {
                         s.config.general.switch_accounts.clear();
+                        s.config.general.start_account = None;
                     }
                 });
             },
@@ -698,6 +727,83 @@ impl ConfigApp {
                     &mut s.list_drafts,
                     &mut s.map_bool_drafts,
                     "Hero name (e.g. King)",
+                );
+            },
+        );
+
+        self.card_with_icon(
+            ui,
+            icons::CLOCK,
+            "End Battle Options (EBO)",
+            Some("Early exit rules during battle monitoring"),
+            |s, ui| {
+                let eb = &mut s.config.attack.end_battle;
+                widgets::toggle_switch(
+                    ui,
+                    &mut eb.stop_when_loot_zero,
+                    "Stop when remaining enemy loot is 0/0/0",
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    widgets::toggle_switch(
+                        ui,
+                        &mut eb.stop_on_no_loot_change,
+                        "Stop on no loot change",
+                    );
+                    ui.add_space(12.0);
+                    ui.add_enabled(
+                        eb.stop_on_no_loot_change,
+                        egui::DragValue::new(&mut eb.no_loot_change_secs)
+                            .range(3..=120)
+                            .prefix("Wait: ")
+                            .suffix(" s"),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    widgets::toggle_switch(ui, &mut eb.stop_on_one_star, "Stop at 1 Star");
+                    ui.add_space(12.0);
+                    widgets::toggle_switch(ui, &mut eb.stop_on_two_stars, "Stop at 2 Stars");
+                    ui.add_space(12.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut eb.stop_when_storage_full,
+                        "Stop when own storage full",
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    widgets::toggle_switch(ui, &mut eb.stop_on_pct_above, "Stop on % >=");
+                    ui.add_space(8.0);
+                    ui.add_enabled(
+                        eb.stop_on_pct_above,
+                        egui::DragValue::new(&mut eb.pct_above_min)
+                            .range(1..=100)
+                            .suffix("%"),
+                    );
+                    ui.add_space(16.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut eb.stop_on_pct_no_change,
+                        "Stop on no % change",
+                    );
+                    ui.add_space(8.0);
+                    ui.add_enabled(
+                        eb.stop_on_pct_no_change,
+                        egui::DragValue::new(&mut eb.pct_no_change_secs)
+                            .range(3..=120)
+                            .prefix("Wait: ")
+                            .suffix(" s"),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Note: Loot 0 & No Loot Change work immediately. Stars, %, and Storage Full activate once their pixels/ROI are calibrated in roi.rs.",
+                    )
+                    .size(11.5)
+                    .italics()
+                    .color(TEXT_MUTED),
                 );
             },
         );

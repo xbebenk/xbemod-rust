@@ -1,9 +1,11 @@
 //! Village view convergence: zoom-out + center base using stone & village size.
 
 use crate::helpers::click::random_center_drag;
+use crate::screen::{detect_screen, dismiss_screen_step, ScreenStep};
 use crate::village::objects::StoneResult;
 use crate::village::scenery::diamond_center;
 use crate::village::size::get_village_size;
+use xbemod_vision::ColorAnalyzer;
 
 
 /// Preset pinch-in (zoom-out) statis yang di-push sekali ke device.
@@ -50,12 +52,44 @@ pub async fn converge_view(
 ) -> anyhow::Result<CenterResult> {
     let mut last = CenterResult::default();
     let mut prev_drag_from: Option<(i32, i32)> = None;
+    let analyzer = ColorAnalyzer::new();
+    let mut popup_retries = 0usize;
 
     for i in 1..=max_iters {
-        crate::control::check_control_or(&bot.control).await?;
+        let screen = loop {
+            crate::control::check_control_or(&bot.control).await?;
 
-        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
-        let screen = bot.capture.capture(None).await?;
+            bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+            let img = bot.capture.capture(None).await?;
+            crate::control::check_control_or(&bot.control).await?;
+
+            let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+            if step == ScreenStep::MainScreen {
+                break img;
+            }
+
+            popup_retries += 1;
+            if popup_retries > 8 {
+                tracing::warn!(
+                    "converge_view: terhalang {:?} terlalu lama ({}x); batalkan converge",
+                    step,
+                    popup_retries
+                );
+                last.iterations = i;
+                last.reason = format!("blocked:{:?}", step);
+                return Ok(last);
+            }
+
+            tracing::info!(
+                "converge_view: popup/screen {:?} menghalangi MainScreen, dismiss ({}/8)...",
+                step,
+                popup_retries
+            );
+            let acted = dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
+            let wait_ms = if acted { 900 } else { 700 };
+            crate::control::sleep_control(std::time::Duration::from_millis(wait_ms)).await?;
+        };
+
         let (sw, sh) = screen.dimensions();
         let vs = get_village_size(&screen);
         let stone = vs.stone.clone();

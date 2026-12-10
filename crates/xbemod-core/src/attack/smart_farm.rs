@@ -4,7 +4,7 @@
 use crate::attack::bar::refresh_remaining_bar;
 use crate::attack::models::{AttackBar, AttackSummary, LootInfo, UnitKind};
 use crate::attack::roi::AttackRoiConfig;
-use crate::attack::search::end_battle_and_return_home;
+use crate::attack::search::{end_battle_and_return_home, read_enemy_loot};
 use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
 use crate::helpers::click::{rand_range, tap};
@@ -15,7 +15,7 @@ use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
+use xbemod_vision::{ColorAnalyzer, Image, SymbolOcr, Template, TemplateMatcher};
 
 /// Four quadrants of the village diamond.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -352,8 +352,32 @@ pub(crate) fn interpolate_points(
     pts
 }
 
+async fn dismiss_battle_card_if_present(bot: &mut Bot) -> Result<bool> {
+    if !bot
+        .screen_cfg
+        .battle_card_choice
+        .iter()
+        .any(|p| p.is_calibrated())
+    {
+        return Ok(false);
+    }
+    let analyzer = ColorAnalyzer::new();
+    let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if detect_screen(&analyzer, &img, &bot.screen_cfg) == ScreenStep::BattleCardChoice {
+        tracing::info!("SmartFarm: BattleCardChoice popup terdeteksi saat deploy, memilih kartu...");
+        let acted =
+            dismiss_screen_step(&*bot.emulator, ScreenStep::BattleCardChoice, &bot.screen_cfg)
+                .await?;
+        if acted {
+            sleep_control(Duration::from_millis(1200)).await?;
+        }
+        return Ok(acted);
+    }
+    Ok(false)
+}
+
 async fn deploy_slot_along_diamond(
-    bot: &Bot,
+    bot: &mut Bot,
     slot_name: &str,
     slot_tap: (i32, i32),
     amount: u32,
@@ -365,12 +389,17 @@ async fn deploy_slot_along_diamond(
         return Ok(0);
     }
 
+    if dismiss_battle_card_if_present(bot).await? {
+        sleep_control(Duration::from_millis(150)).await?;
+    }
+
     check_control().await?;
     bot.emulator.tap(slot_tap.0, slot_tap.1).await?;
     sleep_control(Duration::from_millis(180)).await?;
 
     let mut remaining = amount;
     let mut deployed = 0u32;
+    let mut last_card_check = Instant::now();
 
     for (edge_idx, &side) in sides.iter().enumerate() {
         if remaining == 0 {
@@ -406,6 +435,14 @@ async fn deploy_slot_along_diamond(
                     bot.attack_roi.deploy_bounds.3,
                 );
                 tracing::info!("  -> {} select ({},{}) -> tap {} ({},{})", slot_name, slot_tap.0, slot_tap.1, side.as_str(), jx, jy);
+                if last_card_check.elapsed() >= Duration::from_millis(1500) {
+                    if dismiss_battle_card_if_present(bot).await? {
+                        check_control().await?;
+                        bot.emulator.tap(slot_tap.0, slot_tap.1).await?;
+                        sleep_control(Duration::from_millis(180)).await?;
+                    }
+                    last_card_check = Instant::now();
+                }
                 bot.emulator.tap(jx, jy).await?;
                 remaining -= 1;
                 deployed += 1;
@@ -434,30 +471,197 @@ async fn deploy_slot_along_diamond(
     Ok(deployed)
 }
 
-/// Shared battle monitoring loop: hero abilities, remaining loot/troops, ReturnHome / End Battle.
+#[derive(Debug, Clone, Default)]
+pub struct BattleEboSnapshot {
+    pub damage_pct: Option<u8>,
+    pub damage_raw: String,
+    pub stars: u8,
+    pub star_hits: [bool; 3],
+    pub storage_hits: [bool; 3],
+    pub storage_full: bool,
+}
+
+fn isolate_white_digits_pct(img: &Image, min_rgb: u8) -> xbemod_vision::ImageBuf {
+    let (w, h) = img.dimensions();
+    let mut out = xbemod_vision::ImageBuf::from_pixel(w, h, image::Rgba([0, 0, 0, 255]));
+    for (x, y, p) in img.enumerate_pixels() {
+        let min_c = p[0].min(p[1]).min(p[2]);
+        if min_c >= min_rgb {
+            out.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+        }
+    }
+    out
+}
+
+fn read_damage_pct_raw(
+    img: &Image,
+    ocr: &SymbolOcr,
+    roi: &AttackRoiConfig,
+    save_crop: bool,
+) -> (Option<u8>, String) {
+    let r = roi.damage_pct;
+    if r.2 == 0 || r.3 == 0 {
+        return (None, String::new());
+    }
+    let iw = img.width() as i32;
+    let ih = img.height() as i32;
+    let x = r.0.clamp(0, (iw - 1).max(0)) as u32;
+    let y = r.1.clamp(0, (ih - 1).max(0)) as u32;
+    let w = (r.2 as i32).min(iw - x as i32).max(1) as u32;
+    let h = (r.3 as i32).min(ih - y as i32).max(1) as u32;
+    let raw_sub = image::imageops::crop_imm(img, x, y, w, h).to_image();
+    let crop = isolate_white_digits_pct(&raw_sub, 200);
+    if save_crop {
+        let dir = Path::new("Logs").join("attack_crops");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = raw_sub.save(dir.join("damage_pct.png"));
+        let _ = crop.save(dir.join("damage_pct_iso.png"));
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() % 100_000)
+            .unwrap_or(0);
+        let prefix = format!("damage_pct_{}", ts);
+        let _ = xbemod_vision::ocr::extract_glyph_crops(
+            &crop,
+            &dir.join("glyphs"),
+            &prefix,
+            230,
+        );
+    }
+    if !ocr.fonts.contains_key(&roi.damage_pct_font) {
+        if save_crop {
+            tracing::warn!(
+                "damage_pct: font '{}' belum terisi di assets/ocr_symbols/{}; glyph crop disimpan ke Logs/attack_crops/glyphs/",
+                roi.damage_pct_font,
+                roi.damage_pct_font
+            );
+        }
+        return (None, String::new());
+    }
+    let Ok(res) = ocr.recognize(&crop, &roi.damage_pct_font) else {
+        return (None, String::new());
+    };
+    let raw = res.text.trim().to_string();
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return (None, raw);
+    }
+    let pct = digits.parse::<u16>().ok().map(|v| v.min(100) as u8);
+    (pct, raw)
+}
+
+fn read_damage_pct(img: &Image, ocr: &SymbolOcr, roi: &AttackRoiConfig) -> Option<u8> {
+    read_damage_pct_raw(img, ocr, roi, false).0
+}
+
+fn detect_battle_stars(analyzer: &ColorAnalyzer, img: &Image, roi: &AttackRoiConfig) -> u8 {
+    let mut stars = 0u8;
+    for (idx, p) in roi.battle_stars.iter().enumerate() {
+        if p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 25) {
+            stars = (idx + 1) as u8;
+        }
+    }
+    stars
+}
+
+fn own_storage_is_full(analyzer: &ColorAnalyzer, img: &Image, roi: &AttackRoiConfig) -> bool {
+    let mut calibrated = 0usize;
+    for p in &roi.own_storage_full {
+        if !p.is_calibrated() {
+            continue;
+        }
+        calibrated += 1;
+        if !analyzer.color_at(img, p.x, p.y, p.color, 25) {
+            return false;
+        }
+    }
+    calibrated > 0
+}
+
+/// Inspect battle EBO sensors (damage %, stars, own storage full) for Vision Tester.
+pub fn inspect_battle_ebo(
+    img: &Image,
+    ocr: &SymbolOcr,
+    roi: &AttackRoiConfig,
+    save_debug: bool,
+) -> BattleEboSnapshot {
+    let analyzer = ColorAnalyzer::new();
+    let (damage_pct, damage_raw) = read_damage_pct_raw(img, ocr, roi, save_debug);
+
+    let mut star_hits = [false; 3];
+    let mut stars = 0u8;
+    for (idx, p) in roi.battle_stars.iter().enumerate() {
+        if p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 25) {
+            star_hits[idx] = true;
+            stars = (idx + 1) as u8;
+        }
+    }
+
+    let mut storage_hits = [false; 3];
+    for (idx, p) in roi.own_storage_full.iter().enumerate() {
+        if p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 25) {
+            storage_hits[idx] = true;
+        }
+    }
+    let storage_full = own_storage_is_full(&analyzer, img, roi);
+
+    if save_debug {
+        let mut ov = img.clone();
+        let r = roi.damage_pct;
+        if r.2 > 0 && r.3 > 0 {
+            draw_rect(&mut ov, r.0, r.1, r.2, r.3, (0, 255, 255, 255), 2);
+        }
+        for (idx, p) in roi.battle_stars.iter().enumerate() {
+            if p.is_calibrated() {
+                let c = if star_hits[idx] { (0, 255, 0, 255) } else { (255, 60, 60, 255) };
+                draw_rect(&mut ov, p.x as i32 - 3, p.y as i32 - 3, 7, 7, c, 2);
+            }
+        }
+        for (idx, p) in roi.own_storage_full.iter().enumerate() {
+            if p.is_calibrated() {
+                let c = if storage_hits[idx] { (0, 255, 0, 255) } else { (255, 165, 0, 255) };
+                draw_rect(&mut ov, p.x as i32 - 3, p.y as i32 - 3, 7, 7, c, 2);
+            }
+        }
+        let dir = Path::new("Logs").join("attack_crops");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = ov.save(dir.join("ebo_overlay.png"));
+    }
+
+    BattleEboSnapshot {
+        damage_pct,
+        damage_raw,
+        stars,
+        star_hits,
+        storage_hits,
+        storage_full,
+    }
+}
+
+/// Shared battle monitoring loop: hero abilities, EBO (loot/stars/%/storage), ReturnHome / End Battle.
 pub(crate) async fn monitor_battle_until_end(
     bot: &mut Bot,
     bar: &mut AttackBar,
-    _target_loot: &LootInfo,
+    target_loot: &LootInfo,
     dropped_hero_taps: &[(String, i32, i32)],
     started: Instant,
 ) -> Result<LootInfo> {
     let analyzer = ColorAnalyzer::new();
     let max_battle = Duration::from_secs(bot.attack_roi.max_battle_secs);
     let hero_delay = Duration::from_secs(bot.attack_roi.hero_ability_delay_secs);
+    let ebo = bot.config.attack.end_battle.clone();
+
     let mut heroes_activated = false;
+    let mut last_loot: Option<(u64, u64, u64)> = None;
+    let mut last_loot_change = Instant::now();
+    let mut zero_loot_ticks: u8 = 0;
+    let mut last_pct: Option<u8> = None;
+    let mut last_pct_change = Instant::now();
+    let mut final_loot = *target_loot;
 
     loop {
         check_control().await?;
         let elapsed = started.elapsed();
-
-        if !heroes_activated && !dropped_hero_taps.is_empty() && elapsed >= hero_delay {
-            for (hname, hx, hy) in dropped_hero_taps {
-                tracing::info!("Battle: aktivasi ability Hero {}", hname);
-                let _ = tap(&*bot.emulator, *hx, *hy).await;
-            }
-            heroes_activated = true;
-        }
 
         let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
@@ -472,17 +676,123 @@ pub(crate) async fn monitor_battle_until_end(
                 tracing::info!("Sudah kembali di MainScreen");
                 break;
             }
+            ScreenStep::BattleCardChoice => {
+                tracing::info!("Battle monitor: popup 3-kartu event terdeteksi, memilih kartu...");
+                if dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await? {
+                    sleep_control(Duration::from_millis(1200)).await?;
+                    last_loot_change = Instant::now();
+                    last_pct_change = Instant::now();
+                    continue;
+                }
+            }
             ScreenStep::AttackPage => {
-                let rem_units = {
+                if !heroes_activated && !dropped_hero_taps.is_empty() && elapsed >= hero_delay {
+                    for (hname, hx, hy) in dropped_hero_taps {
+                        tracing::info!("Battle: aktivasi ability Hero {}", hname);
+                        let _ = tap(&*bot.emulator, *hx, *hy).await;
+                    }
+                    heroes_activated = true;
+                }
+
+                let (rem_units, cur_loot, cur_pct) = {
                     let ocr = bot.auto_upgrade_ocr.borrow();
                     refresh_remaining_bar(&img, bar, &ocr, &bot.attack_roi);
-                    bar.total_remaining()
+                    let loot_now = read_enemy_loot(&img, &ocr, &bot.attack_roi, false);
+                    let pct_now = read_damage_pct(&img, &ocr, &bot.attack_roi);
+                    (bar.total_remaining(), loot_now, pct_now)
                 };
+                final_loot = cur_loot;
+
+                let stars = detect_battle_stars(&analyzer, &img, &bot.attack_roi);
+                let cur_tuple = (cur_loot.gold, cur_loot.elixir, cur_loot.dark);
+
+                if cur_tuple == (0, 0, 0) {
+                    zero_loot_ticks = zero_loot_ticks.saturating_add(1);
+                } else {
+                    zero_loot_ticks = 0;
+                }
+
+                match last_loot {
+                    Some(prev) if prev == cur_tuple => {}
+                    _ => {
+                        last_loot = Some(cur_tuple);
+                        last_loot_change = Instant::now();
+                    }
+                }
+
+                if let Some(p) = cur_pct {
+                    if last_pct != Some(p) {
+                        last_pct = Some(p);
+                        last_pct_change = Instant::now();
+                    }
+                }
+
                 tracing::debug!(
-                    "Battle monitor ({}s): sisa unit={}",
+                    "Battle monitor ({}s): [G] {} [E] {} [D] {} pct={:?} stars={} unit={}",
                     elapsed.as_secs(),
+                    cur_loot.gold,
+                    cur_loot.elixir,
+                    cur_loot.dark,
+                    cur_pct,
+                    stars,
                     rem_units
                 );
+
+                if ebo.stop_when_loot_zero && zero_loot_ticks >= 2 {
+                    tracing::info!("Battle EBO: sisa loot musuh 0/0/0 -> End Battle");
+                    end_battle_and_return_home(bot).await?;
+                    break;
+                }
+                if ebo.stop_on_one_star && stars >= 1 {
+                    tracing::info!("Battle EBO: 1 Star tercapai -> End Battle");
+                    end_battle_and_return_home(bot).await?;
+                    break;
+                }
+                if ebo.stop_on_two_stars && stars >= 2 {
+                    tracing::info!("Battle EBO: 2 Stars tercapai -> End Battle");
+                    end_battle_and_return_home(bot).await?;
+                    break;
+                }
+                if let Some(p) = cur_pct {
+                    if ebo.stop_on_pct_above && p >= ebo.pct_above_min {
+                        tracing::info!(
+                            "Battle EBO: destruction {}% >= {}% -> End Battle",
+                            p,
+                            ebo.pct_above_min
+                        );
+                        end_battle_and_return_home(bot).await?;
+                        break;
+                    }
+                    if ebo.stop_on_pct_no_change
+                        && last_pct_change.elapsed() >= Duration::from_secs(ebo.pct_no_change_secs.max(3))
+                    {
+                        tracing::info!(
+                            "Battle EBO: destruction {}% tidak berubah {}s -> End Battle",
+                            p,
+                            ebo.pct_no_change_secs
+                        );
+                        end_battle_and_return_home(bot).await?;
+                        break;
+                    }
+                }
+                if ebo.stop_when_storage_full && own_storage_is_full(&analyzer, &img, &bot.attack_roi) {
+                    tracing::info!("Battle EBO: storage penuh -> End Battle");
+                    end_battle_and_return_home(bot).await?;
+                    break;
+                }
+                if ebo.stop_on_no_loot_change
+                    && last_loot_change.elapsed() >= Duration::from_secs(ebo.no_loot_change_secs.max(3))
+                {
+                    tracing::info!(
+                        "Battle EBO: loot tidak berubah selama {}s (sisa {}/{}/{}) -> End Battle",
+                        ebo.no_loot_change_secs,
+                        cur_loot.gold,
+                        cur_loot.elixir,
+                        cur_loot.dark
+                    );
+                    end_battle_and_return_home(bot).await?;
+                    break;
+                }
             }
             other => {
                 tracing::debug!("Battle monitor: screen={:?}", other);
@@ -498,7 +808,7 @@ pub(crate) async fn monitor_battle_until_end(
         sleep_control(Duration::from_secs(2)).await?;
     }
 
-    Ok(LootInfo::default())
+    Ok(final_loot)
 }
 
 /// Execute SmartFarm on `AttackPage`, deploy tank-first along diamond sides,
@@ -588,8 +898,24 @@ pub async fn run_smart_farm(
 
     // 4. Leftover sweep: re-check bar once and drop any remaining troops on primary side
     sleep_control(Duration::from_millis(800)).await?;
-    let leftover_img =
+    let mut leftover_img =
         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if detect_screen(&ColorAnalyzer::new(), &leftover_img, &bot.screen_cfg)
+        == ScreenStep::BattleCardChoice
+    {
+        tracing::info!("SmartFarm: BattleCardChoice terdeteksi sebelum leftover sweep, memilih kartu...");
+        if dismiss_screen_step(
+            &*bot.emulator,
+            ScreenStep::BattleCardChoice,
+            &bot.screen_cfg,
+        )
+        .await?
+        {
+            sleep_control(Duration::from_millis(1200)).await?;
+            leftover_img =
+                capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        }
+    }
     {
         let ocr = bot.auto_upgrade_ocr.borrow();
         refresh_remaining_bar(&leftover_img, bar, &ocr, &bot.attack_roi);

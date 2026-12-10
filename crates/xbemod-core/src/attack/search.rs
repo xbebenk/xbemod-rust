@@ -180,10 +180,26 @@ pub fn matches_search_filters(loot: &LootInfo, filters: &SearchFilters) -> bool 
 /// Navigate from `MainScreen` (Normal village) through Multiplayer -> ArmyOverview -> `AttackPage`.
 pub async fn enter_search(bot: &mut Bot) -> Result<()> {
     let analyzer = ColorAnalyzer::new();
-    let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+    let mut img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let mut step = detect_screen(&analyzer, &img, &bot.screen_cfg);
     if step == ScreenStep::AttackPage {
         return Ok(());
+    }
+    if step != ScreenStep::MainScreen {
+        tracing::info!(
+            "enter_search: layar saat ini {:?}, tunggu/dismiss ke MainScreen dulu...",
+            step
+        );
+        crate::screen::wait_main_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &bot.screen_cfg,
+            Duration::from_secs(15),
+        )
+        .await?;
+        img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        step = detect_screen(&analyzer, &img, &bot.screen_cfg);
     }
     if step != ScreenStep::MainScreen {
         bail!("enter_search: expected MainScreen, got {:?}", step);
