@@ -170,6 +170,9 @@ pub struct ConfigApp {
     idle_preview_rgba: Option<(u32, u32, Vec<u8>)>,
     idle_adb_serial: String,
     preview_dirty: bool,
+    last_attack_report: Option<xbemod_core::SessionLootReport>,
+    last_session_elapsed_secs: u64,
+    attack_report_filter_account: Option<u32>,
     rt: tokio::runtime::Runtime,
 }
 
@@ -182,7 +185,8 @@ struct NavItem {
 
 const NAV_DASHBOARD: usize = 0;
 const NAV_LOGS: usize = 1;
-const NAV_EMULATOR: usize = 8;
+const NAV_ATTACK_REPORT: usize = 2;
+const NAV_EMULATOR: usize = 9;
 
 const NAV: &[NavItem] = &[
     NavItem {
@@ -196,6 +200,12 @@ const NAV: &[NavItem] = &[
         icon: icons::TERMINAL_WINDOW,
         title: "Logs",
         subtitle: "Live tracing events and bot execution history",
+    },
+    NavItem {
+        section: None,
+        icon: icons::COINS,
+        title: "Attack Report",
+        subtitle: "Session loot totals, per-account breakdown, and raid history",
     },
     NavItem {
         section: None,
@@ -301,6 +311,9 @@ impl ConfigApp {
             idle_preview_rgba: None,
             idle_adb_serial: String::new(),
             preview_dirty: false,
+            last_attack_report: None,
+            last_session_elapsed_secs: 0,
+            attack_report_filter_account: None,
             rt: tokio::runtime::Runtime::new().expect("failed to build tokio runtime"),
         }
     }
@@ -659,8 +672,18 @@ impl eframe::App for ConfigApp {
                         );
                         ui.add_space(2.0);
                     }
+                    let attack_count = self
+                        .bot_telemetry
+                        .as_ref()
+                        .and_then(|arc| arc.lock().ok())
+                        .map(|t| t.attack_report.total_attacks)
+                        .filter(|&n| n > 0)
+                        .or_else(|| self.last_attack_report.as_ref().map(|r| r.total_attacks).filter(|&n| n > 0))
+                        .unwrap_or(0);
                     let badge = if i == NAV_LOGS && log_count > 0 {
                         Some(log_count.to_string())
+                    } else if i == NAV_ATTACK_REPORT && attack_count > 0 {
+                        Some(attack_count.to_string())
                     } else {
                         None
                     };
@@ -787,13 +810,14 @@ impl eframe::App for ConfigApp {
                 match self.active_tab {
                     0 => self.dashboard_tab(ctx, ui),
                     1 => self.logs_tab(ui),
-                    2 => self.vision_tab(ui),
-                    3 => self.village_tab(ui),
-                    4 => self.attack_search_tab(ui),
-                    5 => self.upgrades_tab(ui),
-                    6 => self.donate_scheduler_tab(ui),
-                    7 => self.general_accounts_tab(ui),
-                    8 => self.card_with_icon(
+                    2 => self.attack_report_tab(ui),
+                    3 => self.vision_tab(ui),
+                    4 => self.village_tab(ui),
+                    5 => self.attack_search_tab(ui),
+                    6 => self.upgrades_tab(ui),
+                    7 => self.donate_scheduler_tab(ui),
+                    8 => self.general_accounts_tab(ui),
+                    9 => self.card_with_icon(
                         ui,
                         icons::MONITOR,
                         "MuMu Emulator Controls",
@@ -802,7 +826,7 @@ impl eframe::App for ConfigApp {
                             s.emulator_tab(ui);
                         },
                     ),
-                    9 => self.notify_advanced_tab(ui),
+                    10 => self.notify_advanced_tab(ui),
                     _ => {}
                 }
             });
@@ -1138,12 +1162,219 @@ impl ConfigApp {
                             {
                                 s.active_tab = NAV_LOGS;
                             }
+                            if ui
+                                .button(format!("{}  Report", icons::COINS))
+                                .clicked()
+                            {
+                                s.active_tab = NAV_ATTACK_REPORT;
+                            }
                         });
                     },
                 );
             });
         });
     }
+
+    fn attack_report_tab(&mut self, ui: &mut egui::Ui) {
+        if let Some((rep, secs)) = self
+            .bot_telemetry
+            .as_ref()
+            .and_then(|arc| arc.lock().ok())
+            .map(|t| (t.attack_report.clone(), t.session_elapsed_secs))
+        {
+            if rep.total_attacks > 0 || self.last_attack_report.is_none() {
+                self.last_attack_report = Some(rep);
+            }
+            self.last_session_elapsed_secs = secs;
+        }
+
+        let rep = self.last_attack_report.clone().unwrap_or_default();
+        let elapsed = self.last_session_elapsed_secs;
+        let (rg, re, rd) = rep.hourly_rates(elapsed);
+        let losses = rep.total_attacks.saturating_sub(rep.total_wins);
+
+        ui.columns(4, |cols| {
+            widgets::kpi_tile(
+                &mut cols[0],
+                icons::COINS,
+                "Gold Looted",
+                &format!(
+                    "+{} ({}/h)",
+                    xbemod_core::attack::report::format_res_short(rep.total_gold),
+                    xbemod_core::attack::report::format_res_short(rg)
+                ),
+                WARNING,
+            );
+            widgets::kpi_tile(
+                &mut cols[1],
+                icons::COINS,
+                "Elixir Looted",
+                &format!(
+                    "+{} ({}/h)",
+                    xbemod_core::attack::report::format_res_short(rep.total_elixir),
+                    xbemod_core::attack::report::format_res_short(re)
+                ),
+                ACCENT_HOVER,
+            );
+            widgets::kpi_tile(
+                &mut cols[2],
+                icons::COINS,
+                "Dark Elixir Looted",
+                &format!(
+                    "+{} ({}/h)",
+                    xbemod_core::attack::report::format_res_short(rep.total_dark),
+                    xbemod_core::attack::report::format_res_short(rd)
+                ),
+                INFO,
+            );
+            widgets::kpi_tile(
+                &mut cols[3],
+                icons::SWORD,
+                "Raids & Efficiency",
+                &format!(
+                    "{} atk ({}W/{}L) | {:.1}* {:.0}%",
+                    rep.total_attacks,
+                    rep.total_wins,
+                    losses,
+                    rep.avg_stars(),
+                    rep.avg_pct()
+                ),
+                SUCCESS,
+            );
+        });
+
+        ui.add_space(10.0);
+
+        self.card_with_icon(
+            ui,
+            icons::COINS,
+            "Attack Log & Session Breakdown",
+            Some("Auto-saved to Logs/attack_report.txt & Logs/attack_log.csv"),
+            |s, ui| {
+                if rep.total_attacks == 0 {
+                    let msg = if s.running {
+                        format!(
+                            "Sesi berjalan ({}) - menunggu serangan pertama...",
+                            xbemod_core::attack::report::format_duration_hms(elapsed)
+                        )
+                    } else {
+                        "Belum ada serangan pada sesi ini. Start bot untuk mulai mencatat Attack Report.".to_string()
+                    };
+                    ui.label(RichText::new(msg).size(12.5).color(TEXT_MUTED));
+                    return;
+                }
+
+                let (ag, ae, ad) = rep.avg_loot();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Session: {}  |  Total Search: {}  |  Avg/Raid: +{}G / +{}E / {}D",
+                            xbemod_core::attack::report::format_duration_hms(elapsed),
+                            rep.total_searches,
+                            xbemod_core::attack::report::format_res_k(ag),
+                            xbemod_core::attack::report::format_res_k(ae),
+                            ad,
+                        ))
+                        .size(12.0)
+                        .color(TEXT_SECONDARY),
+                    );
+                    if rep.total_bonus_gold > 0 || rep.total_bonus_elixir > 0 || rep.total_bonus_dark > 0 {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!(
+                                "Win Bonus: +{}G / +{}E / +{}D",
+                                xbemod_core::attack::report::format_res_short(rep.total_bonus_gold),
+                                xbemod_core::attack::report::format_res_short(rep.total_bonus_elixir),
+                                xbemod_core::attack::report::format_res_short(rep.total_bonus_dark),
+                            ))
+                            .size(12.0)
+                            .color(SUCCESS),
+                        );
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Filter Akun:").size(12.0).color(TEXT_MUTED));
+                    if ui.selectable_label(s.attack_report_filter_account.is_none(), "All").clicked() {
+                        s.attack_report_filter_account = None;
+                    }
+                    for (ac, st) in &rep.per_account {
+                        let label = format!(
+                            "#{} ({}atk: +{}G/+{}E/+{}D)",
+                            ac,
+                            st.attacks,
+                            xbemod_core::attack::report::format_res_short(st.gold),
+                            xbemod_core::attack::report::format_res_short(st.elixir),
+                            xbemod_core::attack::report::format_res_short(st.dark),
+                        );
+                        if ui.selectable_label(s.attack_report_filter_account == Some(*ac), label).clicked() {
+                            s.attack_report_filter_account = Some(*ac);
+                        }
+                    }
+                    if !s.running && ui.button("Clear View").clicked() {
+                        s.last_attack_report = None;
+                        s.last_session_elapsed_secs = 0;
+                        s.attack_report_filter_account = None;
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .max_height(ui.available_height().max(260.0))
+                    .show(ui, |ui| {
+                        egui::Grid::new("attack_report_full_table")
+                            .striped(true)
+                            .spacing([14.0, 5.0])
+                            .show(ui, |ui| {
+                                for h in ["#", "AC", "TIME", "DUR", "SRC", "MD", "GOLD", "ELIX", "DE", "S", "%", "RES", "END", "B.GOLD", "B.ELIX", "B.DE"] {
+                                    ui.label(RichText::new(h).small().strong().color(TEXT_SECONDARY));
+                                }
+                                ui.end_row();
+                                for e in rep
+                                    .entries
+                                    .iter()
+                                    .rev()
+                                    .filter(|e| s.attack_report_filter_account.map_or(true, |ac| e.account == Some(ac)))
+                                {
+                                    let ac = e.account.map(|a| a.to_string()).unwrap_or_else(|| "-".to_string());
+                                    let pct = e.destruction_pct.map(|p| format!("{}%", p)).unwrap_or_else(|| "-".to_string());
+                                    let (res_txt, res_col) = match e.won {
+                                        Some(true) => ("WIN", SUCCESS),
+                                        Some(false) => ("LOSE", DANGER),
+                                        None => ("-", TEXT_MUTED),
+                                    };
+                                    let bg = if e.bonus_loot.ok { xbemod_core::attack::report::format_res_k(e.bonus_loot.gold) } else { "-".to_string() };
+                                    let be = if e.bonus_loot.ok { xbemod_core::attack::report::format_res_k(e.bonus_loot.elixir) } else { "-".to_string() };
+                                    let bd = if e.bonus_loot.ok { e.bonus_loot.dark.to_string() } else { "-".to_string() };
+                                    ui.label(RichText::new(e.index.to_string()).monospace().small());
+                                    ui.label(RichText::new(ac).monospace().small());
+                                    ui.label(RichText::new(&e.time_hhmm).monospace().small());
+                                    ui.label(RichText::new(format!("{}s", e.duration_secs)).monospace().small());
+                                    ui.label(RichText::new(e.searches.to_string()).monospace().small());
+                                    ui.label(RichText::new(&e.strategy).monospace().small());
+                                    ui.label(RichText::new(xbemod_core::attack::report::format_res_k(e.gained_loot.gold)).monospace().small().color(WARNING));
+                                    ui.label(RichText::new(xbemod_core::attack::report::format_res_k(e.gained_loot.elixir)).monospace().small().color(ACCENT_HOVER));
+                                    ui.label(RichText::new(e.gained_loot.dark.to_string()).monospace().small().color(INFO));
+                                    ui.label(RichText::new(e.stars.to_string()).monospace().small());
+                                    ui.label(RichText::new(pct).monospace().small());
+                                    ui.label(RichText::new(res_txt).monospace().small().color(res_col));
+                                    ui.label(RichText::new(&e.end_reason).monospace().small().color(TEXT_SECONDARY));
+                                    ui.label(RichText::new(bg).monospace().small().color(SUCCESS));
+                                    ui.label(RichText::new(be).monospace().small().color(SUCCESS));
+                                    ui.label(RichText::new(bd).monospace().small().color(SUCCESS));
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            },
+        );
+    }
+
     fn village_tab(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
@@ -1523,6 +1754,41 @@ impl ConfigApp {
                                                 snap.star_hits,
                                                 snap.storage_full,
                                                 snap.storage_hits,
+                                            ))
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                let msg = s.vision_status.clone();
+                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                            }
+
+                            if ui.button(format!("{}  Test ReturnHome Loot", icons::COINS)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test ReturnHome Loot (Gain + Bonus)...");
+                                s.vision_status = match s.make_action_bot_with(true, false) {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            if !b.screenshot_path.as_os_str().is_empty() {
+                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                            }
+                                            let img = b.capture.capture(None).await?;
+                                            let ocr = b.auto_upgrade_ocr.borrow();
+                                            let rh = xbemod_core::attack::read_return_home_loot(
+                                                &img,
+                                                &ocr,
+                                                &b.attack_roi,
+                                                true,
+                                                true,
+                                            );
+                                            Ok::<String, anyhow::Error>(format!(
+                                                "ReturnHome -> Gain(G={} E={} D={}) | Bonus(G={} E={} D={}) | saved Logs/attack_crops/return_home_overlay.png",
+                                                rh.gain.gold,
+                                                rh.gain.elixir,
+                                                rh.gain.dark,
+                                                rh.bonus.gold,
+                                                rh.bonus.elixir,
+                                                rh.bonus.dark,
                                             ))
                                         })
                                         .unwrap_or_else(|e| format!("error: {}", e)),
@@ -1935,6 +2201,8 @@ impl ConfigApp {
         let telemetry = Arc::new(Mutex::new(BotTelemetry::default()));
         self.bot_control = Some(control.clone());
         self.bot_telemetry = Some(telemetry.clone());
+        self.last_attack_report = None;
+        self.last_session_elapsed_secs = 0;
         self.paused = false;
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2066,6 +2334,14 @@ impl ConfigApp {
                         self.emu.status = step.to_string();
                     } else {
                         if msg == "Bot stopped." || msg.starts_with("Error") {
+                            if let Some(arc) = &self.bot_telemetry {
+                                if let Ok(t) = arc.lock() {
+                                    if t.attack_report.total_attacks > 0 {
+                                        self.last_attack_report = Some(t.attack_report.clone());
+                                        self.last_session_elapsed_secs = t.session_elapsed_secs;
+                                    }
+                                }
+                            }
                             self.running = false;
                             self.stopping = false;
                             self.paused = false;
@@ -2090,6 +2366,14 @@ impl ConfigApp {
                     self.running = false;
                     self.stopping = false;
                     self.paused = false;
+                    if let Some(arc) = &self.bot_telemetry {
+                        if let Ok(t) = arc.lock() {
+                            if t.attack_report.total_attacks > 0 {
+                                self.last_attack_report = Some(t.attack_report.clone());
+                                self.last_session_elapsed_secs = t.session_elapsed_secs;
+                            }
+                        }
+                    }
                     self.bot_control = None;
                     self.bot_telemetry = None;
                     self.preview_seq = 0;
@@ -2478,6 +2762,9 @@ mod tests {
             idle_preview_rgba: None,
             idle_adb_serial: String::new(),
             preview_dirty: false,
+            last_attack_report: None,
+            last_session_elapsed_secs: 0,
+            attack_report_filter_account: None,
             rt: tokio::runtime::Runtime::new().unwrap(),
         }
     }

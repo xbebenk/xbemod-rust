@@ -165,6 +165,11 @@ pub struct CoCScreenConfig {
     /// Rect of the "Okay" / dismiss button on post-defense screen.
     pub post_defense_ok: Rect,
 
+    /// Star Bonus reward popup.
+    pub star_bonus_page: [PixelPoint; 2],
+    /// Rect of the dismiss/okay button on Star Bonus popup.
+    pub star_bonus_page_ok: Rect,
+
     /// Top-right Builder upgrade dropdown menu.
     pub builder_menu: [PixelPoint; 2],
     /// Rect/coord of red X to close the Builder menu.
@@ -284,7 +289,7 @@ impl Default for CoCScreenConfig {
             profile_btn: (50, 50),
             settings_modal: [
                 PixelPoint::rgb(975, 118, 0xDE, 0x21, 0x25), // red X button on Settings modal
-                PixelPoint::todo(0, 0),                      // TODO: calibrate 2nd pixel on Settings modal
+                PixelPoint::rgb(77, 140, 0x5D, 0x55, 0x52),  // left border settings 5D5552
             ],
             settings_close: (975, 118, 0, 0),
             settings_tab: PixelPoint::rgb(875, 85, 0xE7, 0xE8, 0xE1),
@@ -357,6 +362,12 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(120, 640, 0xD3, 0xC7, 0x96),
             ],
             post_defense_ok: (20, 635, 100, 100),
+
+            star_bonus_page: [
+                PixelPoint::rgb(545, 615, 0x8B, 0xD4, 0x3B), // green dismiss button
+                PixelPoint::rgb(543, 223, 0xFF, 0xFF, 0xFF), // white popup anchor
+            ],
+            star_bonus_page_ok: (445, 570, 180, 60),
 
             builder_menu: [
                 PixelPoint::rgb(1054, 42, 0xCF, 0x1B, 0x24), // red X top-right BuilderMenu
@@ -493,6 +504,8 @@ pub enum ScreenStep {
     ReturnHomeLose,
     /// Post-defense summary ("While you were away!").
     PostDefense,
+    /// Star Bonus reward popup.
+    StarBonusPage,
     /// Main screen (ready).
     MainScreen,
     /// No known stage matched.
@@ -568,6 +581,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "loading", &cfg.loading, cfg.tolerance);
     log_stage(analyzer, img, "problem", &cfg.problem, cfg.tolerance);
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
+    log_stage(analyzer, img, "star_bonus_page", &cfg.star_bonus_page, cfg.tolerance);
     log_stage(analyzer, img, "return_home", &cfg.return_home, cfg.tolerance);
     log_stage(analyzer, img, "return_home_lose", &cfg.return_home_lose, cfg.tolerance);
     log_stage(analyzer, img, "update_available", &cfg.update_available, cfg.tolerance);
@@ -633,6 +647,8 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::Problem
     } else if is_post_defense(analyzer, img, cfg) {
         ScreenStep::PostDefense
+    } else if is_star_bonus_page(analyzer, img, cfg) {
+        ScreenStep::StarBonusPage
     } else if is_return_home(analyzer, img, cfg) {
         ScreenStep::ReturnHome
     } else if is_return_home_lose(analyzer, img, cfg) {
@@ -710,6 +726,7 @@ pub fn matching_screens(
     let mut hits = Vec::new();
     if is_problem_affect(analyzer, img, cfg) { hits.push(ScreenStep::Problem); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
+    if is_star_bonus_page(analyzer, img, cfg) { hits.push(ScreenStep::StarBonusPage); }
     if is_return_home(analyzer, img, cfg) {
         hits.push(ScreenStep::ReturnHome);
     } else if is_return_home_lose(analyzer, img, cfg) {
@@ -899,6 +916,11 @@ pub fn is_return_home_lose(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScree
 /// Post-defense ("While you were away!") screen.
 pub fn is_post_defense(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.post_defense, cfg.tolerance)
+}
+
+/// Star Bonus reward popup.
+pub fn is_star_bonus_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.star_bonus_page, cfg.tolerance)
 }
 
 /// Top-right Builder upgrade dropdown menu.
@@ -1182,6 +1204,9 @@ pub async fn dismiss_screen_step(
         }
         ScreenStep::PostDefense => {
             tap_if_calibrated(emulator, "Post-defense screen", cfg.post_defense_ok).await
+        }
+        ScreenStep::StarBonusPage => {
+            tap_if_calibrated(emulator, "Star Bonus page", cfg.star_bonus_page_ok).await
         }
         ScreenStep::Logo => {
             tracing::info!("Loading: Supercell logo...");
@@ -1560,6 +1585,10 @@ mod tests {
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.post_defense), &cfg),
             ScreenStep::PostDefense
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.star_bonus_page), &cfg),
+            ScreenStep::StarBonusPage
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.event_window), &cfg),

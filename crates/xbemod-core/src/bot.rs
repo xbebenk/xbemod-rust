@@ -49,6 +49,8 @@ pub struct BotTelemetry {
     /// Downscaled RGBA preview: (width, height, rgba_bytes).
     pub preview_rgba: Option<(u32, u32, Vec<u8>)>,
     pub preview_seq: u64,
+    pub session_elapsed_secs: u64,
+    pub attack_report: crate::attack::report::SessionLootReport,
 }
 
 /// The main bot struct tying together profile, vision, emulator, and scheduler.
@@ -103,6 +105,8 @@ pub struct Bot {
     account_timers: HashMap<u32, AccountState>,
     just_switched_account: bool,
     pending_start_account: Option<u32>,
+    pub session_started: Instant,
+    pub attack_report: crate::attack::report::SessionLootReport,
 }
 
 impl Bot {
@@ -267,6 +271,8 @@ impl Bot {
             account_timers: HashMap::new(),
             just_switched_account: false,
             pending_start_account,
+            session_started: Instant::now(),
+            attack_report: crate::attack::report::SessionLootReport::default(),
         }
     }
 
@@ -405,6 +411,7 @@ impl Bot {
         self.state = BotState::Running;
         if let Ok(mut t) = self.telemetry.lock() {
             t.adb_serial = self.emulator.serial().to_string();
+            t.session_elapsed_secs = self.session_started.elapsed().as_secs();
             t.account_total = self.switch_accounts.len();
             t.step_label = "Starting".to_string();
         }
@@ -522,6 +529,7 @@ impl Bot {
 
         if let Ok(mut t) = self.telemetry.lock() {
             t.adb_serial = self.emulator.serial().to_string();
+            t.session_elapsed_secs = self.session_started.elapsed().as_secs();
             if !self.switch_accounts.is_empty() {
                 t.active_account = Some(self.switch_accounts[self.account_cursor]);
                 t.account_index = self.account_cursor;
@@ -558,7 +566,20 @@ impl Bot {
                 .unwrap_or(true);
         if should_attack {
             self.set_telemetry_step("Searching & attacking");
-            let _summary = crate::attack::run_attack_cycle(self).await?;
+            if let Some(summary) = crate::attack::run_attack_cycle(self).await? {
+                let active_acc = self.switch_accounts.get(self.account_cursor).copied();
+                let entry = self.attack_report.record_attack(active_acc, &summary);
+                let elapsed_secs = self.session_started.elapsed().as_secs();
+                crate::attack::report::log_and_persist_attack_report(
+                    &entry,
+                    &self.attack_report,
+                    elapsed_secs,
+                );
+                if let Ok(mut t) = self.telemetry.lock() {
+                    t.attack_report = self.attack_report.clone();
+                    t.session_elapsed_secs = elapsed_secs;
+                }
+            }
             self.last_attack = Some(Instant::now());
             self.needs_converge = true;
             self.village_diamond = None;
