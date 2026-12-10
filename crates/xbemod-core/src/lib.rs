@@ -13,6 +13,7 @@ pub mod state;
 pub mod village;
 pub mod vision_test;
 
+pub use attack::{AccountLootTotals, AttackReportEntry, SessionLootReport};
 pub use bot::{Bot, BotTelemetry, GameState, RunState};
 pub use screen::{detect_screen, dismiss_screen_step, inspect_screen, wait_main_screen, CoCScreenConfig, MainKind, ScreenStep};
 pub use state::BotState;

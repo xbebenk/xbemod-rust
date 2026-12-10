@@ -4,7 +4,8 @@
 use crate::attack::bar::refresh_remaining_bar;
 use crate::attack::models::{AttackBar, AttackSummary, LootInfo, UnitKind};
 use crate::attack::roi::AttackRoiConfig;
-use crate::attack::search::{end_battle_and_return_home, read_enemy_loot};
+use crate::attack::search::{end_battle_and_return_home_with_report, read_enemy_loot, read_return_home_loot};
+use crate::attack::spells::{deploy_pre_troop_spells, step_mid_battle_spells, SpellBattleContext};
 use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
 use crate::helpers::click::{rand_range, tap};
@@ -116,11 +117,10 @@ fn inner_diamond(diamond: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
     )
 }
 
-fn load_smartfarm_templates(dir: &Path) -> Vec<(String, Template)> {
+fn load_pngs_with_weight(dir: &Path, weight: u32, out: &mut Vec<(String, Template, u32)>) {
     if !dir.is_dir() {
-        return Vec::new();
+        return;
     }
-    let mut out = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -133,14 +133,117 @@ fn load_smartfarm_templates(dir: &Path) -> Vec<(String, Template)> {
                 .unwrap_or("")
                 .to_string();
             if let Ok(t) = Template::load(&p) {
-                out.push((stem, t));
+                out.push((stem, t, weight));
             }
         }
     }
+}
+
+fn load_smartfarm_templates(dir: &Path) -> Vec<(String, Template, u32)> {
+    let mut out = Vec::new();
+    // Backward-compatible flat PNGs in smartfarm/ + weighted category subfolders
+    load_pngs_with_weight(dir, 1, &mut out);
+    load_pngs_with_weight(&dir.join("collector"), 1, &mut out);
+    load_pngs_with_weight(&dir.join("storage"), 2, &mut out);
+    load_pngs_with_weight(&dir.join("townhall"), 4, &mut out);
     out
 }
 
-/// Analyze enemy village diamond + optional collector templates to choose best SmartFarm sides.
+fn side_idx(s: Side4) -> usize {
+    match s {
+        Side4::TopLeft => 0,
+        Side4::TopRight => 1,
+        Side4::BottomLeft => 2,
+        Side4::BottomRight => 3,
+    }
+}
+
+fn fallback_adjacent_sides(max_sides: usize) -> Vec<Side4> {
+    let pairs = [
+        (Side4::TopLeft, Side4::TopRight),
+        (Side4::TopRight, Side4::BottomRight),
+        (Side4::BottomLeft, Side4::BottomRight),
+        (Side4::TopLeft, Side4::BottomLeft),
+    ];
+    let pick = pairs[rand_range(0, 3).clamp(0, 3) as usize];
+    if max_sides <= 1 {
+        vec![pick.0]
+    } else {
+        vec![pick.0, pick.1]
+    }
+}
+
+/// Choose 1 focused side or 2 adjacent sides from quadrant scores `[TL, TR, BL, BR]`.
+pub fn choose_sides_from_scores(
+    scores: [u32; 4],
+    in_count: u32,
+    out_count: u32,
+    inside_pct_threshold: u32,
+    max_sides: usize,
+) -> Vec<Side4> {
+    let max_s = max_sides.clamp(1, 2);
+    let total = in_count + out_count;
+    if total == 0 || scores.iter().all(|&v| v == 0) {
+        return fallback_adjacent_sides(max_s);
+    }
+
+    let mut ranked = [
+        (Side4::TopLeft, scores[0]),
+        (Side4::TopRight, scores[1]),
+        (Side4::BottomLeft, scores[2]),
+        (Side4::BottomRight, scores[3]),
+    ];
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let best_side = ranked[0].0;
+    let best_score = ranked[0].1;
+    let second_score = ranked[1].1;
+    let pct_in = (in_count * 100) / total;
+
+    if max_s == 1
+        || pct_in > inside_pct_threshold
+        || (best_score >= second_score.saturating_mul(2) && best_score >= 3)
+    {
+        return vec![best_side];
+    }
+
+    // Pick best adjacent pair (never opposite corners like TL+BR), with stronger side first.
+    let adjacent_pairs = [
+        (Side4::TopLeft, Side4::TopRight),
+        (Side4::TopRight, Side4::BottomRight),
+        (Side4::BottomLeft, Side4::BottomRight),
+        (Side4::TopLeft, Side4::BottomLeft),
+    ];
+    let mut best_pair = adjacent_pairs[0];
+    let mut best_pair_score = 0u32;
+    let mut best_contains_top = false;
+
+    for (a, b) in adjacent_pairs {
+        let sa = scores[side_idx(a)];
+        let sb = scores[side_idx(b)];
+        let pscore = sa + sb;
+        let has_top = a == best_side || b == best_side;
+        if pscore > best_pair_score || (pscore == best_pair_score && has_top && !best_contains_top) {
+            best_pair = (a, b);
+            best_pair_score = pscore;
+            best_contains_top = has_top;
+        }
+    }
+
+    let (first, second) = if scores[side_idx(best_pair.1)] > scores[side_idx(best_pair.0)] {
+        (best_pair.1, best_pair.0)
+    } else {
+        (best_pair.0, best_pair.1)
+    };
+
+    if scores[side_idx(second)] == 0 {
+        vec![first]
+    } else {
+        vec![first, second]
+    }
+}
+
+/// Analyze enemy village diamond + optional weighted templates to choose 1 or 2 adjacent SmartFarm sides.
 fn plan_smart_farm_sides(
     screen: &Image,
     roi: &AttackRoiConfig,
@@ -152,13 +255,15 @@ fn plan_smart_farm_sides(
 
     let templates = load_smartfarm_templates(&roi.smartfarm_templates_dir);
     if templates.is_empty() {
+        let chosen = fallback_adjacent_sides(roi.smartfarm_max_sides);
         tracing::info!(
-            "SmartFarm: scenery={} diamond={:?} (tanpa template {:?} -> serang 4 sisi)",
+            "SmartFarm: scenery={} diamond={:?} (tanpa template {:?} -> serang {:?})",
             vs.scenery,
             diamond,
-            roi.smartfarm_templates_dir
+            roi.smartfarm_templates_dir,
+            chosen.iter().map(|s| s.as_str()).collect::<Vec<_>>()
         );
-        return (diamond, Side4::all().to_vec());
+        return (diamond, chosen);
     }
 
     let matcher = TemplateMatcher {
@@ -174,12 +279,12 @@ fn plan_smart_farm_sides(
         diamond.3.min(screen.height() as i32),
     );
 
-    let mut counts = [0u32; 4]; // TL, TR, BL, BR
+    let mut scores = [0u32; 4]; // TL, TR, BL, BR
     let mut in_count = 0u32;
     let mut out_count = 0u32;
-    let mut detected_pts: Vec<(i32, i32, bool)> = Vec::new();
+    let mut detected_pts: Vec<(i32, i32, bool, u32)> = Vec::new();
 
-    for (_name, tmpl) in &templates {
+    for (_name, tmpl, weight) in &templates {
         for m in matcher.find_all_region(screen, tmpl, region) {
             let (cx, cy) = m.center();
             if !is_inside_diamond(cx, cy, diamond) {
@@ -187,7 +292,7 @@ fn plan_smart_farm_sides(
             }
             let dedup = detected_pts
                 .iter()
-                .any(|&(px, py, _)| (px - cx).abs() < 12 && (py - cy).abs() < 12);
+                .any(|&(px, py, _, _)| (px - cx).abs() < 12 && (py - cy).abs() < 12);
             if dedup {
                 continue;
             }
@@ -198,64 +303,33 @@ fn plan_smart_farm_sides(
                 out_count += 1;
             }
             let s = classify_side(cx, cy, diamond);
-            match s {
-                Side4::TopLeft => counts[0] += 1,
-                Side4::TopRight => counts[1] += 1,
-                Side4::BottomLeft => counts[2] += 1,
-                Side4::BottomRight => counts[3] += 1,
-            }
-            detected_pts.push((cx, cy, is_in));
+            scores[side_idx(s)] += *weight;
+            detected_pts.push((cx, cy, is_in, *weight));
         }
     }
 
-    let total = in_count + out_count;
-    if total == 0 {
-        tracing::info!(
-            "SmartFarm: scenery={} diamond={:?} (0 kolektor terdeteksi -> serang 4 sisi)",
-            vs.scenery,
-            diamond
-        );
-        return (diamond, Side4::all().to_vec());
-    }
-
-    let mut ranked = [
-        (Side4::TopLeft, counts[0]),
-        (Side4::TopRight, counts[1]),
-        (Side4::BottomLeft, counts[2]),
-        (Side4::BottomRight, counts[3]),
-    ];
-    ranked.sort_by(|a, b| b.1.cmp(&a.1));
-
-    let pct_in = (in_count * 100) / total;
-    let chosen: Vec<Side4> = if pct_in > roi.smartfarm_inside_pct {
-        tracing::info!(
-            "SmartFarm: {}% kolektor di dalam (In={}/Out={}) -> fokus sisi {}",
-            pct_in,
-            in_count,
-            out_count,
-            ranked[0].0.as_str()
-        );
-        vec![ranked[0].0]
-    } else {
-        let max_s = roi.smartfarm_max_sides.clamp(1, 4);
-        let nonzero: Vec<Side4> = ranked
-            .iter()
-            .filter(|(_, c)| *c > 0)
-            .take(max_s)
-            .map(|(s, _)| *s)
-            .collect();
-        if nonzero.is_empty() {
-            Side4::all().to_vec()
-        } else {
-            nonzero
-        }
-    };
+    let chosen = choose_sides_from_scores(
+        scores,
+        in_count,
+        out_count,
+        roi.smartfarm_inside_pct,
+        roi.smartfarm_max_sides,
+    );
 
     if save_debug {
         let mut ov = screen.clone();
-        for &(px, py, is_in) in &detected_pts {
-            let color = if is_in { (255, 60, 60, 255) } else { (0, 255, 255, 255) };
-            draw_rect(&mut ov, px - 6, py - 6, 12, 12, color, 2);
+        for &(px, py, is_in, w) in &detected_pts {
+            let color = if w >= 4 {
+                (255, 0, 255, 255)
+            } else if w >= 2 {
+                (255, 165, 0, 255)
+            } else if is_in {
+                (255, 60, 60, 255)
+            } else {
+                (0, 255, 255, 255)
+            };
+            let thick = if w >= 4 { 3 } else { 2 };
+            draw_rect(&mut ov, px - 6, py - 6, 12, 12, color, thick);
         }
         let dir = Path::new("Logs").join("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
@@ -263,12 +337,14 @@ fn plan_smart_farm_sides(
     }
 
     tracing::info!(
-        "SmartFarm: scenery={} TL={} TR={} BL={} BR={} -> pilih sisi {:?}",
+        "SmartFarm: scenery={} scores(TL={} TR={} BL={} BR={}) In={}/Out={} -> pilih sisi {:?}",
         vs.scenery,
-        counts[0],
-        counts[1],
-        counts[2],
-        counts[3],
+        scores[0],
+        scores[1],
+        scores[2],
+        scores[3],
+        in_count,
+        out_count,
         chosen.iter().map(|s| s.as_str()).collect::<Vec<_>>()
     );
     (diamond, chosen)
@@ -638,14 +714,37 @@ pub fn inspect_battle_ebo(
     }
 }
 
-/// Shared battle monitoring loop: hero abilities, EBO (loot/stars/%/storage), ReturnHome / End Battle.
+#[derive(Debug, Clone)]
+pub(crate) struct BattleMonitorOutcome {
+    pub remaining_loot: LootInfo,
+    pub gain_loot: LootInfo,
+    pub bonus_loot: LootInfo,
+    pub stars: u8,
+    pub destruction_pct: Option<u8>,
+    pub won: Option<bool>,
+    pub end_reason: String,
+}
+
+/// Shared battle monitoring loop (default without SmartFarm spells, e.g. for CSV).
 pub(crate) async fn monitor_battle_until_end(
     bot: &mut Bot,
     bar: &mut AttackBar,
     target_loot: &LootInfo,
     dropped_hero_taps: &[(String, i32, i32)],
     started: Instant,
-) -> Result<LootInfo> {
+) -> Result<BattleMonitorOutcome> {
+    monitor_battle_with_spells(bot, bar, target_loot, dropped_hero_taps, started, None).await
+}
+
+/// Shared battle monitoring loop with optional SmartFarm mid-battle spell deployment.
+pub(crate) async fn monitor_battle_with_spells(
+    bot: &mut Bot,
+    bar: &mut AttackBar,
+    target_loot: &LootInfo,
+    dropped_hero_taps: &[(String, i32, i32)],
+    started: Instant,
+    mut spell_ctx: Option<SpellBattleContext>,
+) -> Result<BattleMonitorOutcome> {
     let analyzer = ColorAnalyzer::new();
     let max_battle = Duration::from_secs(bot.attack_roi.max_battle_secs);
     let hero_delay = Duration::from_secs(bot.attack_roi.hero_ability_delay_secs);
@@ -657,7 +756,12 @@ pub(crate) async fn monitor_battle_until_end(
     let mut zero_loot_ticks: u8 = 0;
     let mut last_pct: Option<u8> = None;
     let mut last_pct_change = Instant::now();
+    let mut last_stars: u8 = 0;
+    let won: Option<bool>;
+    let end_reason: String;
     let mut final_loot = *target_loot;
+    let mut gain_loot = LootInfo::default();
+    let mut bonus_loot = LootInfo::default();
 
     loop {
         check_control().await?;
@@ -669,11 +773,29 @@ pub(crate) async fn monitor_battle_until_end(
         match step {
             ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
                 tracing::info!("Battle selesai ({:?} terdeteksi)", step);
+                let is_win = step == ScreenStep::ReturnHome || last_stars >= 1;
+                won = Some(is_win);
+                end_reason = if step == ScreenStep::ReturnHome { "Victory".to_string() } else { "Defeat".to_string() };
+                let any_rh_roi = bot.attack_roi.gain_gold.2 > 0
+                    || bot.attack_roi.gain_elixir.2 > 0
+                    || bot.attack_roi.win_bonus_gold.2 > 0
+                    || bot.attack_roi.win_bonus_elixir.2 > 0;
+                if any_rh_roi {
+                    sleep_control(Duration::from_millis(4300)).await?;
+                    let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
+                    let dbg = bot.config.advanced.debug_images;
+                    let ocr = bot.auto_upgrade_ocr.borrow();
+                    let rh = read_return_home_loot(&settled, &ocr, &bot.attack_roi, step == ScreenStep::ReturnHome, dbg);
+                    gain_loot = rh.gain;
+                    bonus_loot = rh.bonus;
+                }
                 dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
                 break;
             }
             ScreenStep::MainScreen => {
                 tracing::info!("Sudah kembali di MainScreen");
+                won = if last_stars >= 1 { Some(true) } else { None };
+                end_reason = "MainScreen".to_string();
                 break;
             }
             ScreenStep::BattleCardChoice => {
@@ -701,15 +823,17 @@ pub(crate) async fn monitor_battle_until_end(
                     let pct_now = read_damage_pct(&img, &ocr, &bot.attack_roi);
                     (bar.total_remaining(), loot_now, pct_now)
                 };
-                final_loot = cur_loot;
-
                 let stars = detect_battle_stars(&analyzer, &img, &bot.attack_roi);
+                last_stars = last_stars.max(stars);
                 let cur_tuple = (cur_loot.gold, cur_loot.elixir, cur_loot.dark);
 
                 if cur_tuple == (0, 0, 0) {
                     zero_loot_ticks = zero_loot_ticks.saturating_add(1);
                 } else {
                     zero_loot_ticks = 0;
+                }
+                if cur_loot.ok || zero_loot_ticks >= 2 || cur_pct == Some(100) {
+                    final_loot = cur_loot;
                 }
 
                 match last_loot {
@@ -740,17 +864,29 @@ pub(crate) async fn monitor_battle_until_end(
 
                 if ebo.stop_when_loot_zero && zero_loot_ticks >= 2 {
                     tracing::info!("Battle EBO: sisa loot musuh 0/0/0 -> End Battle");
-                    end_battle_and_return_home(bot).await?;
+                    won = Some(last_stars >= 1);
+                    end_reason = "Loot0".to_string();
+                    let rh = end_battle_and_return_home_with_report(bot).await?;
+                    gain_loot = rh.gain;
+                    bonus_loot = rh.bonus;
                     break;
                 }
                 if ebo.stop_on_one_star && stars >= 1 {
                     tracing::info!("Battle EBO: 1 Star tercapai -> End Battle");
-                    end_battle_and_return_home(bot).await?;
+                    won = Some(true);
+                    end_reason = "1Star".to_string();
+                    let rh = end_battle_and_return_home_with_report(bot).await?;
+                    gain_loot = rh.gain;
+                    bonus_loot = rh.bonus;
                     break;
                 }
                 if ebo.stop_on_two_stars && stars >= 2 {
                     tracing::info!("Battle EBO: 2 Stars tercapai -> End Battle");
-                    end_battle_and_return_home(bot).await?;
+                    won = Some(true);
+                    end_reason = "2Stars".to_string();
+                    let rh = end_battle_and_return_home_with_report(bot).await?;
+                    gain_loot = rh.gain;
+                    bonus_loot = rh.bonus;
                     break;
                 }
                 if let Some(p) = cur_pct {
@@ -760,7 +896,11 @@ pub(crate) async fn monitor_battle_until_end(
                             p,
                             ebo.pct_above_min
                         );
-                        end_battle_and_return_home(bot).await?;
+                        won = Some(last_stars >= 1);
+                        end_reason = format!("Pct>={}", p);
+                        let rh = end_battle_and_return_home_with_report(bot).await?;
+                    gain_loot = rh.gain;
+                    bonus_loot = rh.bonus;
                         break;
                     }
                     if ebo.stop_on_pct_no_change
@@ -771,15 +911,37 @@ pub(crate) async fn monitor_battle_until_end(
                             p,
                             ebo.pct_no_change_secs
                         );
-                        end_battle_and_return_home(bot).await?;
+                        won = Some(last_stars >= 1);
+                        end_reason = format!("PctStall{}s", ebo.pct_no_change_secs);
+                        let rh = end_battle_and_return_home_with_report(bot).await?;
+                    gain_loot = rh.gain;
+                    bonus_loot = rh.bonus;
                         break;
                     }
                 }
                 if ebo.stop_when_storage_full && own_storage_is_full(&analyzer, &img, &bot.attack_roi) {
                     tracing::info!("Battle EBO: storage penuh -> End Battle");
-                    end_battle_and_return_home(bot).await?;
+                    won = Some(last_stars >= 1);
+                    end_reason = "Full".to_string();
+                    let rh = end_battle_and_return_home_with_report(bot).await?;
+                    gain_loot = rh.gain;
+                    bonus_loot = rh.bonus;
                     break;
                 }
+                if let Some(ref mut sctx) = spell_ctx {
+                    let _ = step_mid_battle_spells(
+                        bot,
+                        bar,
+                        &img,
+                        sctx,
+                        elapsed,
+                        stars,
+                        cur_pct,
+                        last_loot_change.elapsed(),
+                    )
+                    .await;
+                }
+
                 if ebo.stop_on_no_loot_change
                     && last_loot_change.elapsed() >= Duration::from_secs(ebo.no_loot_change_secs.max(3))
                 {
@@ -790,7 +952,11 @@ pub(crate) async fn monitor_battle_until_end(
                         cur_loot.elixir,
                         cur_loot.dark
                     );
-                    end_battle_and_return_home(bot).await?;
+                    won = Some(last_stars >= 1);
+                    end_reason = format!("NoChg{}s", ebo.no_loot_change_secs);
+                    let rh = end_battle_and_return_home_with_report(bot).await?;
+                    gain_loot = rh.gain;
+                    bonus_loot = rh.bonus;
                     break;
                 }
             }
@@ -801,14 +967,30 @@ pub(crate) async fn monitor_battle_until_end(
 
         if elapsed >= max_battle {
             tracing::warn!("Battle timeout {}s; keluar ke desa", max_battle.as_secs());
-            end_battle_and_return_home(bot).await?;
+            won = Some(last_stars >= 1);
+            end_reason = "Timeout".to_string();
+            let rh = end_battle_and_return_home_with_report(bot).await?;
+            gain_loot = rh.gain;
+            bonus_loot = rh.bonus;
             break;
         }
 
         sleep_control(Duration::from_secs(2)).await?;
     }
 
-    Ok(final_loot)
+    if last_stars == 3 || last_pct == Some(100) {
+        final_loot = LootInfo { gold: 0, elixir: 0, dark: 0, ok: true };
+    }
+
+    Ok(BattleMonitorOutcome {
+        remaining_loot: final_loot,
+        gain_loot,
+        bonus_loot,
+        stars: last_stars,
+        destruction_pct: last_pct,
+        won,
+        end_reason,
+    })
 }
 
 /// Execute SmartFarm on `AttackPage`, deploy tank-first along diamond sides,
@@ -825,8 +1007,12 @@ pub async fn run_smart_farm(
         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     let (raw_diamond, sides) = plan_smart_farm_sides(&initial_img, &bot.attack_roi, save_debug);
     let diamond = expand_diamond_tiles(raw_diamond, 1.0);
+    let initial_troops = bar.total_troops();
 
     let mut units_deployed = 0u32;
+
+    // 0. Pre-deploy spells (Earthquake wall-break / optional AirDef Lightning)
+    units_deployed += deploy_pre_troop_spells(bot, bar, &initial_img, diamond, &sides).await?;
 
     // 1. Deploy normal troops in tactical tank-first order
     let mut troop_indices: Vec<(usize, (u8, usize))> = bar
@@ -938,22 +1124,61 @@ pub async fn run_smart_farm(
         sleep_control(Duration::from_millis(150)).await?;
     }
 
-    // 5. Monitor live battle
-    let last_loot =
-        monitor_battle_until_end(bot, bar, target_loot, &dropped_hero_taps, started).await?;
+    // 5. Monitor live battle (with SmartFarm mid-battle spell clustering)
+    let spell_ctx = SpellBattleContext::new(diamond, &sides, initial_troops);
+    let outcome = monitor_battle_with_spells(
+        bot,
+        bar,
+        target_loot,
+        &dropped_hero_taps,
+        started,
+        Some(spell_ctx),
+    )
+    .await?;
 
     Ok(AttackSummary {
         searches: 0,
         target_loot: *target_loot,
-        remaining_loot: last_loot,
+        remaining_loot: outcome.remaining_loot,
+        return_home_gain: outcome.gain_loot,
+        bonus_loot: outcome.bonus_loot,
         units_deployed,
         duration_secs: started.elapsed().as_secs(),
+        stars: outcome.stars,
+        destruction_pct: outcome.destruction_pct,
+        won: outcome.won,
+        end_reason: outcome.end_reason,
+        strategy: "SmartFarm".to_string(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choose_sides_picks_adjacent_or_single_focused() {
+        // Adjacent TL + TR wins when both active
+        assert_eq!(
+            choose_sides_from_scores([5, 4, 1, 0], 2, 8, 65, 2),
+            vec![Side4::TopLeft, Side4::TopRight]
+        );
+        // Opposite corners TL=3, BR=3 with TR=1 -> picks adjacent [TL, TR], never [TL, BR]
+        assert_eq!(
+            choose_sides_from_scores([3, 1, 0, 3], 1, 6, 65, 2),
+            vec![Side4::TopLeft, Side4::TopRight]
+        );
+        // Strong single dominant side -> focus 1 side
+        assert_eq!(
+            choose_sides_from_scores([6, 1, 0, 0], 1, 6, 65, 2),
+            vec![Side4::TopLeft]
+        );
+        // Inside majority -> focus 1 side
+        assert_eq!(
+            choose_sides_from_scores([4, 4, 0, 0], 8, 2, 65, 2),
+            vec![Side4::TopLeft]
+        );
+    }
 
     #[test]
     fn tank_comes_before_cleanup() {

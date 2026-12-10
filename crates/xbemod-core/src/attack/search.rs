@@ -35,8 +35,47 @@ fn crop_ocr(img: &Image, r: OcrRegion, invert: bool) -> ImageBuf {
     out
 }
 
+/// Keep only white or bright event-yellow CoC loot digits on pure black background.
+fn isolate_loot_digits(img: &ImageBuf) -> ImageBuf {
+    let (w, h) = img.dimensions();
+    let mut out = ImageBuf::from_pixel(w, h, Rgba([0, 0, 0, 255]));
+    for (x, y, p) in img.enumerate_pixels() {
+        let (r, g, b) = (p[0], p[1], p[2]);
+        let rg_close = (r as i16 - g as i16).abs() <= 28;
+        let is_white = r >= 205 && g >= 205 && b >= 200;
+        let is_yellow = r >= 212 && g >= 212 && rg_close && g.saturating_sub(b) >= 55;
+        if is_white || is_yellow {
+            out.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+        }
+    }
+    out
+}
+
 fn parse_digits(s: &str) -> u64 {
     let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.parse().unwrap_or(0)
+}
+
+fn parse_loot_from_ocr(res: &xbemod_vision::ocr::OcrResult) -> u64 {
+    if res.char_results.is_empty() {
+        return parse_digits(&res.text);
+    }
+    let mut digits = String::new();
+    let mut prev_end_x: Option<i32> = None;
+    for (idx, cr) in res.char_results.iter().enumerate() {
+        if let Some(px) = prev_end_x {
+            let gap = cr.bbox.0 - px;
+            let remaining = res.char_results.len() - idx;
+            // Wide gap followed by <=2 trailing chars = event badge (e.g. [cupcake] 2x)
+            if !digits.is_empty() && gap >= 18 && remaining <= 2 {
+                break;
+            }
+        }
+        if cr.ch.is_ascii_digit() {
+            digits.push(cr.ch);
+        }
+        prev_end_x = Some(cr.bbox.0 + cr.bbox.2 as i32);
+    }
     digits.parse().unwrap_or(0)
 }
 
@@ -50,16 +89,18 @@ fn read_loot_field(
     debug_name: Option<&str>,
 ) -> u64 {
     let cropped = crop_ocr(img, region, invert);
+    let processed = if invert { cropped.clone() } else { isolate_loot_digits(&cropped) };
     if let Some(fname) = debug_name {
         let dir = Path::new("Logs").join("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
-        let _ = cropped.save(dir.join(fname));
         let stem = Path::new(fname)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or(label);
+        let _ = cropped.save(dir.join(format!("{}_raw.png", stem)));
+        let _ = processed.save(dir.join(fname));
         let _ = xbemod_vision::ocr::extract_glyph_crops(
-            &cropped,
+            &processed,
             &dir.join("glyphs"),
             stem,
             230,
@@ -71,9 +112,9 @@ fn read_loot_field(
         tracing::warn!("loot_ocr: font '{}' belum ada, fallback ke 'coc-ms'", font);
         "coc-ms"
     };
-    match ocr.recognize(&cropped, active_font) {
+    match ocr.recognize(&processed, active_font) {
         Ok(res) => {
-            let val = parse_digits(&res.text);
+            let val = parse_loot_from_ocr(&res);
             tracing::debug!(
                 "loot_ocr[{}] region={:?} raw={:?} -> {} (conf={:.2})",
                 label,
@@ -164,6 +205,101 @@ pub fn read_enemy_loot(
         dark,
         ok: gold > 0 || elixir > 0,
     }
+}
+
+/// Post-battle loot & bonus read directly from the `ReturnHome` / `ReturnHomeLose` screen.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReturnHomeReportLoot {
+    pub gain: LootInfo,
+    pub bonus: LootInfo,
+}
+
+fn has_any_return_home_roi(roi: &AttackRoiConfig) -> bool {
+    [
+        roi.gain_gold,
+        roi.gain_elixir,
+        roi.gain_dark,
+        roi.win_bonus_gold,
+        roi.win_bonus_elixir,
+        roi.win_bonus_dark,
+    ]
+    .iter()
+    .any(|r| r.2 > 0 && r.3 > 0)
+}
+
+/// Read both gained loot (3 ROI) and optional Win Bonus (3 ROI) on `ReturnHome` / `ReturnHomeLose`.
+/// Uncalibrated regions `(0,0,0,0)` safely return `0`.
+pub fn read_return_home_loot(
+    img: &Image,
+    ocr: &SymbolOcr,
+    roi: &AttackRoiConfig,
+    include_bonus: bool,
+    save_debug: bool,
+) -> ReturnHomeReportLoot {
+    if save_debug {
+        let dir = Path::new("Logs").join("attack_crops");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut ov = img.clone();
+        for (r, c) in [
+            (roi.gain_gold, (255, 215, 0, 255)),
+            (roi.gain_elixir, (255, 80, 220, 255)),
+            (roi.gain_dark, (160, 80, 255, 255)),
+            (roi.win_bonus_gold, (0, 255, 255, 255)),
+            (roi.win_bonus_elixir, (80, 255, 120, 255)),
+            (roi.win_bonus_dark, (255, 165, 0, 255)),
+        ] {
+            if r.2 > 0 && r.3 > 0 {
+                draw_rect(&mut ov, r.0, r.1, r.2, r.3, c, 2);
+            }
+        }
+        let _ = ov.save(dir.join("return_home_overlay.png"));
+    }
+
+    let read_opt = |r: OcrRegion, font: &str, invert: bool, label: &str, dbg: Option<&str>| -> u64 {
+        if r.2 == 0 || r.3 == 0 {
+            return 0;
+        }
+        read_loot_field(ocr, img, r, font, invert, label, dbg)
+    };
+
+    let gg = read_opt(roi.gain_gold, &roi.gain_font, roi.gain_invert, "gain_gold", save_debug.then_some("gain_gold.png"));
+    let ge = read_opt(roi.gain_elixir, &roi.gain_font, roi.gain_invert, "gain_elixir", save_debug.then_some("gain_elixir.png"));
+    let gd = read_opt(roi.gain_dark, &roi.gain_font, roi.gain_invert, "gain_dark", save_debug.then_some("gain_dark.png"));
+
+    let (bg, be, bd) = if include_bonus {
+        (
+            read_opt(roi.win_bonus_gold, &roi.win_bonus_font, roi.win_bonus_invert, "win_bonus_gold", save_debug.then_some("win_bonus_gold.png")),
+            read_opt(roi.win_bonus_elixir, &roi.win_bonus_font, roi.win_bonus_invert, "win_bonus_elixir", save_debug.then_some("win_bonus_elixir.png")),
+            read_opt(roi.win_bonus_dark, &roi.win_bonus_font, roi.win_bonus_invert, "win_bonus_dark", save_debug.then_some("win_bonus_dark.png")),
+        )
+    } else {
+        (0, 0, 0)
+    };
+
+    ReturnHomeReportLoot {
+        gain: LootInfo {
+            gold: gg,
+            elixir: ge,
+            dark: gd,
+            ok: gg > 0 || ge > 0 || gd > 0,
+        },
+        bonus: LootInfo {
+            gold: bg,
+            elixir: be,
+            dark: bd,
+            ok: bg > 0 || be > 0 || bd > 0,
+        },
+    }
+}
+
+/// Read Win Bonus only on `ReturnHome` Victory screen.
+pub fn read_win_bonus(
+    img: &Image,
+    ocr: &SymbolOcr,
+    roi: &AttackRoiConfig,
+    save_debug: bool,
+) -> LootInfo {
+    read_return_home_loot(img, ocr, roi, true, save_debug).bonus
 }
 
 
@@ -321,10 +457,18 @@ pub async fn click_next_base(bot: &mut Bot) -> Result<()> {
 
 /// Leave `AttackPage` (End Battle / Surrender if needed) and return safely to `MainScreen`.
 pub async fn end_battle_and_return_home(bot: &mut Bot) -> Result<()> {
+    end_battle_and_return_home_with_report(bot).await.map(|_| ())
+}
+
+/// Leave `AttackPage` (End Battle / Surrender if needed), read `ReturnHome` gain/bonus if calibrated,
+/// and return safely to `MainScreen`.
+pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<ReturnHomeReportLoot> {
     let analyzer = ColorAnalyzer::new();
     let timeout = Duration::from_secs(30);
     let mut deadline = tokio::time::Instant::now() + timeout;
     let mut tapped_end = false;
+    let mut report_loot = ReturnHomeReportLoot::default();
+    let mut read_done = false;
 
     loop {
         deadline += check_control().await?;
@@ -332,8 +476,16 @@ pub async fn end_battle_and_return_home(bot: &mut Bot) -> Result<()> {
         let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
 
         match step {
-            ScreenStep::MainScreen => return Ok(()),
+            ScreenStep::MainScreen => return Ok(report_loot),
             ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
+                if !read_done && has_any_return_home_roi(&bot.attack_roi) {
+                    deadline += sleep_control(Duration::from_millis(3800)).await?;
+                    let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
+                    let dbg = bot.config.advanced.debug_images;
+                    let ocr = bot.auto_upgrade_ocr.borrow();
+                    report_loot = read_return_home_loot(&settled, &ocr, &bot.attack_roi, step == ScreenStep::ReturnHome, dbg);
+                    read_done = true;
+                }
                 dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
                 sleep_control(Duration::from_millis(1000)).await?;
             }
@@ -427,4 +579,38 @@ pub async fn run_village_search(bot: &mut Bot) -> Result<SearchOutcome> {
         searches: max_searches,
         last_loot,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xbemod_vision::ocr::{CharResult, OcrResult};
+
+    #[test]
+    fn isolate_loot_keeps_white_and_yellow_rejects_wood() {
+        let mut img = ImageBuf::from_pixel(4, 1, Rgba([238, 192, 138, 255])); // sandy wood bg
+        img.put_pixel(1, 0, Rgba([255, 250, 95, 255]));  // event yellow digit
+        img.put_pixel(2, 0, Rgba([255, 255, 255, 255])); // normal white digit
+        img.put_pixel(3, 0, Rgba([230, 195, 75, 255]));  // anti-aliased yellow halo
+        let iso = isolate_loot_digits(&img);
+        assert_eq!(iso.get_pixel(0, 0).0[0], 0);
+        assert_eq!(iso.get_pixel(1, 0).0[0], 255);
+        assert_eq!(iso.get_pixel(2, 0).0[0], 255);
+        assert_eq!(iso.get_pixel(3, 0).0[0], 0);
+    }
+
+    #[test]
+    fn parse_loot_ignores_trailing_2x_event_badge() {
+        let mk = |ch: char, x: i32| CharResult { ch, confidence: 0.95, bbox: (x, 0, 10, 20) };
+        let res = OcrResult {
+            text: "3091846?2".to_string(),
+            confidence: 0.95,
+            char_results: vec![
+                mk('3', 2), mk('0', 16), mk('9', 27), mk('1', 38),
+                mk('8', 52), mk('4', 63), mk('6', 74),
+                mk('2', 108),
+            ],
+        };
+        assert_eq!(parse_loot_from_ocr(&res), 3_091_846);
+    }
 }

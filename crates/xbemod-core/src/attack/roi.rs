@@ -114,6 +114,29 @@ pub struct AttackRoiConfig {
     pub battle_stars: [PixelPoint; 3],
     /// Own storage bar full pixels on AttackPage: [gold, elixir, dark].
     pub own_storage_full: [PixelPoint; 3],
+
+    // --- Post-battle ReturnHome Gain & Win Bonus OCR ((0,0,0,0) = disabled) ---
+    /// Gained Gold ("You got:") region on ReturnHome / ReturnHomeLose screen.
+    pub gain_gold: OcrRegion,
+    /// Gained Elixir ("You got:") region on ReturnHome / ReturnHomeLose screen.
+    pub gain_elixir: OcrRegion,
+    /// Gained Dark Elixir ("You got:") region on ReturnHome / ReturnHomeLose screen.
+    pub gain_dark: OcrRegion,
+    /// Font name loaded in `SymbolOcr` for reading ReturnHome gained loot.
+    pub gain_font: String,
+    /// Invert ReturnHome gained loot crops before OCR.
+    pub gain_invert: bool,
+
+    /// Win Bonus Gold region on ReturnHome screen.
+    pub win_bonus_gold: OcrRegion,
+    /// Win Bonus Elixir region on ReturnHome screen.
+    pub win_bonus_elixir: OcrRegion,
+    /// Win Bonus Dark Elixir region on ReturnHome screen.
+    pub win_bonus_dark: OcrRegion,
+    /// Font name loaded in `SymbolOcr` for reading ReturnHome Win Bonus.
+    pub win_bonus_font: String,
+    /// Invert Win Bonus crops before OCR.
+    pub win_bonus_invert: bool,
 }
 
 impl Default for AttackRoiConfig {
@@ -127,10 +150,10 @@ impl Default for AttackRoiConfig {
             surrender_ok_btn: (580, 450, 170, 70),
 
             // TODO: calibrate loot OCR regions (x, y, w, h) on AttackPage 1080x760
-            enemy_gold: (60, 80, 160, 20),
-            enemy_elixir: (60, 115, 160, 20),
-            enemy_dark: (60, 153, 90, 20),
-            enemy_has_dark: PixelPoint::todo(40, 165), //312431
+            enemy_gold: (54, 79, 166, 22),
+            enemy_elixir: (54, 114, 166, 22),
+            enemy_dark: (54, 152, 105, 22),
+            enemy_has_dark: PixelPoint::rgb(1035, 133,0x27, 0x0D, 0x33), //270D33
 
             loot_font: "coc-loot".to_string(),
             loot_invert: false,
@@ -184,7 +207,7 @@ impl Default for AttackRoiConfig {
             deploy_bounds: (18, 1062, 58, 588),
             tile_px: 15,
 
-            damage_pct: (995, 589, 50, 28),
+            damage_pct: (995    , 589, 50, 28),
             damage_pct_font: "coc-damage".to_string(),
             battle_stars: [
                 PixelPoint::rgb(902,597, 0xFF, 0xFF, 0xFF), // 902,597, FFFFFF
@@ -196,6 +219,20 @@ impl Default for AttackRoiConfig {
                 PixelPoint::rgb(833, 82, 0xC0, 0x27, 0xC0), // 833,82, C027C0
                 PixelPoint::rgb(893, 128, 0x3B, 0x30, 0x33),  //893,128, 3B3033
             ],
+
+            // TODO: calibrate ReturnHome Gain OCR regions (x, y, w, h) on ReturnHome / ReturnHomeLose 1080x760
+            gain_gold: (394, 333, 175, 35),
+            gain_elixir: (394, 385, 175, 35),
+            gain_dark: (465, 436, 100, 35),
+            gain_font: "coc-wingain".to_string(),
+            gain_invert: false,
+
+            // TODO: calibrate Win Bonus OCR regions (x, y, w, h) on ReturnHome Victory 1080x760
+            win_bonus_gold: (820, 375, 105, 22),
+            win_bonus_elixir: (820, 375, 105, 22),
+            win_bonus_dark: (845, 450, 77, 22),
+            win_bonus_font: "coc-winbonus".to_string(),
+            win_bonus_invert: false,
         }
     }
 }

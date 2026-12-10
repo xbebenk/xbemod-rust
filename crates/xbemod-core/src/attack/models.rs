@@ -91,11 +91,32 @@ pub enum SearchOutcome {
 }
 
 /// Summary returned after an attack finishes and returns home.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AttackSummary {
     pub searches: u32,
     pub target_loot: LootInfo,
     pub remaining_loot: LootInfo,
+    pub return_home_gain: LootInfo,
+    pub bonus_loot: LootInfo,
     pub units_deployed: u32,
     pub duration_secs: u64,
+    pub stars: u8,
+    pub destruction_pct: Option<u8>,
+    pub won: Option<bool>,
+    pub end_reason: String,
+    pub strategy: String,
+}
+
+impl AttackSummary {
+    pub fn gained_loot(&self) -> LootInfo {
+        if self.return_home_gain.ok {
+            return self.return_home_gain;
+        }
+        LootInfo {
+            gold: self.target_loot.gold.saturating_sub(self.remaining_loot.gold),
+            elixir: self.target_loot.elixir.saturating_sub(self.remaining_loot.elixir),
+            dark: self.target_loot.dark.saturating_sub(self.remaining_loot.dark),
+            ok: self.target_loot.ok,
+        }
+    }
 }

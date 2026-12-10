@@ -395,15 +395,22 @@ pub async fn run_csv_attack(
         }
     }
 
-    let last_loot =
+    let outcome =
         monitor_battle_until_end(bot, bar, target_loot, &dropped_hero_taps, started).await?;
 
     Ok(AttackSummary {
         searches: 0,
         target_loot: *target_loot,
-        remaining_loot: last_loot,
+        remaining_loot: outcome.remaining_loot,
+        return_home_gain: outcome.gain_loot,
+        bonus_loot: outcome.bonus_loot,
         units_deployed,
         duration_secs: started.elapsed().as_secs(),
+        stars: outcome.stars,
+        destruction_pct: outcome.destruction_pct,
+        won: outcome.won,
+        end_reason: outcome.end_reason,
+        strategy: "CSV".to_string(),
     })
 }
 
