@@ -142,6 +142,8 @@ pub struct CoCScreenConfig {
     pub return_home: [PixelPoint; 2],
     /// Rect of the "Return Home" button.
     pub return_home_ok: Rect,
+    /// Post-battle defeat screen ("Defeat" + "Return Home" button).
+    pub return_home_lose: [PixelPoint; 2],
 
     /// Post-defense summary ("While you were away!") screen.
     pub post_defense: [PixelPoint; 2],
@@ -188,6 +190,8 @@ pub struct CoCScreenConfig {
     pub confirm_attack_window: [PixelPoint; 2],
     /// Rect to dismiss/cancel the OK/Cancel confirmation popup.
     pub confirm_attack_close: Rect,
+    /// Rect to tap Okay on the End Battle / Surrender confirmation popup.
+    pub confirm_surrender_close: Rect,
 
     /// Magic Items window open.
     pub magic_item_window: [PixelPoint; 2],
@@ -302,6 +306,10 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(980, 490, 0xFA, 0xF4, 0xEC), // putih di badge bonus
             ],
             return_home_ok: (460, 625, 160, 65),
+            return_home_lose: [
+                PixelPoint::rgb(590, 675, 0x6D, 0xBB, 0x20), // hijau di button return home
+                PixelPoint::rgb(478, 209, 0xFF, 0x61, 0x33), // huruf D merah pada Defeat FF6133
+            ],
 
             post_defense: [
                 PixelPoint::rgb(25, 640, 0xD3, 0xC6, 0x96),
@@ -357,6 +365,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(405, 495, 0xDB, 0x4F, 0x22), // button confirm attack cancel DB4F22
             ],
             confirm_attack_close: (340, 450, 170, 70), //button cancel nya
+            confirm_surrender_close: (580, 450, 170, 70), //button okay end battle
 
             magic_item_window: [
                 PixelPoint::rgb(1032, 167, 0xF4, 0x24, 0x28), // red X
@@ -400,6 +409,8 @@ pub enum ScreenStep {
     UpgradeWindow,
     /// Top-right Builder upgrade dropdown menu.
     BuilderMenu,
+    /// End Battle / Surrender confirmation popup over darkened AttackPage.
+    ConfirmSurrenderWindow,
     /// OK/Cancel confirmation popup (e.g. Break Shield before search).
     ConfirmAttackWindow,
     /// Normal-village Army Overview popup (after Find a Match).
@@ -421,8 +432,10 @@ pub enum ScreenStep {
     ChatDrawer,
     /// Live attack / scouting page (End Battle).
     AttackPage,
-    /// Post-battle / visit screen with Return Home button.
+    /// Post-battle / visit screen with Return Home button (Victory / bonus badge).
     ReturnHome,
+    /// Post-battle defeat screen with Return Home button (no bonus badge).
+    ReturnHomeLose,
     /// Post-defense summary ("While you were away!").
     PostDefense,
     /// Main screen (ready).
@@ -501,6 +514,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "problem", &cfg.problem, cfg.tolerance);
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
     log_stage(analyzer, img, "return_home", &cfg.return_home, cfg.tolerance);
+    log_stage(analyzer, img, "return_home_lose", &cfg.return_home_lose, cfg.tolerance);
     log_stage(analyzer, img, "welcome", &cfg.welcome, cfg.tolerance);
     log_stage(analyzer, img, "goldpass", &cfg.goldpass, cfg.tolerance);
     log_stage(analyzer, img, "snackpack", &cfg.snackpack, cfg.tolerance);
@@ -562,6 +576,8 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::PostDefense
     } else if is_return_home(analyzer, img, cfg) {
         ScreenStep::ReturnHome
+    } else if is_return_home_lose(analyzer, img, cfg) {
+        ScreenStep::ReturnHomeLose
     } else if is_welcome_page(analyzer, img, cfg) {
         ScreenStep::Welcome
     } else if is_goldpass_page(analyzer, img, cfg) {
@@ -584,6 +600,8 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::UpgradeWindow
     } else if is_builder_menu(analyzer, img, cfg) {
         ScreenStep::BuilderMenu
+    } else if is_confirm_surrender_window(analyzer, img, cfg) {
+        ScreenStep::ConfirmSurrenderWindow
     } else if is_confirm_attack_window(analyzer, img, cfg) {
         ScreenStep::ConfirmAttackWindow
     } else if is_army_overview_window(analyzer, img, cfg) {
@@ -625,7 +643,11 @@ pub fn matching_screens(
     let mut hits = Vec::new();
     if is_problem_affect(analyzer, img, cfg) { hits.push(ScreenStep::Problem); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
-    if is_return_home(analyzer, img, cfg) { hits.push(ScreenStep::ReturnHome); }
+    if is_return_home(analyzer, img, cfg) {
+        hits.push(ScreenStep::ReturnHome);
+    } else if is_return_home_lose(analyzer, img, cfg) {
+        hits.push(ScreenStep::ReturnHomeLose);
+    }
     if is_welcome_page(analyzer, img, cfg) { hits.push(ScreenStep::Welcome); }
     if is_goldpass_page(analyzer, img, cfg) { hits.push(ScreenStep::GoldPass); }
     if is_snackpack_collect_page(analyzer, img, cfg) { hits.push(ScreenStep::SnackPackCollect); }
@@ -637,7 +659,11 @@ pub fn matching_screens(
     if is_magic_item_window(analyzer, img, cfg) { hits.push(ScreenStep::MagicItemWindow); }
     if is_upgrade_window(analyzer, img, cfg) { hits.push(ScreenStep::UpgradeWindow); }
     if is_builder_menu(analyzer, img, cfg) { hits.push(ScreenStep::BuilderMenu); }
-    if is_confirm_attack_window(analyzer, img, cfg) { hits.push(ScreenStep::ConfirmAttackWindow); }
+    if is_confirm_surrender_window(analyzer, img, cfg) {
+        hits.push(ScreenStep::ConfirmSurrenderWindow);
+    } else if is_confirm_attack_window(analyzer, img, cfg) {
+        hits.push(ScreenStep::ConfirmAttackWindow);
+    }
     if is_army_overview_window(analyzer, img, cfg) { hits.push(ScreenStep::ArmyOverviewWindow); }
     if is_start_attack_window(analyzer, img, cfg) { hits.push(ScreenStep::StartAttackWindow); }
     if is_multiplayer_window(analyzer, img, cfg) { hits.push(ScreenStep::MultiplayerWindow); }
@@ -765,9 +791,14 @@ pub fn is_attack_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     all_match(analyzer, img, &cfg.attack_page, cfg.tolerance)
 }
 
-/// Return Home screen after battle/visit.
+/// Return Home screen after battle/visit (Victory / bonus badge).
 pub fn is_return_home(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.return_home, cfg.tolerance)
+}
+
+/// Return Home defeat screen after battle.
+pub fn is_return_home_lose(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.return_home_lose, cfg.tolerance)
 }
 
 /// Post-defense ("While you were away!") screen.
@@ -808,6 +839,20 @@ pub fn is_multiplayer_window(
     all_match(analyzer, img, &cfg.multiplayer_window, cfg.tolerance)
 }
 
+
+/// End Battle / Surrender confirmation popup over darkened AttackPage.
+pub fn is_confirm_surrender_window(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    let dimmed_attack_bg = [
+        PixelPoint::rgb(24, 610, 0x68, 0x07, 0x07),
+        PixelPoint::rgb(1065, 31, 0x80, 0x80, 0x1F),
+    ];
+    is_confirm_attack_window(analyzer, img, cfg)
+        && all_match(analyzer, img, &dimmed_attack_bg, cfg.tolerance)
+}
 
 /// OK/Cancel confirmation popup (e.g. Break Shield before search).
 pub fn is_confirm_attack_window(
@@ -968,6 +1013,9 @@ pub async fn dismiss_screen_step(
         ScreenStep::BuilderMenu => {
             tap_if_calibrated(emulator, "Builder menu", cfg.builder_menu_close).await
         }
+        ScreenStep::ConfirmSurrenderWindow => {
+            tap_if_calibrated(emulator, "Confirm Surrender popup", cfg.confirm_surrender_close).await
+        }
         ScreenStep::ConfirmAttackWindow => {
             tap_if_calibrated(emulator, "Confirm Attack popup", cfg.confirm_attack_close).await
         }
@@ -1004,7 +1052,7 @@ pub async fn dismiss_screen_step(
         ScreenStep::AttackPage => {
             tap_if_calibrated(emulator, "Attack page", cfg.attack_page_close).await
         }
-        ScreenStep::ReturnHome => {
+        ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
             tap_if_calibrated(emulator, "Return Home screen", cfg.return_home_ok).await
         }
         ScreenStep::PostDefense => {

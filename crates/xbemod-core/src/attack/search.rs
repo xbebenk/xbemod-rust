@@ -317,8 +317,8 @@ pub async fn end_battle_and_return_home(bot: &mut Bot) -> Result<()> {
 
         match step {
             ScreenStep::MainScreen => return Ok(()),
-            ScreenStep::ReturnHome => {
-                dismiss_screen_step(&*bot.emulator, ScreenStep::ReturnHome, &bot.screen_cfg).await?;
+            ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
+                dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
                 sleep_control(Duration::from_millis(1000)).await?;
             }
             ScreenStep::AttackPage => {
@@ -333,7 +333,7 @@ pub async fn end_battle_and_return_home(bot: &mut Bot) -> Result<()> {
                         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
                             .await?;
                     let next_step = detect_screen(&analyzer, &after, &bot.screen_cfg);
-                    if next_step != ScreenStep::ReturnHome && next_step != ScreenStep::MainScreen {
+                    if !matches!(next_step, ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose | ScreenStep::MainScreen) {
                         tracing::info!("Attack: tap confirm Surrender OK");
                         tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
                     }

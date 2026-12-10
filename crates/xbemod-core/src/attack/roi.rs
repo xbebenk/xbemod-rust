@@ -56,6 +56,8 @@ pub struct AttackRoiConfig {
     pub attack_bar_templates_dir: PathBuf,
     /// Search bounds `(x0, y0, x1, y1)` for unit icons along the bottom attack bar.
     pub bar_region: RectBounds,
+    /// Fixed Y coordinate used when tapping a slot in the attack bar (avoids CC switch button).
+    pub slot_tap_y: i32,
     /// Minimum template matching confidence for unit icons.
     pub bar_min_confidence: f32,
     /// Minimum template matching confidence for `AmountX` prefix.
@@ -109,10 +111,10 @@ impl Default for AttackRoiConfig {
         Self {
             main_attack_btn: (20, 640, 100, 100),
             multiplayer_find_match_btn: (50, 500, 240, 65),
-            army_overview_attack_btn: (835, 555, 145, 60),
+            army_overview_attack_btn: (835, 580, 170, 32),
             confirm_attack_ok_btn: (825, 580, 175, 35),
             next_btn: (895, 545, 170, 70),
-            surrender_ok_btn: (560, 430, 190, 75),
+            surrender_ok_btn: (580, 450, 170, 70),
 
             // TODO: calibrate loot OCR regions (x, y, w, h) on AttackPage 1080x760
             enemy_gold: (60, 80, 160, 20),
@@ -127,6 +129,7 @@ impl Default for AttackRoiConfig {
             // TODO: calibrate AttackBar ROI & drop edges for 1080x760
             attack_bar_templates_dir: PathBuf::from("assets/templates/attack_bar"),
             bar_region: (0, 672, 1080, 745),
+            slot_tap_y: 685,
             bar_min_confidence: 0.78,
             amount_x_min_confidence: 0.75,
             slot_dedup_x: 32,
@@ -169,7 +172,7 @@ impl Default for AttackRoiConfig {
             smartfarm_min_confidence: 0.78,
             smartfarm_inside_pct: 65,
             smartfarm_max_sides: 4,
-            deploy_bounds: (18, 1062, 28, 590),
+            deploy_bounds: (18, 1062, 58, 588),
             tile_px: 15,
         }
     }

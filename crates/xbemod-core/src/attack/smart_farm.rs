@@ -65,13 +65,28 @@ pub fn edge_from_diamond(
         Side4::BottomRight => ((right + outward_px, mid_y + outward_px / 2), (mid_x + outward_px / 2, bottom + outward_px)),
     };
 
-    let clamp_pt = |(x, y): (i32, i32)| {
-        (
-            x.clamp(bounds.0, bounds.1),
-            y.clamp(bounds.2, bounds.3),
-        )
-    };
-    (clamp_pt(raw_s), clamp_pt(raw_e))
+    let (min_x, max_x, min_y, max_y) = (bounds.0 as f32, bounds.1 as f32, bounds.2 as f32, bounds.3 as f32);
+    let (x0, y0) = (raw_s.0 as f32, raw_s.1 as f32);
+    let (dx, dy) = (raw_e.0 as f32 - x0, raw_e.1 as f32 - y0);
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    let mut clipped = true;
+    for (p, q) in [(-dx, x0 - min_x), (dx, max_x - x0), (-dy, y0 - min_y), (dy, max_y - y0)] {
+        if p.abs() < 1e-6 {
+            if q < 0.0 { clipped = false; break; }
+        } else {
+            let r = q / p;
+            if p < 0.0 { if r > t1 { clipped = false; break; } if r > t0 { t0 = r; } }
+            else { if r < t0 { clipped = false; break; } if r < t1 { t1 = r; } }
+        }
+    }
+    let clamp_pt = |(x, y): (i32, i32)| (x.clamp(bounds.0, bounds.1), y.clamp(bounds.2, bounds.3));
+    if !clipped {
+        return (clamp_pt(raw_s), clamp_pt(raw_e));
+    }
+    (
+        clamp_pt(((x0 + t0 * dx).round() as i32, (y0 + t0 * dy).round() as i32)),
+        clamp_pt(((x0 + t1 * dx).round() as i32, (y0 + t1 * dy).round() as i32)),
+    )
 }
 
 fn classify_side(x: i32, y: i32, diamond: (i32, i32, i32, i32)) -> Side4 {
@@ -339,6 +354,7 @@ pub(crate) fn interpolate_points(
 
 async fn deploy_slot_along_diamond(
     bot: &Bot,
+    slot_name: &str,
     slot_tap: (i32, i32),
     amount: u32,
     diamond: (i32, i32, i32, i32),
@@ -351,7 +367,7 @@ async fn deploy_slot_along_diamond(
 
     check_control().await?;
     bot.emulator.tap(slot_tap.0, slot_tap.1).await?;
-    sleep_control(Duration::from_millis(120)).await?;
+    sleep_control(Duration::from_millis(180)).await?;
 
     let mut remaining = amount;
     let mut deployed = 0u32;
@@ -369,6 +385,7 @@ async fn deploy_slot_along_diamond(
             bot.attack_roi.deploy_bounds,
         );
         let drop_n = edge_quota.min(max_points_per_edge.max(1)).max(1);
+        tracing::debug!("SmartFarm: edge {} {:?} -> {:?} (pts={})", side.as_str(), start, end, drop_n);
         let pts = interpolate_points(start, end, drop_n);
         let base_taps = edge_quota / drop_n;
         let extra_taps = edge_quota % drop_n;
@@ -388,10 +405,11 @@ async fn deploy_slot_along_diamond(
                     bot.attack_roi.deploy_bounds.2,
                     bot.attack_roi.deploy_bounds.3,
                 );
+                tracing::info!("  -> {} select ({},{}) -> tap {} ({},{})", slot_name, slot_tap.0, slot_tap.1, side.as_str(), jx, jy);
                 bot.emulator.tap(jx, jy).await?;
                 remaining -= 1;
                 deployed += 1;
-                sleep_control(Duration::from_millis(55)).await?;
+                sleep_control(Duration::from_millis(65)).await?;
             }
         }
     }
@@ -406,6 +424,7 @@ async fn deploy_slot_along_diamond(
         let mid = ((start.0 + end.0) / 2, (start.1 + end.1) / 2);
         for _ in 0..remaining {
             check_control().await?;
+            tracing::info!("  -> {} select ({},{}) -> tap {} ({},{})", slot_name, slot_tap.0, slot_tap.1, sides[0].as_str(), mid.0, mid.1);
             bot.emulator.tap(mid.0, mid.1).await?;
             deployed += 1;
             sleep_control(Duration::from_millis(55)).await?;
@@ -444,9 +463,9 @@ pub(crate) async fn monitor_battle_until_end(
         let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
 
         match step {
-            ScreenStep::ReturnHome => {
-                tracing::info!("Battle selesai (ReturnHome terdeteksi)");
-                dismiss_screen_step(&*bot.emulator, ScreenStep::ReturnHome, &bot.screen_cfg).await?;
+            ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
+                tracing::info!("Battle selesai ({:?} terdeteksi)", step);
+                dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
                 break;
             }
             ScreenStep::MainScreen => {
@@ -522,7 +541,7 @@ pub async fn run_smart_farm(
             tier,
             sides.len()
         );
-        let n = deploy_slot_along_diamond(bot, tap_pos, qty, diamond, &sides, pts_per_edge).await?;
+        let n = deploy_slot_along_diamond(bot, &name, tap_pos, qty, diamond, &sides, pts_per_edge).await?;
         units_deployed += n;
         sleep_control(Duration::from_millis(140)).await?;
     }
@@ -543,7 +562,7 @@ pub async fn run_smart_farm(
         };
         tracing::info!("SmartFarm: deploy {} di sisi {}", name, primary_side[0].as_str());
         units_deployed +=
-            deploy_slot_along_diamond(bot, tap_pos, 1, diamond, &primary_side, 1).await?;
+            deploy_slot_along_diamond(bot, &name, tap_pos, 1, diamond, &primary_side, 1).await?;
     }
 
     // 3. Deploy Heroes on primary side(s)
@@ -563,7 +582,7 @@ pub async fn run_smart_farm(
         let hero_side = [sides[k % sides.len()]];
         tracing::info!("SmartFarm: deploy Hero {} di sisi {}", name, hero_side[0].as_str());
         units_deployed +=
-            deploy_slot_along_diamond(bot, tap_pos, 1, diamond, &hero_side, 1).await?;
+            deploy_slot_along_diamond(bot, &name, tap_pos, 1, diamond, &hero_side, 1).await?;
         dropped_hero_taps.push((name, tap_pos.0, tap_pos.1));
     }
 
@@ -589,7 +608,8 @@ pub async fn run_smart_farm(
         };
         tracing::info!("SmartFarm: deploy sisa {} x{}", name, qty);
         units_deployed +=
-            deploy_slot_along_diamond(bot, tap_pos, qty, diamond, &primary_side, 4).await?;
+            deploy_slot_along_diamond(bot, &name, tap_pos, qty, diamond, &primary_side, 4).await?;
+        sleep_control(Duration::from_millis(150)).await?;
     }
 
     // 5. Monitor live battle
