@@ -142,6 +142,8 @@ pub struct CoCScreenConfig {
     pub return_home: [PixelPoint; 2],
     /// Rect of the "Return Home" button.
     pub return_home_ok: Rect,
+    /// Post-battle defeat screen ("Defeat" + "Return Home" button).
+    pub return_home_lose: [PixelPoint; 2],
 
     /// Post-defense summary ("While you were away!") screen.
     pub post_defense: [PixelPoint; 2],
@@ -173,10 +175,6 @@ pub struct CoCScreenConfig {
     /// Outside click-away rect to dismiss Multiplayer window (no close X).
     pub multiplayer_window_close: Rect,
 
-    /// Army training / overview window.
-    pub army_window: [PixelPoint; 2],
-    /// Rect to close the Army window.
-    pub army_window_close: Rect,
 
     /// Start Attack / Find Now confirmation popup (Builder Base).
     pub start_attack_window: [PixelPoint; 2],
@@ -192,6 +190,8 @@ pub struct CoCScreenConfig {
     pub confirm_attack_window: [PixelPoint; 2],
     /// Rect to dismiss/cancel the OK/Cancel confirmation popup.
     pub confirm_attack_close: Rect,
+    /// Rect to tap Okay on the End Battle / Surrender confirmation popup.
+    pub confirm_surrender_close: Rect,
 
     /// Magic Items window open.
     pub magic_item_window: [PixelPoint; 2],
@@ -306,6 +306,10 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(980, 490, 0xFA, 0xF4, 0xEC), // putih di badge bonus
             ],
             return_home_ok: (460, 625, 160, 65),
+            return_home_lose: [
+                PixelPoint::rgb(590, 675, 0x6D, 0xBB, 0x20), // hijau di button return home
+                PixelPoint::rgb(478, 209, 0xFF, 0x61, 0x33), // huruf D merah pada Defeat FF6133
+            ],
 
             post_defense: [
                 PixelPoint::rgb(25, 640, 0xD3, 0xC6, 0x96),
@@ -343,29 +347,25 @@ impl Default for CoCScreenConfig {
             ],
             multiplayer_window_close: (880, 320, 120, 120), // click away outside right border
 
-            army_window: [
-                PixelPoint::todo(995, 155), // TODO: cek ulang koordinat red X #CF1C25 (rect 980,140,30,30)
-                PixelPoint::todo(70, 630),  // TODO: aktifkan 0x52,0x33,0x2C bareng pixel 1
-            ],
-            army_window_close: (980, 140, 30, 30),
 
             start_attack_window: [
                 PixelPoint::rgb(940, 192, 0xE0, 0x21, 0x25), // red X (Builder Base)
                 PixelPoint::rgb(815, 505, 0x8B, 0xD4, 0x3B), // green find now button
             ],
-            start_attack_window_close: (920, 160, 40, 40),
+            start_attack_window_close: (920, 160, 40, 40), //close button
 
             army_overview_window: [
-                PixelPoint::rgb(995, 168, 0xCF, 0x1C, 0x25), // TODO: calibrate ArmyOverview anchor 1 (1080x760) CF1C25 red x
-                PixelPoint::rgb(990, 585, 0xD3, 0xFC, 0xA2), // TODO: calibrate green Attack btn on ArmyOverview D3FCA2
+                PixelPoint::rgb(995, 168, 0xCF, 0x1C, 0x25), // CF1C25 red x
+                PixelPoint::rgb(70, 630, 0x52, 0x33, 0x2C), // 52332C left bottom border 
             ],
-            army_overview_close: (980, 140, 30, 30),
+            army_overview_close: (980, 140, 30, 30), //close button
 
             confirm_attack_window: [
-                PixelPoint::rgb(660, 495, 0x6D, 0xBC, 0x20), // TODO: calibrate OK/Cancel Break Shield popup anchor 1 6DBC20
-                PixelPoint::rgb(405, 495, 0xDB, 0x4F, 0x22), // TODO: calibrate OK/Cancel Break Shield popup anchor 2 DB4F22
+                PixelPoint::rgb(660, 495, 0x6D, 0xBC, 0x20), // button confirm attack ok 6DBC20
+                PixelPoint::rgb(405, 495, 0xDB, 0x4F, 0x22), // button confirm attack cancel DB4F22
             ],
-            confirm_attack_close: (560, 430, 200, 80),
+            confirm_attack_close: (340, 450, 170, 70), //button cancel nya
+            confirm_surrender_close: (580, 450, 170, 70), //button okay end battle
 
             magic_item_window: [
                 PixelPoint::rgb(1032, 167, 0xF4, 0x24, 0x28), // red X
@@ -409,6 +409,8 @@ pub enum ScreenStep {
     UpgradeWindow,
     /// Top-right Builder upgrade dropdown menu.
     BuilderMenu,
+    /// End Battle / Surrender confirmation popup over darkened AttackPage.
+    ConfirmSurrenderWindow,
     /// OK/Cancel confirmation popup (e.g. Break Shield before search).
     ConfirmAttackWindow,
     /// Normal-village Army Overview popup (after Find a Match).
@@ -417,8 +419,7 @@ pub enum ScreenStep {
     StartAttackWindow,
     /// Multiplayer / Attack mode selection window.
     MultiplayerWindow,
-    /// Army training / overview window.
-    ArmyWindow,
+
     /// Events window.
     EventWindow,
     /// Daily / Season Challenges window.
@@ -431,8 +432,10 @@ pub enum ScreenStep {
     ChatDrawer,
     /// Live attack / scouting page (End Battle).
     AttackPage,
-    /// Post-battle / visit screen with Return Home button.
+    /// Post-battle / visit screen with Return Home button (Victory / bonus badge).
     ReturnHome,
+    /// Post-battle defeat screen with Return Home button (no bonus badge).
+    ReturnHomeLose,
     /// Post-defense summary ("While you were away!").
     PostDefense,
     /// Main screen (ready).
@@ -511,6 +514,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "problem", &cfg.problem, cfg.tolerance);
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
     log_stage(analyzer, img, "return_home", &cfg.return_home, cfg.tolerance);
+    log_stage(analyzer, img, "return_home_lose", &cfg.return_home_lose, cfg.tolerance);
     log_stage(analyzer, img, "welcome", &cfg.welcome, cfg.tolerance);
     log_stage(analyzer, img, "goldpass", &cfg.goldpass, cfg.tolerance);
     log_stage(analyzer, img, "snackpack", &cfg.snackpack, cfg.tolerance);
@@ -526,7 +530,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "army_overview_window", &cfg.army_overview_window, cfg.tolerance);
     log_stage(analyzer, img, "start_attack_window", &cfg.start_attack_window, cfg.tolerance);
     log_stage(analyzer, img, "multiplayer_window", &cfg.multiplayer_window, cfg.tolerance);
-    log_stage(analyzer, img, "army_window", &cfg.army_window, cfg.tolerance);
+
     log_stage(analyzer, img, "event_window", &cfg.event_window, cfg.tolerance);
     log_stage(analyzer, img, "dailychallenge_window", &cfg.dailychallenge_window, cfg.tolerance);
     log_stage(analyzer, img, "shop_window", &cfg.shop_window, cfg.tolerance);
@@ -572,6 +576,8 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::PostDefense
     } else if is_return_home(analyzer, img, cfg) {
         ScreenStep::ReturnHome
+    } else if is_return_home_lose(analyzer, img, cfg) {
+        ScreenStep::ReturnHomeLose
     } else if is_welcome_page(analyzer, img, cfg) {
         ScreenStep::Welcome
     } else if is_goldpass_page(analyzer, img, cfg) {
@@ -594,6 +600,8 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::UpgradeWindow
     } else if is_builder_menu(analyzer, img, cfg) {
         ScreenStep::BuilderMenu
+    } else if is_confirm_surrender_window(analyzer, img, cfg) {
+        ScreenStep::ConfirmSurrenderWindow
     } else if is_confirm_attack_window(analyzer, img, cfg) {
         ScreenStep::ConfirmAttackWindow
     } else if is_army_overview_window(analyzer, img, cfg) {
@@ -602,8 +610,7 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::StartAttackWindow
     } else if is_multiplayer_window(analyzer, img, cfg) {
         ScreenStep::MultiplayerWindow
-    } else if is_army_window(analyzer, img, cfg) {
-        ScreenStep::ArmyWindow
+
     } else if is_event_window(analyzer, img, cfg) {
         ScreenStep::EventWindow
     } else if is_dailychallenge_window(analyzer, img, cfg) {
@@ -636,7 +643,11 @@ pub fn matching_screens(
     let mut hits = Vec::new();
     if is_problem_affect(analyzer, img, cfg) { hits.push(ScreenStep::Problem); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
-    if is_return_home(analyzer, img, cfg) { hits.push(ScreenStep::ReturnHome); }
+    if is_return_home(analyzer, img, cfg) {
+        hits.push(ScreenStep::ReturnHome);
+    } else if is_return_home_lose(analyzer, img, cfg) {
+        hits.push(ScreenStep::ReturnHomeLose);
+    }
     if is_welcome_page(analyzer, img, cfg) { hits.push(ScreenStep::Welcome); }
     if is_goldpass_page(analyzer, img, cfg) { hits.push(ScreenStep::GoldPass); }
     if is_snackpack_collect_page(analyzer, img, cfg) { hits.push(ScreenStep::SnackPackCollect); }
@@ -648,11 +659,15 @@ pub fn matching_screens(
     if is_magic_item_window(analyzer, img, cfg) { hits.push(ScreenStep::MagicItemWindow); }
     if is_upgrade_window(analyzer, img, cfg) { hits.push(ScreenStep::UpgradeWindow); }
     if is_builder_menu(analyzer, img, cfg) { hits.push(ScreenStep::BuilderMenu); }
-    if is_confirm_attack_window(analyzer, img, cfg) { hits.push(ScreenStep::ConfirmAttackWindow); }
+    if is_confirm_surrender_window(analyzer, img, cfg) {
+        hits.push(ScreenStep::ConfirmSurrenderWindow);
+    } else if is_confirm_attack_window(analyzer, img, cfg) {
+        hits.push(ScreenStep::ConfirmAttackWindow);
+    }
     if is_army_overview_window(analyzer, img, cfg) { hits.push(ScreenStep::ArmyOverviewWindow); }
     if is_start_attack_window(analyzer, img, cfg) { hits.push(ScreenStep::StartAttackWindow); }
     if is_multiplayer_window(analyzer, img, cfg) { hits.push(ScreenStep::MultiplayerWindow); }
-    if is_army_window(analyzer, img, cfg) { hits.push(ScreenStep::ArmyWindow); }
+
     if is_event_window(analyzer, img, cfg) { hits.push(ScreenStep::EventWindow); }
     if is_dailychallenge_window(analyzer, img, cfg) { hits.push(ScreenStep::DailyChallengeWindow); }
     if is_shop_window(analyzer, img, cfg) { hits.push(ScreenStep::ShopWindow); }
@@ -776,9 +791,14 @@ pub fn is_attack_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     all_match(analyzer, img, &cfg.attack_page, cfg.tolerance)
 }
 
-/// Return Home screen after battle/visit.
+/// Return Home screen after battle/visit (Victory / bonus badge).
 pub fn is_return_home(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.return_home, cfg.tolerance)
+}
+
+/// Return Home defeat screen after battle.
+pub fn is_return_home_lose(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.return_home_lose, cfg.tolerance)
 }
 
 /// Post-defense ("While you were away!") screen.
@@ -819,9 +839,19 @@ pub fn is_multiplayer_window(
     all_match(analyzer, img, &cfg.multiplayer_window, cfg.tolerance)
 }
 
-/// Army training / overview window.
-pub fn is_army_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.army_window, cfg.tolerance)
+
+/// End Battle / Surrender confirmation popup over darkened AttackPage.
+pub fn is_confirm_surrender_window(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    let dimmed_attack_bg = [
+        PixelPoint::rgb(24, 610, 0x68, 0x07, 0x07),
+        PixelPoint::rgb(1065, 31, 0x80, 0x80, 0x1F),
+    ];
+    is_confirm_attack_window(analyzer, img, cfg)
+        && all_match(analyzer, img, &dimmed_attack_bg, cfg.tolerance)
 }
 
 /// OK/Cancel confirmation popup (e.g. Break Shield before search).
@@ -983,6 +1013,9 @@ pub async fn dismiss_screen_step(
         ScreenStep::BuilderMenu => {
             tap_if_calibrated(emulator, "Builder menu", cfg.builder_menu_close).await
         }
+        ScreenStep::ConfirmSurrenderWindow => {
+            tap_if_calibrated(emulator, "Confirm Surrender popup", cfg.confirm_surrender_close).await
+        }
         ScreenStep::ConfirmAttackWindow => {
             tap_if_calibrated(emulator, "Confirm Attack popup", cfg.confirm_attack_close).await
         }
@@ -995,9 +1028,7 @@ pub async fn dismiss_screen_step(
         ScreenStep::MultiplayerWindow => {
             tap_if_calibrated(emulator, "Multiplayer window", cfg.multiplayer_window_close).await
         }
-        ScreenStep::ArmyWindow => {
-            tap_if_calibrated(emulator, "Army window", cfg.army_window_close).await
-        }
+
         ScreenStep::EventWindow => {
             tap_if_calibrated(emulator, "Event window", cfg.event_window_close).await
         }
@@ -1021,7 +1052,7 @@ pub async fn dismiss_screen_step(
         ScreenStep::AttackPage => {
             tap_if_calibrated(emulator, "Attack page", cfg.attack_page_close).await
         }
-        ScreenStep::ReturnHome => {
+        ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
             tap_if_calibrated(emulator, "Return Home screen", cfg.return_home_ok).await
         }
         ScreenStep::PostDefense => {
@@ -1293,11 +1324,7 @@ mod tests {
 
     #[test]
     fn detect_each_stage() {
-        let mut cfg = CoCScreenConfig::default();
-        cfg.army_window = [
-            PixelPoint::rgb(995, 155, 0xCF, 0x1C, 0x25),
-            PixelPoint::rgb(70, 630, 0x52, 0x33, 0x2C),
-        ];
+        let cfg = CoCScreenConfig::default();
 
         let analyzer = ColorAnalyzer::new();
 
@@ -1393,8 +1420,8 @@ mod tests {
             ScreenStep::MultiplayerWindow
         );
         assert_eq!(
-            detect_screen(&analyzer, &img_with(&cfg.army_window), &cfg),
-            ScreenStep::ArmyWindow
+            detect_screen(&analyzer, &img_with(&cfg.army_overview_window), &cfg),
+            ScreenStep::ArmyOverviewWindow
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.start_attack_window), &cfg),
@@ -1422,7 +1449,7 @@ mod tests {
         let cfg = CoCScreenConfig::default();
         let analyzer = ColorAnalyzer::new();
         let all_black = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
-        assert!(!is_army_window(&analyzer, &all_black, &cfg));
+        assert!(!is_army_overview_window(&analyzer, &all_black, &cfg));
         assert_eq!(detect_screen(&analyzer, &all_black, &cfg), ScreenStep::Unknown);
     }
 

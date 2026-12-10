@@ -92,7 +92,30 @@ pub fn resolve_ref_1080(r: &SceneryRef) -> (f32, (i32, i32, i32, i32)) {
         (r.diamond_top as f32 * scale).round() as i32,
         (r.diamond_bottom as f32 * scale).round() as i32,
     );
-    (dist, diamond)
+        (dist, diamond)
+}
+
+/// Hitung diamond secara dinamis mengikuti posisi stone realtime, reference stone, dan zoom.
+pub fn compute_dynamic_diamond(
+    r: &SceneryRef,
+    stone_pos: (i32, i32),
+    ref_stone_pos: Option<(i32, i32)>,
+    zoom: f32,
+) -> (i32, i32, i32, i32) {
+    let (_, (ref_left, ref_right, ref_top, ref_bottom)) = resolve_ref_1080(r);
+    match ref_stone_pos {
+        Some((ref_sx, ref_sy)) => {
+            let scale = if r.calibrated_1080 { 1.0 } else { DEFAULT_RES_SCALE };
+            let sx = ref_sx as f32 * scale;
+            let sy = ref_sy as f32 * scale;
+            let l = (stone_pos.0 as f32 + (ref_left as f32 - sx) * zoom).round() as i32;
+            let ri = (stone_pos.0 as f32 + (ref_right as f32 - sx) * zoom).round() as i32;
+            let t = (stone_pos.1 as f32 + (ref_top as f32 - sy) * zoom).round() as i32;
+            let b = (stone_pos.1 as f32 + (ref_bottom as f32 - sy) * zoom).round() as i32;
+            (l, ri, t, b)
+        }
+        None => (ref_left, ref_right, ref_top, ref_bottom),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +124,14 @@ pub enum ScanScope {
     HomeVillage,
     /// Seluruh 58 scenery (dipakai saat attack mencari base lawan).
     AllSceneries,
+}
+
+/// Perluas diamond keluar sejauh `tiles` (grid CoC = 44x44 tile) untuk area deploy attack.
+pub fn expand_diamond_tiles(diamond: (i32, i32, i32, i32), tiles: f32) -> (i32, i32, i32, i32) {
+    let (l, r, t, b) = diamond;
+    let pad_x = (((r - l) as f32 / 44.0) * tiles).round() as i32;
+    let pad_y = (((b - t) as f32 / 44.0) * tiles).round() as i32;
+    (l - pad_x, r + pad_x, t - pad_y, b + pad_y)
 }
 
 /// Pusat belah ketupat `(left, right, top, bottom)` -> titik tengah.

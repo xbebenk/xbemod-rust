@@ -15,6 +15,6 @@ pub use roi::{AttackRoiConfig, DropEdge, OcrRegion};
 pub use runner::run_attack_cycle;
 pub use search::{
     click_next_base, end_battle_and_return_home, enter_search, matches_search_filters,
-    read_battle_loot, read_enemy_loot, run_village_search,
+    read_enemy_loot, run_village_search,
 };
 pub use smart_farm::run_smart_farm;

@@ -410,7 +410,7 @@ pub fn scan_attack_bar(
             kind,
             amount,
             tap_x: cx,
-            tap_y: cy,
+            tap_y: roi.slot_tap_y,
             ocr_x,
             ocr_y,
             header_pixel,

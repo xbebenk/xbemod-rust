@@ -91,15 +91,11 @@ fn read_loot_field(
     }
 }
 
-fn save_loot_overlay(img: &Image, roi: &AttackRoiConfig, filename: &str, is_battle: bool) {
+fn save_loot_overlay(img: &Image, roi: &AttackRoiConfig, filename: &str) {
     let dir = Path::new("Logs").join("attack_crops");
     let _ = std::fs::create_dir_all(&dir);
     let mut ov = img.clone();
-    let (g, e, d) = if is_battle {
-        (roi.battle_gold, roi.battle_elixir, roi.battle_dark)
-    } else {
-        (roi.enemy_gold, roi.enemy_elixir, roi.enemy_dark)
-    };
+    let (g, e, d) = (roi.enemy_gold, roi.enemy_elixir, roi.enemy_dark);
     draw_rect(&mut ov, g.0, g.1, g.2, g.3, (255, 215, 0, 255), 2);
     draw_rect(&mut ov, e.0, e.1, e.2, e.3, (255, 80, 220, 255), 2);
     draw_rect(&mut ov, d.0, d.1, d.2, d.3, (160, 80, 255, 255), 2);
@@ -127,7 +123,7 @@ pub fn read_enemy_loot(
     };
 
     if save_debug {
-        save_loot_overlay(img, roi, "enemy_loot_overlay.png", false);
+        save_loot_overlay(img, roi, "enemy_loot_overlay.png");
     }
 
     let gold = read_loot_field(
@@ -170,69 +166,6 @@ pub fn read_enemy_loot(
     }
 }
 
-/// Read remaining Gold, Elixir, Dark Elixir while an attack is running.
-pub fn read_battle_loot(
-    img: &Image,
-    ocr: &SymbolOcr,
-    roi: &AttackRoiConfig,
-    save_debug: bool,
-) -> LootInfo {
-    let analyzer = ColorAnalyzer::new();
-    let has_dark = if roi.battle_has_dark.is_calibrated() {
-        analyzer.color_at(
-            img,
-            roi.battle_has_dark.x,
-            roi.battle_has_dark.y,
-            roi.battle_has_dark.color,
-            25,
-        )
-    } else {
-        true
-    };
-
-    if save_debug {
-        save_loot_overlay(img, roi, "battle_loot_overlay.png", true);
-    }
-
-    let gold = read_loot_field(
-        ocr,
-        img,
-        roi.battle_gold,
-        &roi.loot_font,
-        roi.loot_invert,
-        "battle_gold",
-        save_debug.then_some("battle_gold.png"),
-    );
-    let elixir = read_loot_field(
-        ocr,
-        img,
-        roi.battle_elixir,
-        &roi.loot_font,
-        roi.loot_invert,
-        "battle_elixir",
-        save_debug.then_some("battle_elixir.png"),
-    );
-    let dark = if has_dark {
-        read_loot_field(
-            ocr,
-            img,
-            roi.battle_dark,
-            &roi.loot_font,
-            roi.loot_invert,
-            "battle_dark",
-            save_debug.then_some("battle_dark.png"),
-        )
-    } else {
-        0
-    };
-
-    LootInfo {
-        gold,
-        elixir,
-        dark,
-        ok: gold > 0 || elixir > 0 || dark > 0,
-    }
-}
 
 /// Evaluate whether `loot` satisfies `SearchFilters`.
 pub fn matches_search_filters(loot: &LootInfo, filters: &SearchFilters) -> bool {
@@ -384,8 +317,8 @@ pub async fn end_battle_and_return_home(bot: &mut Bot) -> Result<()> {
 
         match step {
             ScreenStep::MainScreen => return Ok(()),
-            ScreenStep::ReturnHome => {
-                dismiss_screen_step(&*bot.emulator, ScreenStep::ReturnHome, &bot.screen_cfg).await?;
+            ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
+                dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
                 sleep_control(Duration::from_millis(1000)).await?;
             }
             ScreenStep::AttackPage => {
@@ -400,7 +333,7 @@ pub async fn end_battle_and_return_home(bot: &mut Bot) -> Result<()> {
                         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
                             .await?;
                     let next_step = detect_screen(&analyzer, &after, &bot.screen_cfg);
-                    if next_step != ScreenStep::ReturnHome && next_step != ScreenStep::MainScreen {
+                    if !matches!(next_step, ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose | ScreenStep::MainScreen) {
                         tracing::info!("Attack: tap confirm Surrender OK");
                         tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
                     }

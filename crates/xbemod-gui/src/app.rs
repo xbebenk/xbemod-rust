@@ -1463,33 +1463,6 @@ impl ConfigApp {
                                 s.add_log("INFO", &s.vision_status.clone());
                             }
 
-                            if ui.button(format!("{}  Test Battle Loot OCR", icons::COINS)).clicked() {
-                                s.add_log("INFO", "VisionTester: running Test Battle Loot OCR...");
-                                s.vision_status = match s.make_action_bot_with(true, false) {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            if !b.screenshot_path.as_os_str().is_empty() {
-                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
-                                            }
-                                            let img = b.capture.capture(None).await?;
-                                            let ocr = b.auto_upgrade_ocr.borrow();
-                                            let loot = xbemod_core::attack::read_battle_loot(
-                                                &img,
-                                                &ocr,
-                                                &b.attack_roi,
-                                                true,
-                                            );
-                                            Ok::<String, anyhow::Error>(format!(
-                                                "Battle Loot -> G:{} E:{} D:{} (ok={}) | saved Logs/attack_crops/battle_loot_overlay.png",
-                                                loot.gold, loot.elixir, loot.dark, loot.ok
-                                            ))
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                s.add_log("INFO", &s.vision_status.clone());
-                            }
 
                             if ui.button(format!("{}  Scan AttackBar", icons::SCAN)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Scan AttackBar...");

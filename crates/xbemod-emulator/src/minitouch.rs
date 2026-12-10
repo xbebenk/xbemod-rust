@@ -1,4 +1,4 @@
-﻿//! Minitouch-based touch injection via ADB (one-shot scripts + persistent socket daemon).
+//! Minitouch-based touch injection via ADB (one-shot scripts + persistent socket daemon).
 
 use anyhow::{anyhow, Result};
 use std::net::TcpListener;
@@ -226,8 +226,8 @@ impl MinitouchDaemon {
         let caps = self.ensure_connected(&mut guard).await?;
         let (tx, ty) = Self::map_device_coords(dx, dy, caps);
         let p = caps.max_pressure.min(100).max(1);
-        let cmd = format!("r\nd 0 {} {} {}\nc\nw 25\nu 0\nc\n", tx, ty, p);
-        self.write_and_wait(&mut guard, &cmd, 25).await
+        let cmd = format!("r\nd 0 {} {} {}\nc\nw 40\nu 0\nc\nw 10\n", tx, ty, p);
+        self.write_and_wait(&mut guard, &cmd, 50).await
     }
 
     /// Swipe from `(x1, y1)` to `(x2, y2)` in game-space via minitouch daemon.
