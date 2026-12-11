@@ -479,7 +479,7 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
             ScreenStep::MainScreen => return Ok(report_loot),
             ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
                 if !read_done && has_any_return_home_roi(&bot.attack_roi) {
-                    deadline += sleep_control(Duration::from_millis(3800)).await?;
+                    deadline += sleep_control(Duration::from_millis(5600)).await?;
                     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
                     let dbg = bot.config.advanced.debug_images;
                     let ocr = bot.auto_upgrade_ocr.borrow();

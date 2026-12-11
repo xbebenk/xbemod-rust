@@ -75,7 +75,7 @@ pub const VILLAGE_REF_SIZE: &[SceneryRef] = &[
     SceneryRef { code: "CV", name: "13th-Clash-A-Versary", stone2tree_dist: 596.00, diamond_left: 59, diamond_right: 795, diamond_top: 43, diamond_bottom: 596, calibrated_1080: false },
     SceneryRef { code: "HS", name: "High Seas", stone2tree_dist: 607.15, diamond_left: 66, diamond_right: 796, diamond_top: 55, diamond_bottom: 595, calibrated_1080: false },
     SceneryRef { code: "CR", name: "Cross Over", stone2tree_dist: 626.88, diamond_left: 65, diamond_right: 790, diamond_top: 55, diamond_bottom: 595, calibrated_1080: false },
-    SceneryRef { code: "EG", name: "Egypt", stone2tree_dist: 580.20, diamond_left: 96, diamond_right: 765, diamond_top: 104, diamond_bottom: 603, calibrated_1080: false },
+    SceneryRef { code: "EG", name: "Egypt", stone2tree_dist: 672.03, diamond_left: 130, diamond_right: 942, diamond_top: 70, diamond_bottom: 683, calibrated_1080: true },
 ];
 
 pub fn get_scenery_ref(code: &str) -> Option<&'static SceneryRef> {

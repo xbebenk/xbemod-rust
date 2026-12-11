@@ -169,14 +169,14 @@ pub async fn upgrade_pet_house(_bot: &mut Bot) -> Result<()> {
 }
 
 /// Request clan castle troops.
-pub async fn request_cc(_bot: &mut Bot) -> Result<()> {
-    tracing::debug!("Requesting clan castle troops");
+pub async fn request_cc(bot: &mut Bot) -> Result<()> {
+    let _ = crate::donate::run_request_cc(bot).await?;
     Ok(())
 }
 
 /// Donate troops to clan castle.
-pub async fn donate_cc(_bot: &mut Bot) -> Result<()> {
-    tracing::debug!("Donating to clan castle");
+pub async fn donate_cc(bot: &mut Bot) -> Result<()> {
+    let _ = crate::donate::run_donate_cc(bot).await?;
     Ok(())
 }
 

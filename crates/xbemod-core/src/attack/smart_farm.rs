@@ -781,7 +781,7 @@ pub(crate) async fn monitor_battle_with_spells(
                     || bot.attack_roi.win_bonus_gold.2 > 0
                     || bot.attack_roi.win_bonus_elixir.2 > 0;
                 if any_rh_roi {
-                    sleep_control(Duration::from_millis(4300)).await?;
+                    sleep_control(Duration::from_millis(5600)).await?;
                     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
                     let dbg = bot.config.advanced.debug_images;
                     let ocr = bot.auto_upgrade_ocr.borrow();

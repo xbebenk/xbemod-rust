@@ -1867,6 +1867,69 @@ impl ConfigApp {
                     }
                 },
             );
+
+            self.card_with_icon(
+                ui,
+                icons::SHIELD,
+                "Clan Chat & Donate Window (donate)",
+                Some("Test chat_new_badge on MainScreen or DonateWindow anchor + relative troop/spell offsets"),
+                |s, ui| {
+                    ui.add_enabled_ui(!s.running, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(format!("{}  Test Chat Badge", icons::SCAN)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Chat Badge...");
+                                s.vision_status = match s.make_action_bot() {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            xbemod_core::vision_test::test_chat_badge(
+                                                &*b.emulator,
+                                                &mut *b.capture,
+                                                &b.screenshot_path,
+                                                &b.screen_cfg,
+                                            )
+                                            .await
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                let msg = s.vision_status.clone();
+                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                            }
+
+                            if ui.button(format!("{}  Test Donate Window", icons::USER)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Donate Window...");
+                                s.vision_status = match s.make_action_bot() {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            xbemod_core::vision_test::test_donate_window(
+                                                &*b.emulator,
+                                                &mut *b.capture,
+                                                &b.screenshot_path,
+                                                &b.screen_cfg,
+                                                &b.donate_roi,
+                                            )
+                                            .await
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                let msg = s.vision_status.clone();
+                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                            }
+                        });
+                    });
+                    if !s.vision_status.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(&s.vision_status)
+                                .monospace()
+                                .color(TEXT_SECONDARY),
+                        );
+                    }
+                },
+            );
         });
     }
 

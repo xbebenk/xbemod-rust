@@ -358,19 +358,53 @@ pub struct PetHouseConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DonateConfig {
+    /// Enable automatic Clan Castle troop requests.
+    pub request_enabled: bool,
+    /// Minimum interval between CC request checks (seconds).
+    pub request_interval_secs: u64,
+    /// Enable automatic Clan Castle donations (always quick/direct donate until full).
+    pub donate_enabled: bool,
+    /// Fallback interval between donate checks when `chat_new_badge` is not calibrated (seconds).
+    pub donate_interval_secs: u64,
+    /// Only open chat for donating when the red new-chat badge is detected on the chat tab.
+    pub donate_only_on_chat_badge: bool,
+    /// Max scroll pages in clan chat while scanning Donate buttons.
+    pub max_chat_scrolls: u8,
+    /// Requested troops list (kept for profile compatibility & upcoming request editing).
     pub request_troops: Vec<String>,
+    /// Priority list of troop template stems to donate.
     pub donate_troops: Vec<String>,
-    pub blacklist: Vec<String>,
-    pub whitelist: Vec<String>,
+    /// Priority list of spell template stems to donate.
+    pub donate_spells: Vec<String>,
+    /// Priority list of siege machine template stems to donate.
+    pub donate_sieges: Vec<String>,
 }
 
 impl Default for DonateConfig {
     fn default() -> Self {
         Self {
+            request_enabled: true,
+            request_interval_secs: 600,
+            donate_enabled: true,
+            donate_interval_secs: 60,
+            donate_only_on_chat_badge: true,
+            max_chat_scrolls: 2,
             request_troops: vec!["Balloon".to_string(), "Dragon".to_string()],
-            donate_troops: vec!["Archer".to_string(), "Barbarian".to_string()],
-            blacklist: Vec::new(),
-            whitelist: Vec::new(),
+            donate_troops: vec![
+                "Archer".to_string(),
+                "Barbarian".to_string(),
+                "Balloon".to_string(),
+                "Dragon".to_string(),
+            ],
+            donate_spells: vec![
+                "Rage".to_string(),
+                "Freeze".to_string(),
+                "Poison".to_string(),
+            ],
+            donate_sieges: vec![
+                "StoneSlammer".to_string(),
+                "SiegeBarracks".to_string(),
+            ],
         }
     }
 }

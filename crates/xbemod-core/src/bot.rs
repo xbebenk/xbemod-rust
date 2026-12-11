@@ -24,6 +24,8 @@ struct AccountState {
     last_attack: Option<Instant>,
     last_collect: Option<Instant>,
     last_upgrade_check: Option<Instant>,
+    last_request: Option<Instant>,
+    last_donate: Option<Instant>,
     upgrade_session: crate::auto_upgrade::models::UpgradeSession,
 }
 
@@ -87,6 +89,8 @@ pub struct Bot {
     pub attack_roi: crate::attack::roi::AttackRoiConfig,
     /// Loaded attack bar unit templates.
     pub attack_assets: crate::attack::bar::AttackBarAssets,
+    /// Clan chat Request & Donate ROI config (1080x760).
+    pub donate_roi: crate::donate::roi::DonateRoiConfig,
 
     /// Whether the village view should be zoomed-out/centered before acting.
     pub needs_converge: bool,
@@ -94,6 +98,8 @@ pub struct Bot {
     pub last_attack: Option<Instant>,
     pub last_collect: Option<Instant>,
     pub last_upgrade_check: Option<Instant>,
+    pub last_request: Option<Instant>,
+    pub last_donate: Option<Instant>,
     pub cycle_interval: Duration,
     pub attack_interval: Duration,
     pub collect_interval: Duration,
@@ -256,11 +262,14 @@ impl Bot {
             auto_upgrade_session: RefCell::new(crate::auto_upgrade::models::UpgradeSession::default()),
             attack_roi: crate::attack::roi::AttackRoiConfig::default(),
             attack_assets: crate::attack::bar::AttackBarAssets::default(),
+            donate_roi: crate::donate::roi::DonateRoiConfig::default(),
 
             needs_converge: true,
             last_attack: None,
             last_collect: None,
             last_upgrade_check: None,
+            last_request: None,
+            last_donate: None,
             cycle_interval: Duration::from_secs(30),
             attack_interval: Duration::ZERO,
             collect_interval: Duration::from_secs(600),
@@ -610,6 +619,24 @@ impl Bot {
             self.last_collect = Some(Instant::now());
         }
 
+        // 4.5. Clan Chat Request & Donate (badge detector + request cooldown)
+        if self.config.donate.request_enabled || self.config.donate.donate_enabled {
+            self.set_telemetry_step("Checking Clan Chat (Request/Donate)");
+            crate::donate::maybe_run_chat_routine(self).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+        }
+
+        // 4.5. Clan Chat Request & Donate (badge detector + request cooldown)
+        if self.config.donate.request_enabled || self.config.donate.donate_enabled {
+            self.set_telemetry_step("Checking Clan Chat (Request/Donate)");
+            crate::donate::maybe_run_chat_routine(self).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+        }
+
         // 5. Village report & Auto-Upgrade (berdasarkan cooldown)
         let should_upgrade = self
             .last_upgrade_check
@@ -676,6 +703,8 @@ impl Bot {
                     last_attack: self.last_attack,
                     last_collect: self.last_collect,
                     last_upgrade_check: self.last_upgrade_check,
+                    last_request: self.last_request,
+                    last_donate: self.last_donate,
                     upgrade_session: self.auto_upgrade_session.borrow().clone(),
                 },
             );
@@ -702,6 +731,8 @@ impl Bot {
             self.last_attack = next_state.last_attack;
             self.last_collect = next_state.last_collect;
             self.last_upgrade_check = next_state.last_upgrade_check;
+            self.last_request = next_state.last_request;
+            self.last_donate = next_state.last_donate;
             *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
 
             // Wajib reset kamera & diamond untuk desa akun baru
