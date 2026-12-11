@@ -92,7 +92,24 @@ pub fn resolve_ref_1080(r: &SceneryRef) -> (f32, (i32, i32, i32, i32)) {
         (r.diamond_top as f32 * scale).round() as i32,
         (r.diamond_bottom as f32 * scale).round() as i32,
     );
-        (dist, diamond)
+    (dist, diamond)
+}
+
+/// Sesuaikan koordinat hint referensi stone (dari nama file) ke skala 1080x760.
+pub fn resolve_stone_ref_1080(r: &SceneryRef, ref_pos: (i32, i32)) -> (i32, i32) {
+    let scale = if r.calibrated_1080 { 1.0 } else { DEFAULT_RES_SCALE };
+    (
+        (ref_pos.0 as f32 * scale).round() as i32,
+        (ref_pos.1 as f32 * scale).round() as i32,
+    )
+}
+
+/// Format label scenery lengkap: `CODE (Name) [cal_1080=true/false]`.
+pub fn format_scenery_tag(code: &str) -> String {
+    match get_scenery_ref(code) {
+        Some(r) => format!("{} ({}) [cal_1080={}]", r.code, r.name, r.calibrated_1080),
+        None => format!("{} (Unknown) [cal_1080=n/a]", code),
+    }
 }
 
 /// Hitung diamond secara dinamis mengikuti posisi stone realtime, reference stone, dan zoom.

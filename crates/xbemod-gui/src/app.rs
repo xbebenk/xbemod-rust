@@ -157,6 +157,7 @@ pub struct ConfigApp {
     pub vision_status: String,
     pub vision_screen_status: String,
     pub vision_scenery: String,
+    pub vision_all_sceneries: bool,
     pub profiles_dir: PathBuf,
     pub new_profile_name: String,
     pub config_status: String,
@@ -298,6 +299,7 @@ impl ConfigApp {
             vision_status: String::new(),
             vision_screen_status: String::new(),
             vision_scenery: String::new(),
+            vision_all_sceneries: false,
             profiles_dir,
             new_profile_name: String::new(),
             config_status: String::new(),
@@ -1563,49 +1565,119 @@ impl ConfigApp {
                 ui,
                 icons::EYE,
                 "Village Size / Stone / Tree",
-                Some("Template & zoom diagnostics"),
+                Some("Template, calibration & zoom diagnostics"),
                 |s, ui| {
                     ui.add_enabled_ui(!s.running, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let scope = if s.vision_all_sceneries {
+                            xbemod_core::village::scenery::ScanScope::AllSceneries
+                        } else {
+                            xbemod_core::village::scenery::ScanScope::HomeVillage
+                        };
                         if ui.button(format!("{}  Get Village Size", icons::SCAN)).clicked() {
-                            s.add_log("INFO", "VisionTester: running Get Village Size...");
+                            s.add_log("INFO", &format!("VisionTester: running Get Village Size ({:?})...", scope));
                             let msg = match s.make_action_bot() {
                                 Ok(mut b) => s
                                     .rt
                                     .block_on(async {
                                         b.emulator.take_screenshot(&b.screenshot_path).await?;
                                         let img = b.capture.capture(None).await?;
-                                        let vs = xbemod_core::village::size::get_village_size(&img);
-                                        Ok::<String, anyhow::Error>(format!(
-                                            "size={:.2} zoom={:.3} scenery={}",
-                                            vs.size, vs.zoom, vs.scenery
+                                        let vs = xbemod_core::village::size::get_village_size_with_scope(&img, scope);
+                                        let tag = xbemod_core::village::scenery::format_scenery_tag(&vs.scenery);
+                                        let issues = xbemod_core::village::objects::check_scenery_calibration(&vs.scenery);
+                                        let warn_txt = if issues.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!(" | TEMPLATE CHECK: {}", issues.join("; "))
+                                        };
+                                        Ok::<(String, String, bool), anyhow::Error>((
+                                            vs.scenery.clone(),
+                                            format!(
+                                                "size={:.2} zoom={:.3} scenery={} stone=({},{}) ref={:?} tree=({},{}){}",
+                                                vs.size, vs.zoom, tag, vs.stone.x, vs.stone.y, vs.stone.reference, vs.tree.x, vs.tree.y, warn_txt
+                                            ),
+                                            !issues.is_empty(),
                                         ))
                                     })
-                                    .unwrap_or_else(|e| format!("error: {}", e)),
-                                Err(e) => format!("error: {}", e),
+                                    .map(|(code, text, has_warn)| {
+                                        if !code.is_empty() && code != "DS_FALLBACK" {
+                                            s.vision_scenery = code;
+                                        }
+                                        (text, has_warn)
+                                    })
+                                    .unwrap_or_else(|e| (format!("error: {}", e), true)),
+                                Err(e) => (format!("error: {}", e), true),
                             };
-                            s.add_log("INFO", &format!("VisionTester [Get Village Size]: {}", msg));
-                            s.vision_status = msg;
+                            let lvl = if msg.1 { "WARN" } else { "INFO" };
+                            s.add_log(lvl, &format!("VisionTester [Get Village Size]: {}", msg.0));
+                            s.vision_status = msg.0;
                         }
                         if ui.button(format!("{}  Find Stone", icons::CROSSHAIR)).clicked() {
-                            s.add_log("INFO", "VisionTester: running Find Stone...");
+                            s.add_log("INFO", &format!("VisionTester: running Find Stone ({:?})...", scope));
                             let msg = match s.make_action_bot() {
                                 Ok(mut b) => s
                                     .rt
                                     .block_on(async {
                                         b.emulator.take_screenshot(&b.screenshot_path).await?;
                                         let img = b.capture.capture(None).await?;
-                                        let st = xbemod_core::village::objects::find_stone(&img);
-                                        Ok::<String, anyhow::Error>(format!(
-                                            "scenery={} at ({},{}) conf={:.2}",
-                                            st.scenery, st.x, st.y, st.confidence
+                                        let st = xbemod_core::village::objects::find_stone_with_scope(&img, scope);
+                                        let tag = xbemod_core::village::scenery::format_scenery_tag(&st.scenery);
+                                        let issues = xbemod_core::village::objects::check_scenery_calibration(&st.scenery);
+                                        let warn_txt = if issues.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!(" | TEMPLATE CHECK: {}", issues.join("; "))
+                                        };
+                                        Ok::<(String, String, bool), anyhow::Error>((
+                                            st.scenery.clone(),
+                                            format!(
+                                                "scenery={} at ({},{}) conf={:.3} ref={:?}{}",
+                                                tag, st.x, st.y, st.confidence, st.reference, warn_txt
+                                            ),
+                                            !issues.is_empty(),
                                         ))
                                     })
-                                    .unwrap_or_else(|e| format!("error: {}", e)),
-                                Err(e) => format!("error: {}", e),
+                                    .map(|(code, text, has_warn)| {
+                                        if !code.is_empty() {
+                                            s.vision_scenery = code;
+                                        }
+                                        (text, has_warn)
+                                    })
+                                    .unwrap_or_else(|e| (format!("error: {}", e), true)),
+                                Err(e) => (format!("error: {}", e), true),
                             };
-                            s.add_log("INFO", &format!("VisionTester [Find Stone]: {}", msg));
-                            s.vision_status = msg;
+                            let lvl = if msg.1 { "WARN" } else { "INFO" };
+                            s.add_log(lvl, &format!("VisionTester [Find Stone]: {}", msg.0));
+                            s.vision_status = msg.0;
+                        }
+                        ui.checkbox(&mut s.vision_all_sceneries, "All sceneries (58)");
+                        if ui.button(format!("{}  Audit Templates", icons::CHECK)).clicked() {
+                            let rep = xbemod_core::village::objects::audit_scenery_templates();
+                            let cal_n = xbemod_core::village::scenery::VILLAGE_REF_SIZE
+                                .iter()
+                                .filter(|r| r.calibrated_1080)
+                                .count();
+                            let total_n = xbemod_core::village::scenery::VILLAGE_REF_SIZE.len();
+                            for e in &rep.errors {
+                                s.add_log("ERROR", &format!("TemplateAudit: {}", e));
+                            }
+                            for w in &rep.warnings {
+                                s.add_log("WARN", &format!("TemplateAudit: {}", w));
+                            }
+                            let summary = format!(
+                                "Audit: {}/{} calibrated_1080=true | errors={} warnings={}{}",
+                                cal_n,
+                                total_n,
+                                rep.errors.len(),
+                                rep.warnings.len(),
+                                if rep.errors.is_empty() && rep.warnings.is_empty() {
+                                    "".to_string()
+                                } else {
+                                    " (lihat tab Logs untuk detail)".to_string()
+                                }
+                            );
+                            s.add_log(if rep.errors.is_empty() { "INFO" } else { "ERROR" }, &summary);
+                            s.vision_status = summary;
                         }
                     });
                     ui.add_space(4.0);
@@ -1617,7 +1689,8 @@ impl ConfigApp {
                                 .hint_text("code"),
                         );
                         if ui.button(format!("{}  Find Tree", icons::TREE)).clicked() {
-                            let code = s.vision_scenery.clone();
+                            let code = s.vision_scenery.trim().to_uppercase();
+                            s.vision_scenery = code.clone();
                             s.add_log("INFO", &format!("VisionTester: running Find Tree ({})...", code));
                             let msg = match s.make_action_bot() {
                                 Ok(mut b) => s
@@ -1626,16 +1699,27 @@ impl ConfigApp {
                                         b.emulator.take_screenshot(&b.screenshot_path).await?;
                                         let img = b.capture.capture(None).await?;
                                         let tr = xbemod_core::village::objects::find_tree(&img, &code);
-                                        Ok::<String, anyhow::Error>(format!(
-                                            "tree at ({},{}) conf={:.2}",
-                                            tr.x, tr.y, tr.confidence
+                                        let tag = xbemod_core::village::scenery::format_scenery_tag(&code);
+                                        let issues = xbemod_core::village::objects::check_scenery_calibration(&code);
+                                        let warn_txt = if issues.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!(" | TEMPLATE CHECK: {}", issues.join("; "))
+                                        };
+                                        Ok::<(String, bool), anyhow::Error>((
+                                            format!(
+                                                "scenery={} tree at ({},{}) conf={:.3}{}",
+                                                tag, tr.x, tr.y, tr.confidence, warn_txt
+                                            ),
+                                            !issues.is_empty(),
                                         ))
                                     })
-                                    .unwrap_or_else(|e| format!("error: {}", e)),
-                                Err(e) => format!("error: {}", e),
+                                    .unwrap_or_else(|e| (format!("error: {}", e), true)),
+                                Err(e) => (format!("error: {}", e), true),
                             };
-                            s.add_log("INFO", &format!("VisionTester [Find Tree]: {}", msg));
-                            s.vision_status = msg;
+                            let lvl = if msg.1 { "WARN" } else { "INFO" };
+                            s.add_log(lvl, &format!("VisionTester [Find Tree]: {}", msg.0));
+                            s.vision_status = msg.0;
                         }
                     });
                     });
@@ -2812,6 +2896,7 @@ mod tests {
             vision_status: String::new(),
             vision_screen_status: String::new(),
             vision_scenery: String::new(),
+            vision_all_sceneries: false,
             profiles_dir,
             new_profile_name: String::new(),
             config_status: String::new(),

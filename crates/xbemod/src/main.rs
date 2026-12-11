@@ -18,9 +18,12 @@ use tracing_appender::rolling;
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 use xbemod_common::{list_profiles, Profile};
 use xbemod_core::village::collect_resources;
-use xbemod_core::village::objects::{find_stone, find_tree};
+use xbemod_core::village::objects::{
+    audit_scenery_templates, check_scenery_calibration, find_stone, find_stone_with_scope,
+    find_tree,
+};
 use xbemod_core::village::report::{run_village_report, VillageConfig};
-use xbemod_core::village::scenery::ScanScope;
+use xbemod_core::village::scenery::{format_scenery_tag, ScanScope, VILLAGE_REF_SIZE};
 use xbemod_core::village::size::get_village_size_with_scope;
 use xbemod_core::village::view::converge_view;
 use xbemod_core::{CoCScreenConfig, RunState};
@@ -139,12 +142,26 @@ enum Commands {
     GetVillageSizeAll,
     /// Capture the main screen and locate the stone (scenery detection).
     #[command(name = "findstone")]
-    FindStone,
+    FindStone {
+        /// Scan all 58 sceneries instead of HomeVillage only.
+        #[arg(long)]
+        all: bool,
+    },
     /// Capture the main screen and locate the tree for a given scenery code.
     #[command(name = "findtree")]
     FindTree {
         /// Scenery code from findstone (e.g. CS, DS, 9C).
         scenery: String,
+    },
+    /// List all sceneries, 1080x760 calibration status, and validate stone/tree filenames.
+    #[command(name = "list-sceneries")]
+    ListSceneries {
+        /// Show only calibrated_1080 = true sceneries.
+        #[arg(long)]
+        calibrated: bool,
+        /// Show only calibrated_1080 = false sceneries.
+        #[arg(long)]
+        uncalibrated: bool,
     },
     /// Scan gold/elixir/dark templates and tap one collector per type.
     Collect,
@@ -313,11 +330,14 @@ fn main() -> Result<()> {
         Commands::GetVillageSizeAll => {
             block_on_async(get_village_size_cmd(cli.profile, cli.profiles_dir, cli.instance, ScanScope::AllSceneries))
         }
-        Commands::FindStone => {
-            block_on_async(find_stone_cmd(cli.profile, cli.profiles_dir, cli.instance))
+        Commands::FindStone { all } => {
+            block_on_async(find_stone_cmd(cli.profile, cli.profiles_dir, cli.instance, all))
         }
         Commands::FindTree { scenery } => {
             block_on_async(find_tree_cmd(cli.profile, cli.profiles_dir, cli.instance, scenery))
+        }
+        Commands::ListSceneries { calibrated, uncalibrated } => {
+            list_sceneries_cmd(calibrated, uncalibrated)
         }
         Commands::Collect => {
             block_on_async(collect_cmd(cli.profile, cli.profiles_dir, cli.instance))
@@ -824,8 +844,16 @@ async fn get_village_size_cmd(
     }
     println!(
         "village size: size={:.2} zoom={:.3} scenery={} diamond={:?} stone={:?} tree={:?}",
-        vs.size, vs.zoom, vs.scenery, vs.diamond, vs.stone, vs.tree
+        vs.size,
+        vs.zoom,
+        format_scenery_tag(&vs.scenery),
+        vs.diamond,
+        vs.stone,
+        vs.tree
     );
+    for issue in check_scenery_calibration(&vs.scenery) {
+        println!("  [TEMPLATE CHECK] {}", issue);
+    }
     Ok(())
 }
 
@@ -834,17 +862,27 @@ async fn find_stone_cmd(
     profile_name: String,
     profiles_dir: PathBuf,
     instance_override: Option<String>,
+    all: bool,
 ) -> Result<()> {
     let screen = crate::setup::capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
-    let stone = find_stone(&screen);
+    let scope = if all { ScanScope::AllSceneries } else { ScanScope::HomeVillage };
+    let stone = find_stone_with_scope(&screen, scope);
     if stone.scenery.is_empty() {
         println!("findstone: no stone found");
         return Ok(());
     }
     println!(
-        "findstone: scenery={} at ({},{}) conf={:.3} template={}",
-        stone.scenery, stone.x, stone.y, stone.confidence, stone.template
+        "findstone: scenery={} at ({},{}) conf={:.3} ref={:?} template={}",
+        format_scenery_tag(&stone.scenery),
+        stone.x,
+        stone.y,
+        stone.confidence,
+        stone.reference,
+        stone.template
     );
+    for issue in check_scenery_calibration(&stone.scenery) {
+        println!("  [TEMPLATE CHECK] {}", issue);
+    }
     Ok(())
 }
 
@@ -858,13 +896,80 @@ async fn find_tree_cmd(
     let screen = crate::setup::capture_fresh_screen(profile_name, profiles_dir, instance_override).await?;
     let tree = find_tree(&screen, &scenery);
     if tree.template.is_empty() {
-        println!("findtree: no tree found for scenery '{}'", scenery);
+        println!("findtree: no tree found for {}", format_scenery_tag(&scenery));
         return Ok(());
     }
     println!(
         "findtree: scenery={} at ({},{}) conf={:.3}",
-        scenery, tree.x, tree.y, tree.confidence
+        format_scenery_tag(&scenery),
+        tree.x,
+        tree.y,
+        tree.confidence
     );
+    for issue in check_scenery_calibration(&scenery) {
+        println!("  [TEMPLATE CHECK] {}", issue);
+    }
+    Ok(())
+}
+
+fn list_sceneries_cmd(only_cal: bool, only_uncal: bool) -> Result<()> {
+    let report = audit_scenery_templates();
+    let cal_count = VILLAGE_REF_SIZE.iter().filter(|r| r.calibrated_1080).count();
+    println!(
+        "== Sceneries ({} total: {} calibrated_1080=true, {} calibrated_1080=false) ==",
+        VILLAGE_REF_SIZE.len(),
+        cal_count,
+        VILLAGE_REF_SIZE.len() - cal_count
+    );
+    println!(
+        "{:<4} {:<22} {:<8} {:<8} {:<22} {:<28} {}",
+        "CODE", "NAME", "CAL1080", "DIST", "DIAMOND(L,R,T,B)", "STONE_FILE", "TREE_FILE"
+    );
+    for r in VILLAGE_REF_SIZE {
+        if only_cal && !r.calibrated_1080 {
+            continue;
+        }
+        if only_uncal && r.calibrated_1080 {
+            continue;
+        }
+        let sf = report
+            .stone_hints
+            .get(r.code)
+            .and_then(|v| v.first())
+            .map(|(_, f)| f.as_str())
+            .unwrap_or("<MISSING>");
+        let tf = report
+            .tree_hints
+            .get(r.code)
+            .and_then(|v| v.first())
+            .map(|(_, f)| f.as_str())
+            .unwrap_or("<MISSING>");
+        println!(
+            "{:<4} {:<22} {:<8} {:<8.2} ({},{},{},{}) {:<28} {}",
+            r.code,
+            r.name,
+            r.calibrated_1080,
+            r.stone2tree_dist,
+            r.diamond_left,
+            r.diamond_right,
+            r.diamond_top,
+            r.diamond_bottom,
+            sf,
+            tf
+        );
+    }
+    if !report.errors.is_empty() {
+        println!("\n[ERRORS: {}]", report.errors.len());
+        for e in &report.errors {
+            println!("  ! {}", e);
+        }
+    }
+    if !report.warnings.is_empty() {
+        println!("\n[WARNINGS: {}]", report.warnings.len());
+        for w in &report.warnings {
+            println!("  ? {}", w);
+        }
+    }
     Ok(())
 }
 

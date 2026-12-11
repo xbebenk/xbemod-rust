@@ -3,7 +3,7 @@
 use crate::helpers::click::random_center_drag;
 use crate::screen::{detect_screen, dismiss_screen_step, ScreenStep};
 use crate::village::objects::StoneResult;
-use crate::village::scenery::diamond_center;
+use crate::village::scenery::{diamond_center, get_scenery_ref, resolve_stone_ref_1080};
 use crate::village::size::get_village_size;
 use xbemod_vision::ColorAnalyzer;
 
@@ -122,10 +122,11 @@ pub async fn converge_view(
             continue;
         }
 
-        let reference = stone
-            .reference
-            .or_else(|| vs.diamond.map(diamond_center))
-            .unwrap_or((stone.x, stone.y));
+        let reference = match (stone.reference, get_scenery_ref(&stone.scenery)) {
+            (Some(pos), Some(r)) => resolve_stone_ref_1080(r, pos),
+            (Some(pos), None) => pos,
+            (None, _) => vs.diamond.map(diamond_center).unwrap_or((stone.x, stone.y)),
+        };
         let dx = reference.0 - stone.x;
         let dy = reference.1 - stone.y;
         let centered = dx.abs() <= tol && dy.abs() <= tol;
