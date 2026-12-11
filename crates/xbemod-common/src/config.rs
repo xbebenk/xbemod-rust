@@ -75,16 +75,48 @@ pub struct GeneralConfig {
     /// Optional Supercell ID slot (1..=16) to switch to once at bot startup
     /// before running the first routine (`None` = stay on current account).
     pub start_account: Option<u32>,
+    /// Optional human-readable names per Supercell ID slot (`"1".."16"` -> `"Main TH16"`).
+    /// String keys keep TOML serialization compatible and deterministic.
+    pub account_names: std::collections::BTreeMap<String, String>,
+}
+
+impl GeneralConfig {
+    /// Return the custom nickname for a Supercell ID slot (1..=16), if set and non-empty.
+    pub fn account_name(&self, slot: u32) -> Option<&str> {
+        self.account_names
+            .get(&slot.to_string())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Human-friendly label: `"Main TH16 (Slot #5)"` or `"Slot #5"`.
+    pub fn account_label(&self, slot: u32) -> String {
+        match self.account_name(slot) {
+            Some(name) => format!("{} (Slot #{})", name, slot),
+            None => format!("Slot #{}", slot),
+        }
+    }
+
+    /// Set or clear the custom nickname for a Supercell ID slot (1..=16).
+    pub fn set_account_name(&mut self, slot: u32, name: &str) {
+        let key = slot.to_string();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            self.account_names.remove(&key);
+        } else {
+            self.account_names.insert(key, trimmed.to_string());
+        }
+    }
 }
 
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
-            profile_name: "Default".to_string(),
+            profile_name: "xbemod".to_string(),
             emulator: "MuMu".to_string(),
             instance: "0".to_string(),
             language: "en".to_string(),
-            background_mode: "SharedFolder".to_string(),
+            background_mode: "Adb".to_string(),
             shared_folder_path: None,
             auto_launch: true,
             install_dir: String::new(),
@@ -93,6 +125,7 @@ impl Default for GeneralConfig {
             input_mode: InputMode::Minitouch,
             switch_accounts: Vec::new(),
             start_account: None,
+            account_names: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -551,5 +584,25 @@ mod tests {
         let mut cfg = BotConfig::default();
         cfg.general.profile_name = "".to_string();
         assert!(validate_config(&cfg).is_err());
+    }
+
+    #[test]
+    fn default_general_uses_xbemod_and_adb() {
+        let cfg = BotConfig::default();
+        assert_eq!(cfg.general.profile_name, "xbemod");
+        assert_eq!(cfg.general.background_mode, "Adb");
+        assert!(cfg.general.auto_launch);
+    }
+
+    #[test]
+    fn account_label_formats_named_and_unnamed() {
+        let mut gen = GeneralConfig::default();
+        assert_eq!(gen.account_label(5), "Slot #5");
+        gen.set_account_name(5, "  Donator  ");
+        assert_eq!(gen.account_name(5), Some("Donator"));
+        assert_eq!(gen.account_label(5), "Donator (Slot #5)");
+        gen.set_account_name(5, "   ");
+        assert_eq!(gen.account_name(5), None);
+        assert_eq!(gen.account_label(5), "Slot #5");
     }
 }
