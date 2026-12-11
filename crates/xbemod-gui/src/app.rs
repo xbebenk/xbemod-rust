@@ -1551,9 +1551,10 @@ impl ConfigApp {
                                         let img = b.capture.capture(None).await?;
                                         let (step, _, _) =
                                             xbemod_core::inspect_screen(&img, &b.screen_cfg);
-                                        let acted = xbemod_core::dismiss_screen_step(
+                                        let acted = xbemod_core::dismiss_screen_step_with_image(
                                             &*b.emulator,
                                             step,
+                                            Some(&img),
                                             &b.screen_cfg,
                                         )
                                         .await?;
@@ -1590,6 +1591,33 @@ impl ConfigApp {
                                         Ok::<String, anyhow::Error>("Reached MainScreen!".into())
                                     }),
                                     Err(e) => Err(e.into()),
+                                };
+                                s.vision_screen_status = match res {
+                                    Ok(msg) => {
+                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                        msg
+                                    }
+                                    Err(e) => format!("error: {}", e),
+                                };
+                            }
+
+                            if ui
+                                .button(format!("{}  Test Main Storage", icons::COINS))
+                                .clicked()
+                            {
+                                let res = match s.make_action_bot() {
+                                    Ok(mut b) => s.rt.block_on(async {
+                                        xbemod_core::village::report::inspect_main_storage(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &xbemod_core::village::report::VillageConfig::default(),
+                                            &b.screen_cfg,
+                                        )
+                                        .await
+                                        .map_err(anyhow::Error::from)
+                                    }),
+                                    Err(e) => Err(e),
                                 };
                                 s.vision_screen_status = match res {
                                     Ok(msg) => {

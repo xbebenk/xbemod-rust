@@ -8,12 +8,15 @@
 use std::path::Path;
 use num_format::{Locale, ToFormattedString};
 use std::time::Duration;
-use xbemod_common::Result;
+use xbemod_common::{HaltAttackWhen, Result};
 use xbemod_emulator::EmulatorControl;
 use xbemod_vision::{ColorAnalyzer, Image, ImageBuf, ScreenCapture, SymbolOcr};
 use image::Rgba;
 
-use crate::screen::{wait_main_screen, PixelPoint, CoCScreenConfig};
+use crate::screen::{
+    capture_screen, detect_main_kind, detect_screen, wait_main_screen, CoCScreenConfig, MainKind,
+    PixelPoint, ScreenStep,
+};
 
 /// A rectangular OCR region: (x, y, width, height).
 pub type Region = (i32, i32, u32, u32);
@@ -35,6 +38,9 @@ pub struct VillageConfig {
     pub builders: Region,
     /// Optional dark-elixir-storage pixel check.
     pub has_dark: Option<PixelPoint>,
+    /// Own storage bar full pixels on MainScreen: [gold, elixir, dark].
+    /// `PixelPoint::todo(...)` entries are skipped until calibrated.
+    pub main_storage_full: [PixelPoint; 3],
     /// Optional Hero Journey popup: pixel + dismiss tap coordinate.
     pub hero_journey: Option<(PixelPoint, (i32, i32))>,
     /// Font used for resources/gems.
@@ -57,6 +63,11 @@ impl Default for VillageConfig {
             gems_no_dark: (950, 113, 80, 15),
             builders: (954, 606, 48, 18),
             has_dark: Some(PixelPoint { x: 1050, y: 128, color: Rgba([0x3E, 0x31, 0x3B, 255]) }),
+            main_storage_full: [
+                PixelPoint::rgb(833, 41, 0xE7, 0xC0, 0x0D), // Gold bar full tip
+                PixelPoint::rgb(833, 82, 0xC0, 0x27, 0xC0), // Elixir bar full tip
+                PixelPoint::rgb(893, 128, 0x27, 0x0D, 0x33), // Dark Elixir full tip 270D33
+            ],
             hero_journey: Some((
                 PixelPoint { x: 830, y: 537, color: Rgba([0x6E, 0x5D, 0x55, 255]) },
                 (830, 537),
@@ -275,4 +286,221 @@ pub async fn run_village_report(
     );
 
     Ok(report)
+}
+
+/// Snapshot of MainScreen storage fullness detected from `VillageConfig::main_storage_full`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MainStorageStatus {
+    pub is_normal_main: bool,
+    pub has_dark: bool,
+    pub gold_full: bool,
+    pub elixir_full: bool,
+    pub dark_full: bool,
+    pub gold_calibrated: bool,
+    pub elixir_calibrated: bool,
+    pub dark_calibrated: bool,
+}
+
+/// Detect whether Gold / Elixir / Dark Elixir storage bars are full on Normal MainScreen.
+pub fn detect_main_storage_full(
+    img: &Image,
+    cfg: &VillageConfig,
+    screen_cfg: &CoCScreenConfig,
+) -> MainStorageStatus {
+    let analyzer = ColorAnalyzer::new();
+    let step = detect_screen(&analyzer, img, screen_cfg);
+    let kind = if step == ScreenStep::MainScreen {
+        detect_main_kind(&analyzer, img, screen_cfg)
+    } else {
+        MainKind::Unknown
+    };
+    if step != ScreenStep::MainScreen || kind != MainKind::Normal {
+        return MainStorageStatus::default();
+    }
+
+    let has_dark = cfg
+        .has_dark
+        .map(|p| p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, cfg.tolerance))
+        .unwrap_or(false);
+
+    let g = cfg.main_storage_full[0];
+    let e = cfg.main_storage_full[1];
+    let d = cfg.main_storage_full[2];
+
+    let gold_calibrated = g.is_calibrated();
+    let elixir_calibrated = e.is_calibrated();
+    let dark_calibrated = d.is_calibrated();
+
+    let gold_full = gold_calibrated && analyzer.color_at(img, g.x, g.y, g.color, cfg.tolerance);
+    let elixir_full = elixir_calibrated && analyzer.color_at(img, e.x, e.y, e.color, cfg.tolerance);
+    let dark_full =
+        has_dark && dark_calibrated && analyzer.color_at(img, d.x, d.y, d.color, cfg.tolerance);
+
+    MainStorageStatus {
+        is_normal_main: true,
+        has_dark,
+        gold_full,
+        elixir_full,
+        dark_full,
+        gold_calibrated,
+        elixir_calibrated,
+        dark_calibrated,
+    }
+}
+
+/// Evaluate whether `status` satisfies `when`.
+pub fn should_halt_attack(status: &MainStorageStatus, when: HaltAttackWhen) -> bool {
+    if !status.is_normal_main {
+        return false;
+    }
+    match when {
+        HaltAttackWhen::Disabled => false,
+        HaltAttackWhen::GoldFull => status.gold_full,
+        HaltAttackWhen::ElixirFull => status.elixir_full,
+        HaltAttackWhen::DarkFull => status.has_dark && status.dark_full,
+        HaltAttackWhen::GoldAndElixirFull => status.gold_full && status.elixir_full,
+        HaltAttackWhen::AllFull => {
+            status.gold_calibrated
+                && status.elixir_calibrated
+                && status.gold_full
+                && status.elixir_full
+                && (!status.has_dark || (status.dark_calibrated && status.dark_full))
+        }
+        HaltAttackWhen::AnyFull => {
+            status.gold_full || status.elixir_full || (status.has_dark && status.dark_full)
+        }
+    }
+}
+
+fn px_hex(analyzer: &ColorAnalyzer, img: &Image, x: u32, y: u32) -> String {
+    match analyzer.pixel_color(img, x, y) {
+        Some(c) => format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]),
+        None => "OOB".to_string(),
+    }
+}
+
+/// Vision Tester: capture a screen and inspect `main_storage_full` + `has_dark`,
+/// saving raw + overlay to `Logs/village_crops/main_storage_overlay.png`.
+pub async fn inspect_main_storage(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &VillageConfig,
+    screen_cfg: &CoCScreenConfig,
+) -> Result<String> {
+    let img = capture_screen(emulator, capture, screenshot_path).await?;
+    let analyzer = ColorAnalyzer::new();
+    let status = detect_main_storage_full(&img, cfg, screen_cfg);
+
+    let dbg_dir = Path::new("Logs").join("village_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = img.save(dbg_dir.join("main_storage_raw.png"));
+
+    let mut ov = img.clone();
+    let labels = ["G", "E", "D"];
+    let hits = [status.gold_full, status.elixir_full, status.dark_full];
+    let mut parts = Vec::new();
+    for (idx, p) in cfg.main_storage_full.iter().enumerate() {
+        let actual = px_hex(&analyzer, &img, p.x, p.y);
+        let state = if !p.is_calibrated() {
+            "TODO".to_string()
+        } else if hits[idx] {
+            "FULL".to_string()
+        } else {
+            "OK".to_string()
+        };
+        parts.push(format!("{}({},{} {}={})", labels[idx], p.x, p.y, state, actual));
+        let col = if !p.is_calibrated() {
+            (180, 180, 180, 255)
+        } else if hits[idx] {
+            (0, 255, 0, 255)
+        } else {
+            (255, 165, 0, 255)
+        };
+        crate::helpers::pixels::draw_rect(&mut ov, p.x as i32 - 3, p.y as i32 - 3, 7, 7, col, 2);
+    }
+    if let Some(hd) = cfg.has_dark {
+        let actual = px_hex(&analyzer, &img, hd.x, hd.y);
+        let col = if status.has_dark {
+            (0, 220, 255, 255)
+        } else {
+            (255, 60, 60, 255)
+        };
+        crate::helpers::pixels::draw_rect(&mut ov, hd.x as i32 - 3, hd.y as i32 - 3, 7, 7, col, 2);
+        parts.push(format!("has_dark={}({}@{},{})", status.has_dark, actual, hd.x, hd.y));
+    }
+    let _ = ov.save(dbg_dir.join("main_storage_overlay.png"));
+
+    Ok(format!(
+        "normal_main={} | {} | saved Logs/village_crops/main_storage_overlay.png",
+        status.is_normal_main,
+        parts.join(" | ")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xbemod_vision::ImageBuf;
+
+    fn normal_main_img(vcfg: &VillageConfig, scfg: &CoCScreenConfig) -> ImageBuf {
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
+        for p in &scfg.main {
+            img.put_pixel(p.x, p.y, p.color);
+        }
+        img.put_pixel(scfg.main_mode.x, scfg.main_mode.y, scfg.main_mode.color);
+        if let Some(hd) = vcfg.has_dark {
+            img.put_pixel(hd.x, hd.y, hd.color);
+        }
+        img
+    }
+
+    #[test]
+    fn halt_attack_modes_with_and_without_dark() {
+        let mut vcfg = VillageConfig::default();
+        vcfg.main_storage_full[2] = PixelPoint::rgb(893, 128, 0x9E, 0x35, 0xA8);
+        let scfg = CoCScreenConfig::default();
+
+        // Not MainScreen -> never halt
+        let blank = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
+        let s0 = detect_main_storage_full(&blank, &vcfg, &scfg);
+        assert!(!s0.is_normal_main);
+        assert!(!should_halt_attack(&s0, HaltAttackWhen::AnyFull));
+
+        // Normal MainScreen with Gold + Elixir full, Dark not full (has_dark = true)
+        let mut img = normal_main_img(&vcfg, &scfg);
+        let g = vcfg.main_storage_full[0];
+        let e = vcfg.main_storage_full[1];
+        let d = vcfg.main_storage_full[2];
+        img.put_pixel(g.x, g.y, g.color);
+        img.put_pixel(e.x, e.y, e.color);
+
+        let st = detect_main_storage_full(&img, &vcfg, &scfg);
+        assert!(st.is_normal_main && st.has_dark && st.gold_full && st.elixir_full && !st.dark_full);
+        assert!(!should_halt_attack(&st, HaltAttackWhen::Disabled));
+        assert!(should_halt_attack(&st, HaltAttackWhen::GoldFull));
+        assert!(should_halt_attack(&st, HaltAttackWhen::ElixirFull));
+        assert!(!should_halt_attack(&st, HaltAttackWhen::DarkFull));
+        assert!(should_halt_attack(&st, HaltAttackWhen::GoldAndElixirFull));
+        assert!(!should_halt_attack(&st, HaltAttackWhen::AllFull));
+        assert!(should_halt_attack(&st, HaltAttackWhen::AnyFull));
+
+        // Fill Dark -> AllFull triggers
+        img.put_pixel(d.x, d.y, d.color);
+        let st_all = detect_main_storage_full(&img, &vcfg, &scfg);
+        assert!(should_halt_attack(&st_all, HaltAttackWhen::AllFull));
+        assert!(should_halt_attack(&st_all, HaltAttackWhen::DarkFull));
+
+        // TH1-6 without Dark Elixir bar -> AllFull needs Gold + Elixir only
+        let mut no_dark = normal_main_img(&vcfg, &scfg);
+        if let Some(hd) = vcfg.has_dark {
+            no_dark.put_pixel(hd.x, hd.y, Rgba([0, 0, 0, 255]));
+        }
+        no_dark.put_pixel(g.x, g.y, g.color);
+        no_dark.put_pixel(e.x, e.y, e.color);
+        let st_nd = detect_main_storage_full(&no_dark, &vcfg, &scfg);
+        assert!(!st_nd.has_dark);
+        assert!(!should_halt_attack(&st_nd, HaltAttackWhen::DarkFull));
+        assert!(should_halt_attack(&st_nd, HaltAttackWhen::AllFull));
+    }
 }

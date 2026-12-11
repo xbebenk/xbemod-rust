@@ -183,6 +183,32 @@ impl Default for AttackConfig {
     }
 }
 
+/// Condition to halt attacks based on home-village storage bar fullness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum HaltAttackWhen {
+    #[default]
+    Disabled,
+    GoldFull,
+    ElixirFull,
+    DarkFull,
+    GoldAndElixirFull,
+    AllFull,
+    AnyFull,
+}
+
+/// Action to take when `halt_attack_when` stays triggered (even after auto-upgrade).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum HaltAttackAction {
+    /// Skip attacking for this account/cycle; continue other tasks and account rotation.
+    #[default]
+    SkipAttack,
+    /// Multi-account: remove this full account from the runtime switch rotation.
+    /// Single-account: falls back to `SkipAttack`.
+    ExcludeFromSwitch,
+    /// Single-account: stop the bot cleanly. Multi-account: falls back to `SkipAttack`.
+    StopBot,
+}
+
 /// Village search configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -195,6 +221,14 @@ pub struct SearchConfig {
     pub dead_base: DeadBaseConfig,
     /// Whether to click "Next" continuously while searching.
     pub next_button_search: bool,
+    /// Number of attacks to run per bot cycle / account visit (1..=10).
+    pub attacks_per_cycle: u8,
+    /// Halt attacking when calibrated home-village storage bars are full.
+    pub halt_attack_when: HaltAttackWhen,
+    /// Action to take when storage fullness triggers `halt_attack_when`.
+    pub halt_attack_action: HaltAttackAction,
+    /// Also skip resource collection when `halt_attack_when` is triggered.
+    pub skip_collect_when_full: bool,
 }
 
 impl Default for SearchConfig {
@@ -204,6 +238,10 @@ impl Default for SearchConfig {
             filters: SearchFilters::default(),
             dead_base: DeadBaseConfig::default(),
             next_button_search: true,
+            attacks_per_cycle: 1,
+            halt_attack_when: HaltAttackWhen::Disabled,
+            halt_attack_action: HaltAttackAction::SkipAttack,
+            skip_collect_when_full: false,
         }
     }
 }

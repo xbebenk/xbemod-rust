@@ -7,7 +7,8 @@ use crate::control::{check_control, sleep_control};
 use crate::helpers::click::tap_rect_random;
 use crate::helpers::pixels::draw_rect;
 use crate::screen::{
-    capture_screen, detect_main_kind, detect_screen, dismiss_screen_step, wait_for_screen_step,
+    capture_screen, detect_main_kind, detect_screen, dismiss_screen_step,
+    dismiss_screen_step_with_image, wait_for_screen_step,
     MainKind, ScreenStep,
 };
 use anyhow::{bail, Result};
@@ -508,7 +509,8 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                 }
             }
             other => {
-                dismiss_screen_step(&*bot.emulator, other, &bot.screen_cfg).await?;
+                dismiss_screen_step_with_image(&*bot.emulator, other, Some(&img), &bot.screen_cfg)
+                    .await?;
             }
         }
 

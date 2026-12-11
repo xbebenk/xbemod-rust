@@ -886,19 +886,26 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
             .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.request_interval_secs))
             .unwrap_or(true);
 
+    let badge_state = if donate_cfg.donate_enabled {
+        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        check_chat_badge(&screen, &bot.screen_cfg)
+    } else {
+        None
+    };
+    let has_badge = badge_state == Some(true);
+
     let donate_due = if !donate_cfg.donate_enabled {
         false
+    } else if has_badge {
+        tracing::info!("donate: badge merah chat baru terdeteksi di MainScreen -> prioritas donatecc dulu");
+        true
     } else if donate_cfg.donate_only_on_chat_badge {
-        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        match check_chat_badge(&screen, &bot.screen_cfg) {
-            Some(true) => {
-                tracing::info!("donate: badge merah chat baru terdeteksi di MainScreen");
-                true
-            }
+        match badge_state {
             Some(false) => {
-                tracing::debug!("donate: tidak ada badge chat baru di MainScreen, skip buka chat");
+                tracing::debug!("donate: tidak ada badge chat baru di MainScreen");
                 false
             }
+            Some(true) => true,
             None => bot
                 .last_donate
                 .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.donate_interval_secs))
@@ -918,13 +925,24 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
         return Ok(());
     }
 
-    if request_due {
-        let _ = run_request_cc_in_open_chat(bot).await?;
-        bot.last_request = Some(Instant::now());
-    }
-    if donate_due {
+    if has_badge {
+        // Badge merah terdeteksi -> Donate dulu, lalu sekalian Request bila due.
         let _ = run_donate_cc_in_open_chat(bot).await?;
         bot.last_donate = Some(Instant::now());
+        if request_due {
+            let _ = run_request_cc_in_open_chat(bot).await?;
+            bot.last_request = Some(Instant::now());
+        }
+    } else {
+        // Sekali buka chat untuk Request -> sekalian kejar Donate jika enabled.
+        if request_due {
+            let _ = run_request_cc_in_open_chat(bot).await?;
+            bot.last_request = Some(Instant::now());
+        }
+        if donate_due || (request_due && donate_cfg.donate_enabled) {
+            let _ = run_donate_cc_in_open_chat(bot).await?;
+            bot.last_donate = Some(Instant::now());
+        }
     }
 
     close_clan_chat(bot).await?;

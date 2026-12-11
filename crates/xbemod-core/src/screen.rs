@@ -11,7 +11,7 @@ use std::time::Duration;
 use image::Rgba;
 use xbemod_common::{Result, XbeModError};
 use xbemod_emulator::EmulatorControl;
-use xbemod_vision::{ColorAnalyzer, Image, ScreenCapture};
+use xbemod_vision::{ColorAnalyzer, Image, ScreenCapture, Template, TemplateMatcher};
 use crate::helpers::click::tap_rect_random;
 use crate::helpers::image_search::Rect;
 
@@ -89,8 +89,16 @@ pub struct CoCScreenConfig {
 
     /// Problem popup (e.g. disconnected): greyed screen at two points.
     pub problem: [PixelPoint; 2],
-    /// Rect/coord of the "Okay" button on the problem popup.
+    /// Rect/coord of the "Okay" button on the problem popup (fallback tap target).
     pub problem_ok: Rect,
+    /// Crop rect `(x, y, w, h)` inside the Problem popup used to classify [`ProblemKind`]
+    /// against `assets/templates/problem/*.png`. `(0, 0, 0, 0)` = uncalibrated (`Unknown`).
+    pub problem_crop_rect: Rect,
+
+    /// Cooldown in seconds before tapping reconnect on `ProblemKind::AnotherDevice` (default 300s).
+    pub problem_another_device_wait_secs: u64,
+    /// Minimum template-matching confidence for `assets/templates/problem/*.png` (default 0.85).
+    pub problem_match_confidence: f32,
 
     /// Chest page: open chest bonus.
     pub chestpage: [PixelPoint; 2],
@@ -269,7 +277,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(812, 162, 0xC3, 0x37, 0x26), // check red window title
                 PixelPoint::rgb(812, 600, 0xE7, 0xE8, 0xE1), // check white window bar
             ],
-            welcome_ok: (550, 600, 0, 0),
+            welcome_ok: (495, 575, 120, 50),
 
             goldpass: [
                 PixelPoint::rgb(935, 155, 0xF4, 0x15, 0x1D), // check red button
@@ -294,6 +302,10 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(750, 305, 0x1C, 0x1B, 0x1B), // check gray
             ],
             problem_ok: (355, 430, 0, 0),
+            problem_crop_rect: (325, 310, 380, 75), // (x, y, w, h) area teks/judul popup Problem
+
+            problem_another_device_wait_secs: 300,
+            problem_match_confidence: 0.85,
 
             chestpage: [
                 PixelPoint::rgb(165, 155, 0x79, 0x51, 0x2C), // pilar kiri krem
@@ -568,6 +580,291 @@ pub enum MainKind {
     Unknown,
 }
 
+/// Specific kind of Clash of Clans `Problem` popup classified from `problem_crop_rect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProblemKind {
+    /// Mandatory / Play Store update popup — NEVER tap Update; halt bot.
+    Update,
+    /// "Another device is connecting/connected" — wait cooldown (default 5m), then reconnect.
+    AnotherDevice,
+    /// "Anyone there?" prompt — tap `problem_ok` to reload.
+    AnyoneThere,
+    /// "Connection lost" — tap `problem_ok` to reload.
+    ConnectionLost,
+    /// "Out of sync" — tap `problem_ok` to reload.
+    OutOfSync,
+    /// Generic reloadable popup (`reload*.png` / `try_again*.png` / `dismiss*.png`).
+    Dismissible,
+    /// Unrecognized popup — save debug crop and tap `problem_ok` (not Update/AnotherDevice).
+    Unknown,
+}
+
+/// Result of classifying a `ScreenStep::Problem` frame via cropped template matching.
+#[derive(Debug, Clone)]
+pub struct ProblemClassification {
+    pub kind: ProblemKind,
+    pub matched_template: Option<String>,
+    pub confidence: f32,
+    pub best_candidate: Option<(String, f32)>,
+}
+
+/// Action taken by [`handle_problem_popup`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProblemAction {
+    Tapped,
+    Idle,
+    WaitedCooldown(Duration),
+}
+
+pub const PROBLEM_TEMPLATES_DIR: &str = "assets/templates/problem";
+pub const PROBLEM_CROPS_DIR: &str = "Logs/problem_crops";
+
+/// Map a template filename stem in `assets/templates/problem/` to [`ProblemKind`].
+pub fn problem_kind_from_template_name(stem: &str) -> Option<ProblemKind> {
+    let s = stem.to_ascii_lowercase();
+    if s.starts_with("update") {
+        Some(ProblemKind::Update)
+    } else if s.starts_with("another_device") {
+        Some(ProblemKind::AnotherDevice)
+    } else if s.starts_with("anyone_there") || s.starts_with("anyone_here") {
+        Some(ProblemKind::AnyoneThere)
+    } else if s.starts_with("connection_lost") {
+        Some(ProblemKind::ConnectionLost)
+    } else if s.starts_with("out_of_sync") || s.starts_with("outofsync") {
+        Some(ProblemKind::OutOfSync)
+    } else if s.starts_with("reload") || s.starts_with("try_again") || s.starts_with("dismiss") {
+        Some(ProblemKind::Dismissible)
+    } else {
+        None
+    }
+}
+
+/// Crop `rect = (x, y, w, h)` from `img` (clamped to bounds). Returns `None` if empty/uncalibrated.
+pub fn crop_problem_image(img: &Image, rect: Rect) -> Option<Image> {
+    let (rx, ry, rw, rh) = rect;
+    if rw == 0 || rh == 0 {
+        return None;
+    }
+    let (iw, ih) = img.dimensions();
+    let x0 = rx.max(0) as u32;
+    let y0 = ry.max(0) as u32;
+    if x0 >= iw || y0 >= ih {
+        return None;
+    }
+    let w0 = rw.min(iw - x0);
+    let h0 = rh.min(ih - y0);
+    if w0 == 0 || h0 == 0 {
+        return None;
+    }
+    Some(image::imageops::crop_imm(img, x0, y0, w0, h0).to_image())
+}
+
+/// Classify a `Problem` popup by cropping `cfg.problem_crop_rect` and matching against
+/// `assets/templates/problem/*.png`.
+pub fn classify_problem_kind(img: &Image, cfg: &CoCScreenConfig) -> ProblemClassification {
+    classify_problem_kind_in_dir(img, cfg, Path::new(PROBLEM_TEMPLATES_DIR))
+}
+
+/// Classify a `Problem` popup using templates inside `templates_dir`.
+pub fn classify_problem_kind_in_dir(
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    templates_dir: &Path,
+) -> ProblemClassification {
+    let Some(crop) = crop_problem_image(img, cfg.problem_crop_rect) else {
+        return ProblemClassification {
+            kind: ProblemKind::Unknown,
+            matched_template: None,
+            confidence: 0.0,
+            best_candidate: None,
+        };
+    };
+
+    let Ok(entries) = std::fs::read_dir(templates_dir) else {
+        return ProblemClassification {
+            kind: ProblemKind::Unknown,
+            matched_template: None,
+            confidence: 0.0,
+            best_candidate: None,
+        };
+    };
+
+    let mut files: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("png"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+
+    let matcher = TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.0,
+        ..Default::default()
+    };
+
+    let mut best: Option<(ProblemKind, String, f32)> = None;
+    for path in files {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(kind) = problem_kind_from_template_name(stem) else {
+            continue;
+        };
+        let Ok(tmpl) = Template::load(&path) else {
+            continue;
+        };
+        let tmpl = tmpl.with_scales(vec![1.0]);
+        let (tw, th) = tmpl.image.dimensions();
+        if tw > crop.width() || th > crop.height() {
+            tracing::debug!(
+                "problem template {} ({}x{}) lebih besar dari crop ({}x{}), dilewati",
+                path.display(),
+                tw,
+                th,
+                crop.width(),
+                crop.height()
+            );
+            continue;
+        }
+        if let Some(m) = matcher.find_best(&crop, &tmpl) {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(stem)
+                .to_string();
+            if best.as_ref().map_or(true, |b| m.confidence > b.2) {
+                best = Some((kind, name, m.confidence));
+            }
+        }
+    }
+
+    match best {
+        Some((kind, name, conf)) if conf >= cfg.problem_match_confidence => ProblemClassification {
+            kind,
+            matched_template: Some(name.clone()),
+            confidence: conf,
+            best_candidate: Some((name, conf)),
+        },
+        Some((_, name, conf)) => ProblemClassification {
+            kind: ProblemKind::Unknown,
+            matched_template: None,
+            confidence: conf,
+            best_candidate: Some((name, conf)),
+        },
+        None => ProblemClassification {
+            kind: ProblemKind::Unknown,
+            matched_template: None,
+            confidence: 0.0,
+            best_candidate: None,
+        },
+    }
+}
+
+/// Save raw frame, cropped `problem_crop_rect`, and overlay to `Logs/problem_crops/`.
+pub fn save_problem_debug_crops(img: &Image, cfg: &CoCScreenConfig, tag: &str) {
+    let dbg_dir = Path::new(PROBLEM_CROPS_DIR);
+    let _ = std::fs::create_dir_all(dbg_dir);
+    let _ = img.save(dbg_dir.join(format!("problem_{}_raw.png", tag)));
+
+    if let Some(crop) = crop_problem_image(img, cfg.problem_crop_rect) {
+        let _ = crop.save(dbg_dir.join(format!("problem_{}_crop.png", tag)));
+    }
+
+    let mut overlay = img.clone();
+    let (cx, cy, cw, ch) = cfg.problem_crop_rect;
+    if cw > 0 && ch > 0 {
+        crate::helpers::pixels::draw_rect(&mut overlay, cx, cy, cw, ch, (0, 220, 255, 255), 2);
+    }
+    let (rx, ry, rw, rh) = cfg.problem_ok;
+    if rw > 0 && rh > 0 {
+        crate::helpers::pixels::draw_rect(&mut overlay, rx, ry, rw, rh, (0, 255, 0, 255), 2);
+    } else if rx > 0 || ry > 0 {
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            (rx - 10).max(0),
+            (ry - 10).max(0),
+            20,
+            20,
+            (0, 255, 0, 255),
+            2,
+        );
+    }
+    let _ = overlay.save(dbg_dir.join(format!("problem_{}_overlay.png", tag)));
+}
+
+async fn handle_problem_popup(
+    emulator: &dyn EmulatorControl,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    save_unknown_debug: bool,
+) -> Result<ProblemAction> {
+    let cls = classify_problem_kind(img, cfg);
+    match cls.kind {
+        ProblemKind::Update => {
+            tracing::error!(
+                "Problem popup: Update required (tmpl={:?}, conf={:.2}); menghentikan bot agar tidak klik Update ke Play Store!",
+                cls.matched_template,
+                cls.confidence
+            );
+            save_problem_debug_crops(img, cfg, "update");
+            Err(XbeModError::UpdateRequired)
+        }
+        ProblemKind::AnotherDevice => {
+            let wait_secs = cfg.problem_another_device_wait_secs;
+            tracing::warn!(
+                "Problem popup: AnotherDevice (tmpl={:?}, conf={:.2}); menunggu {}s sebelum klik reconnect...",
+                cls.matched_template,
+                cls.confidence,
+                wait_secs
+            );
+            let started = tokio::time::Instant::now();
+            if wait_secs > 0 {
+                crate::control::sleep_control(Duration::from_secs(wait_secs)).await?;
+            }
+            let elapsed = tokio::time::Instant::now().saturating_duration_since(started);
+            let _ = tap_if_calibrated(emulator, "Problem popup (AnotherDevice reconnect)", cfg.problem_ok).await?;
+            Ok(ProblemAction::WaitedCooldown(elapsed))
+        }
+        ProblemKind::AnyoneThere
+        | ProblemKind::ConnectionLost
+        | ProblemKind::OutOfSync
+        | ProblemKind::Dismissible => {
+            tracing::warn!(
+                "Problem popup: {:?} (tmpl={:?}, conf={:.2}); tap problem_ok...",
+                cls.kind,
+                cls.matched_template,
+                cls.confidence
+            );
+            if tap_if_calibrated(emulator, "Problem popup (reconnect)", cfg.problem_ok).await? {
+                Ok(ProblemAction::Tapped)
+            } else {
+                Ok(ProblemAction::Idle)
+            }
+        }
+        ProblemKind::Unknown => {
+            tracing::warn!(
+                "Problem popup: Unknown (crop_rect={:?}, best={:?}); tap problem_ok...",
+                cfg.problem_crop_rect,
+                cls.best_candidate
+            );
+            if save_unknown_debug {
+                save_problem_debug_crops(img, cfg, "unknown");
+            }
+            if tap_if_calibrated(emulator, "Problem popup (unknown -> problem_ok)", cfg.problem_ok).await? {
+                Ok(ProblemAction::Tapped)
+            } else {
+                Ok(ProblemAction::Idle)
+            }
+        }
+    }
+}
+
 /// Match all calibrated `PixelPoint`s (`alpha != 0`).
 /// Returns `false` if no calibrated points exist in `points`.
 fn all_match(analyzer: &ColorAnalyzer, img: &Image, points: &[PixelPoint], tolerance: u8) -> bool {
@@ -830,6 +1127,17 @@ pub fn inspect_screen(
     let analyzer = ColorAnalyzer::new();
     log_all_pixels(&analyzer, img, cfg);
     let step = detect_screen(&analyzer, img, cfg);
+    if step == ScreenStep::Problem {
+        let cls = classify_problem_kind(img, cfg);
+        tracing::info!(
+            "inspect_screen Problem classification: kind={:?} tmpl={:?} conf={:.2} best={:?}",
+            cls.kind,
+            cls.matched_template,
+            cls.confidence,
+            cls.best_candidate
+        );
+        save_problem_debug_crops(img, cfg, "inspect");
+    }
     let kind = if step == ScreenStep::MainScreen {
         detect_main_kind(&analyzer, img, cfg)
     } else {
@@ -1150,12 +1458,23 @@ async fn tap_multi_and_wait(
 
 /// Perform the dismiss/close action for a detected [`ScreenStep`].
 ///
-/// Returns `Ok(true)` if an input action was sent, or `Ok(false)` when no
-/// tap was performed (already `MainScreen`, still loading, `Unknown`, or
-/// uncalibrated close coordinate).
+/// For `ScreenStep::Problem`, this no-frame wrapper stays idle without tapping;
+/// prefer [`dismiss_screen_step_with_image`] whenever a frame `&Image` is available
+/// so [`ProblemKind`] can be classified from `problem_crop_rect`.
 pub async fn dismiss_screen_step(
     emulator: &dyn EmulatorControl,
     step: ScreenStep,
+    cfg: &CoCScreenConfig,
+) -> Result<bool> {
+    dismiss_screen_step_with_image(emulator, step, None, cfg).await
+}
+
+/// Frame-aware version of [`dismiss_screen_step`] that classifies `ScreenStep::Problem`
+/// via [`classify_problem_kind`] before deciding whether to tap, wait, idle, or halt.
+pub async fn dismiss_screen_step_with_image(
+    emulator: &dyn EmulatorControl,
+    step: ScreenStep,
+    img: Option<&Image>,
     cfg: &CoCScreenConfig,
 ) -> Result<bool> {
     match step {
@@ -1180,8 +1499,14 @@ pub async fn dismiss_screen_step(
             tap_if_calibrated(emulator, "Snack Pack collect", cfg.snackpack_collect_ok).await
         }
         ScreenStep::Problem => {
-            tracing::warn!("Problem popup detected (disconnected?); dismissing...");
-            tap_if_calibrated(emulator, "Problem popup", cfg.problem_ok).await
+            let Some(frame) = img else {
+                tracing::warn!("Problem popup detected tanpa frame screenshot; bot diam (tidak tap).");
+                return Ok(false);
+            };
+            match handle_problem_popup(emulator, frame, cfg, true).await? {
+                ProblemAction::Tapped | ProblemAction::WaitedCooldown(_) => Ok(true),
+                ProblemAction::Idle => Ok(false),
+            }
         }
         ScreenStep::ChestPage => {
             tap_multi_and_wait(
@@ -1514,6 +1839,7 @@ pub async fn wait_main_screen(
     let mut deadline = tokio::time::Instant::now() + timeout;
     let interval = Duration::from_millis(1000);
     let mut saw_non_main = false;
+    let mut saved_unknown_problem_crop = false;
 
     loop {
         deadline += crate::control::check_control().await?;
@@ -1531,7 +1857,18 @@ pub async fn wait_main_screen(
                         "MainScreen sempat tampil lalu ketimpa {:?}; dismiss dulu...",
                         confirm_step
                     );
-                    dismiss_screen_step(emulator, confirm_step, cfg).await?;
+                    if confirm_step == ScreenStep::Problem {
+                        match handle_problem_popup(emulator, &confirm_img, cfg, !saved_unknown_problem_crop).await? {
+                            ProblemAction::WaitedCooldown(d) => {
+                                deadline += d;
+                                saved_unknown_problem_crop = false;
+                            }
+                            ProblemAction::Idle => saved_unknown_problem_crop = true,
+                            ProblemAction::Tapped => saved_unknown_problem_crop = false,
+                        }
+                    } else {
+                        dismiss_screen_step_with_image(emulator, confirm_step, Some(&confirm_img), cfg).await?;
+                    }
                     deadline += crate::control::sleep_control(interval).await?;
                     continue;
                 }
@@ -1545,7 +1882,19 @@ pub async fn wait_main_screen(
         }
 
         saw_non_main = true;
-        dismiss_screen_step(emulator, step, cfg).await?;
+        if step == ScreenStep::Problem {
+            match handle_problem_popup(emulator, &img, cfg, !saved_unknown_problem_crop).await? {
+                ProblemAction::WaitedCooldown(d) => {
+                    deadline += d;
+                    saved_unknown_problem_crop = false;
+                }
+                ProblemAction::Idle => saved_unknown_problem_crop = true,
+                ProblemAction::Tapped => saved_unknown_problem_crop = false,
+            }
+        } else {
+            saved_unknown_problem_crop = false;
+            dismiss_screen_step_with_image(emulator, step, Some(&img), cfg).await?;
+        }
         deadline += crate::control::check_control().await?;
 
         if tokio::time::Instant::now() >= deadline {
@@ -1759,5 +2108,59 @@ mod tests {
             img.put_pixel(p.x, p.y, Rgba([c[0].saturating_add(5), c[1], c[2], 255]));
         }
         assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::MainScreen);
+    }
+
+    #[test]
+    fn problem_kind_name_mapping() {
+        assert_eq!(problem_kind_from_template_name("update"), Some(ProblemKind::Update));
+        assert_eq!(problem_kind_from_template_name("update_required_2"), Some(ProblemKind::Update));
+        assert_eq!(problem_kind_from_template_name("another_device"), Some(ProblemKind::AnotherDevice));
+        assert_eq!(problem_kind_from_template_name("anyone_there"), Some(ProblemKind::AnyoneThere));
+        assert_eq!(problem_kind_from_template_name("anyone_here"), Some(ProblemKind::AnyoneThere));
+        assert_eq!(problem_kind_from_template_name("connection_lost"), Some(ProblemKind::ConnectionLost));
+        assert_eq!(problem_kind_from_template_name("out_of_sync"), Some(ProblemKind::OutOfSync));
+        assert_eq!(problem_kind_from_template_name("reload"), Some(ProblemKind::Dismissible));
+        assert_eq!(problem_kind_from_template_name("random_other"), None);
+    }
+
+    #[test]
+    fn problem_classify_uncalibrated_rect_is_unknown() {
+        let cfg = CoCScreenConfig::default();
+        let img = ImageBuf::from_pixel(1080, 760, Rgba([0x1C, 0x1B, 0x1B, 255]));
+        let cls = classify_problem_kind(&img, &cfg);
+        assert_eq!(cls.kind, ProblemKind::Unknown);
+    }
+
+    #[test]
+    fn problem_classify_cropped_template_matches_exact_kind() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xbemod_problem_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([0x1C, 0x1B, 0x1B, 255]));
+        for y in 300u32..340u32 {
+            for x in 400u32..480u32 {
+                let v = (((x - 400) * 13 + (y - 300) * 29) % 256) as u8;
+                img.put_pixel(x, y, Rgba([v, 255u8.wrapping_sub(v), v / 2, 255]));
+            }
+        }
+        let crop = crop_problem_image(&img, (400, 300, 80, 40)).unwrap();
+        crop.save(tmp.join("update.png")).unwrap();
+
+        let mut cfg = CoCScreenConfig::default();
+        cfg.problem_crop_rect = (400, 300, 80, 40);
+
+        let cls = classify_problem_kind_in_dir(&img, &cfg, &tmp);
+        assert_eq!(cls.kind, ProblemKind::Update);
+        assert!(cls.confidence >= cfg.problem_match_confidence);
+
+        let blank = ImageBuf::from_pixel(1080, 760, Rgba([0x1C, 0x1B, 0x1B, 255]));
+        let cls_blank = classify_problem_kind_in_dir(&blank, &cfg, &tmp);
+        assert_eq!(cls_blank.kind, ProblemKind::Unknown);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
