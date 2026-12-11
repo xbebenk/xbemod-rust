@@ -480,11 +480,21 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
             ScreenStep::MainScreen => return Ok(report_loot),
             ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
                 if !read_done && has_any_return_home_roi(&bot.attack_roi) {
+                    tracing::info!("ReturnHome terdeteksi ({:?}), tunggu 5.6s untuk baca loot...", step);
                     deadline += sleep_control(Duration::from_millis(5600)).await?;
                     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
                     let dbg = bot.config.advanced.debug_images;
                     let ocr = bot.auto_upgrade_ocr.borrow();
                     report_loot = read_return_home_loot(&settled, &ocr, &bot.attack_roi, step == ScreenStep::ReturnHome, dbg);
+                    tracing::info!(
+                        "ReturnHome OCR: gain={}/{}/{} bonus={}/{}/{}",
+                        report_loot.gain.gold,
+                        report_loot.gain.elixir,
+                        report_loot.gain.dark,
+                        report_loot.bonus.gold,
+                        report_loot.bonus.elixir,
+                        report_loot.bonus.dark
+                    );
                     read_done = true;
                 }
                 dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
