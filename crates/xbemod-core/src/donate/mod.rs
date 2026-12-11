@@ -39,7 +39,7 @@ fn matcher_exact() -> TemplateMatcher {
 
 fn load_button_template(name: &str) -> Option<Template> {
     let path = Path::new(BUTTONS_DIR).join(format!("{name}.png"));
-    if !path.exists() {
+    if !xbemod_vision::assets::exists(&path) {
         return None;
     }
     match Template::load(&path) {
@@ -58,14 +58,13 @@ fn load_all_category_templates(dirs: &[&str]) -> Vec<(String, Vec<Template>)> {
     let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
     for dir in dirs {
         let dir_path = Path::new(dir);
-        if !dir_path.exists() {
+        if !xbemod_vision::assets::is_dir(dir_path) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(dir_path) else {
+        let Ok(entries) = xbemod_vision::assets::list_files(dir_path) else {
             continue;
         };
-        for e in entries.flatten() {
-            let p = e.path();
+        for p in entries {
             if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("png"))
                 == Some(true)
             {

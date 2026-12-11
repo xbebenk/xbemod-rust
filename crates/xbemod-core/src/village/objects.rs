@@ -7,7 +7,7 @@ use xbemod_vision::{Image, Template, TemplateMatcher};
 
 fn resolve_villagesize_dir() -> PathBuf {
     let local = Path::new("assets").join("templates").join("villagesize");
-    if local.exists() {
+    if xbemod_vision::assets::is_dir(&local) {
         local
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -49,15 +49,14 @@ fn load_templates(
     scope: ScanScope,
 ) -> Vec<(String, Option<(i32, i32)>, Template, f32)> {
     let mut out = Vec::new();
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match xbemod_vision::assets::list_files(dir) {
         Ok(e) => e,
         Err(e) => {
             tracing::warn!("load_templates: cannot read {}: {}", dir.display(), e);
             return out;
         }
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for path in entries {
         if path.extension().and_then(|e| e.to_str()) != Some("png") {
             continue;
         }
@@ -330,11 +329,10 @@ pub struct SceneryAuditReport {
 
 fn scan_hint_dir(dir: &Path, prefix: &str) -> HashMap<String, Vec<(Option<(i32, i32)>, String)>> {
     let mut map: HashMap<String, Vec<(Option<(i32, i32)>, String)>> = HashMap::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = xbemod_vision::assets::list_files(dir) else {
         return map;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for path in entries {
         if path.extension().and_then(|e| e.to_str()) != Some("png") {
             continue;
         }

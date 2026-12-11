@@ -215,13 +215,12 @@ fn find_spell_slot_idx(bar: &AttackBar, target: SpellKind) -> Option<usize> {
 }
 
 fn load_templates_in_dir(dir: &Path) -> Vec<Template> {
-    if !dir.is_dir() {
+    if !xbemod_vision::assets::is_dir(dir) {
         return Vec::new();
     }
     let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
+    if let Ok(entries) = xbemod_vision::assets::list_files(dir) {
+        for p in entries {
             if p.extension().and_then(|e| e.to_str()) == Some("png") {
                 if let Ok(t) = Template::load(&p) {
                     out.push(t);

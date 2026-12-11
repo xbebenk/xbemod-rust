@@ -118,12 +118,11 @@ fn inner_diamond(diamond: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
 }
 
 fn load_pngs_with_weight(dir: &Path, weight: u32, out: &mut Vec<(String, Template, u32)>) {
-    if !dir.is_dir() {
+    if !xbemod_vision::assets::is_dir(dir) {
         return;
     }
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
+    if let Ok(entries) = xbemod_vision::assets::list_files(dir) {
+        for p in entries {
             if p.extension().and_then(|e| e.to_str()) != Some("png") {
                 continue;
             }

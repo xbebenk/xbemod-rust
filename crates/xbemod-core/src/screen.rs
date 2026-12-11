@@ -680,7 +680,7 @@ pub fn classify_problem_kind_in_dir(
         };
     };
 
-    let Ok(entries) = std::fs::read_dir(templates_dir) else {
+    let Ok(entries) = xbemod_vision::assets::list_files(templates_dir) else {
         return ProblemClassification {
             kind: ProblemKind::Unknown,
             matched_template: None,
@@ -690,14 +690,12 @@ pub fn classify_problem_kind_in_dir(
     };
 
     let mut files: Vec<std::path::PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
+        .into_iter()
         .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("png"))
-                    .unwrap_or(false)
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("png"))
+                .unwrap_or(false)
         })
         .collect();
     files.sort();

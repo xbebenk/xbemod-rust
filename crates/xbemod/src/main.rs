@@ -42,7 +42,7 @@ mod setup;
 #[command(name = "xbemod", about = "xbeMod Clash of Clans Bot", long_about = None)]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 
     /// Profile name to use.
     #[arg(long, short = 'p', default_value = "xbemod")]
@@ -258,7 +258,7 @@ fn main() -> Result<()> {
         .with(GuiLogLayer)
         .init();
 
-    match cli.command {
+    match cli.command.unwrap_or(Commands::Gui) {
         Commands::ListProfiles => {
             for p in &list_profiles(&cli.profiles_dir)? {
                 println!("{}", p);
