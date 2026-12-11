@@ -128,6 +128,11 @@ pub struct CoCScreenConfig {
     /// Rect to close the chat drawer (arrow/tab on right edge of drawer).
     pub chat_drawer_close: Rect,
 
+    /// CC Request popup window (opened after tapping "Request" in chat).
+    pub request_window: [PixelPoint; 2],
+    /// Click-away / close rect to dismiss the Request popup window.
+    pub request_window_close: Rect,
+
     /// Clan Castle Donate popup window (opened after tapping "Donate" in chat).
     pub donate_window: [PixelPoint; 2],
     /// Rect/coord to close/click-away the Donate popup window.
@@ -329,6 +334,12 @@ impl Default for CoCScreenConfig {
             ],
             chat_drawer_close: (440, 310, 50, 80),
 
+            request_window: [
+                PixelPoint::rgb(675, 535, 0x6D, 0xBB, 0x20), // green Send button
+                PixelPoint::rgb(320, 110, 0xFF, 0xFF, 0xFF), // white header anchor
+            ],
+            request_window_close: (880, 320, 120, 120),
+
             donate_window: [
                 PixelPoint::todo(0, 0), // TODO: DonateWindow header/border pixel 1
                 PixelPoint::todo(0, 0), // TODO: DonateWindow header/border pixel 2
@@ -520,6 +531,8 @@ pub enum ScreenStep {
     LeftChatPopup,
     /// Left chat gacha/event popup open (dismiss via click-away).
     LeftChatPopupGatcha,
+    /// CC Request popup window open over chat.
+    RequestWindow,
     /// Clan Castle Donate popup window open over chat.
     DonateWindow,
     /// Wider global/clan chat drawer open.
@@ -638,6 +651,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "shop_window", &cfg.shop_window, cfg.tolerance);
     log_stage(analyzer, img, "left_chat_popup", &cfg.left_chat_popup, cfg.tolerance);
     log_stage(analyzer, img, "left_chat_popup_gatcha", &cfg.left_chat_popup_gatcha, cfg.tolerance);
+    log_stage(analyzer, img, "request_window", &cfg.request_window, cfg.tolerance);
     log_stage(analyzer, img, "donate_window", &cfg.donate_window, cfg.tolerance);
     log_stage(analyzer, img, "chat_new_badge", &cfg.chat_new_badge, cfg.tolerance);
     log_stage(analyzer, img, "globalchat_drawer", &cfg.globalchat_drawer, cfg.tolerance);
@@ -732,6 +746,8 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::LeftChatPopup
     } else if is_left_chat_popup_gatcha(analyzer, img, cfg) {
         ScreenStep::LeftChatPopupGatcha
+    } else if is_request_window(analyzer, img, cfg) {
+        ScreenStep::RequestWindow
     } else if is_donate_window(analyzer, img, cfg) {
         ScreenStep::DonateWindow
     } else if is_globalchat_drawer(analyzer, img, cfg) {
@@ -794,6 +810,7 @@ pub fn matching_screens(
     if is_shop_window(analyzer, img, cfg) { hits.push(ScreenStep::ShopWindow); }
     if is_left_chat_popup(analyzer, img, cfg) { hits.push(ScreenStep::LeftChatPopup); }
     if is_left_chat_popup_gatcha(analyzer, img, cfg) { hits.push(ScreenStep::LeftChatPopupGatcha); }
+    if is_request_window(analyzer, img, cfg) { hits.push(ScreenStep::RequestWindow); }
     if is_donate_window(analyzer, img, cfg) { hits.push(ScreenStep::DonateWindow); }
     if is_globalchat_drawer(analyzer, img, cfg) { hits.push(ScreenStep::GlobalChatDrawer); }
     if is_chat_drawer(analyzer, img, cfg) { hits.push(ScreenStep::ChatDrawer); }
@@ -899,6 +916,11 @@ pub fn is_settings_modal(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenC
 /// Supercell ID account list drawer.
 pub fn is_supercell_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.supercell_drawer, cfg.tolerance)
+}
+
+/// CC Request popup window open.
+pub fn is_request_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.request_window, cfg.tolerance)
 }
 
 /// Clan Castle Donate popup window open.
@@ -1230,6 +1252,9 @@ pub async fn dismiss_screen_step(
                 cfg.left_chat_popup_gatcha_close,
             )
             .await
+        }
+        ScreenStep::RequestWindow => {
+            tap_if_calibrated(emulator, "Request window", cfg.request_window_close).await
         }
         ScreenStep::DonateWindow => {
             tap_if_calibrated(emulator, "Donate window", cfg.donate_window_close).await
@@ -1613,6 +1638,10 @@ mod tests {
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.chat_drawer), &cfg),
             ScreenStep::ChatDrawer
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.request_window), &cfg),
+            ScreenStep::RequestWindow
         );
 
         // Uncalibrated badge returns None; calibrated badge returns Some(true/false).

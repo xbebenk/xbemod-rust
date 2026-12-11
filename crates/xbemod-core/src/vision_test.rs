@@ -412,3 +412,330 @@ pub async fn test_donate_window(
         req_hit
     ))
 }
+fn inspect_button_in_rect(
+    screen: &xbemod_vision::Image,
+    overlay: &mut xbemod_vision::Image,
+    name: &str,
+    tmpl_path: &Path,
+    rect: crate::helpers::image_search::RectBounds,
+    roi_color: (u8, u8, u8, u8),
+    check_active: bool,
+) -> String {
+    crate::helpers::pixels::draw_rect(
+        overlay,
+        rect.0,
+        rect.1,
+        (rect.2 - rect.0).max(0) as u32,
+        (rect.3 - rect.1).max(0) as u32,
+        roi_color,
+        2,
+    );
+    if !tmpl_path.exists() {
+        return format!("{}:NO_TMPL", name);
+    }
+    let Ok(tmpl) = Template::load(tmpl_path) else {
+        return format!("{}:LOAD_ERR", name);
+    };
+    let tmpl = tmpl.with_scales(vec![1.0]);
+    let rw = (rect.2 - rect.0).max(0) as u32;
+    let rh = (rect.3 - rect.1).max(0) as u32;
+    let (tw, th) = tmpl.image.dimensions();
+    if tw > rw || th > rh {
+        return format!("{}:TMPL({}x{})>ROI({}x{})", name, tw, th, rw, rh);
+    }
+    let probe = TemplateMatcher {
+        min_confidence: 0.0,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    match probe.find_best_region(screen, &tmpl, rect) {
+        Some(m) => {
+            let (cx, cy) = m.center();
+            let conf_ok = m.confidence >= 0.85;
+            let active = !check_active || crate::donate::is_slot_active(screen, &m, &tmpl);
+            let ((_, pc), (_, tc)) = crate::donate::slot_luma_chroma(screen, &m, &tmpl);
+            let hit_col = if !conf_ok {
+                (255, 80, 80, 255)
+            } else if active {
+                (0, 255, 0, 255)
+            } else {
+                (128, 128, 128, 255)
+            };
+            crate::helpers::pixels::draw_rect(
+                overlay,
+                m.x,
+                m.y,
+                m.w as u32,
+                m.h as u32,
+                hit_col,
+                2,
+            );
+            if !conf_ok {
+                format!("{}:MISS(best={:.2}@({},{}))", name, m.confidence, cx, cy)
+            } else if !active {
+                format!("{}:GREY@({},{},{:.2},c={:.0}/{:.0})", name, cx, cy, m.confidence, pc, tc)
+            } else if check_active {
+                format!("{}:MATCH@({},{},{:.2},c={:.0}/{:.0})", name, cx, cy, m.confidence, pc, tc)
+            } else {
+                format!("{}:MATCH@({},{},{:.2})", name, cx, cy, m.confidence)
+            }
+        }
+        None => format!("{}:NONE", name),
+    }
+}
+
+/// Vision Tester: inspect `scroll_up`, `scroll_down`, and `donate_btn` inside ChatDrawer,
+/// saving raw + debug overlay to `Logs/donate_crops/chat_scroll_overlay.png`.
+pub async fn test_chat_scroll_buttons(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    screen_cfg: &crate::screen::CoCScreenConfig,
+    donate_roi: &crate::donate::roi::DonateRoiConfig,
+) -> Result<String> {
+    if !screenshot_path.as_os_str().is_empty() {
+        emulator.take_screenshot(screenshot_path).await?;
+    }
+    let screen = capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("chat_scroll_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, screen_cfg);
+    let mut overlay = screen.clone();
+
+    let up_res = inspect_button_in_rect(
+        &screen,
+        &mut overlay,
+        "scroll_up",
+        Path::new("assets/templates/donate/buttons/scroll_up.png"),
+        donate_roi.chat_scroll_up_rect,
+        (0, 220, 255, 255),
+        true,
+    );
+    let down_res = inspect_button_in_rect(
+        &screen,
+        &mut overlay,
+        "scroll_down",
+        Path::new("assets/templates/donate/buttons/scroll_down.png"),
+        donate_roi.chat_scroll_down_rect,
+        (255, 80, 220, 255),
+        true,
+    );
+
+    let (dx0, dy0, dx1, dy1) = donate_roi.donate_btn_search_rect;
+    crate::helpers::pixels::draw_rect(
+        &mut overlay,
+        dx0,
+        dy0,
+        (dx1 - dx0).max(0) as u32,
+        (dy1 - dy0).max(0) as u32,
+        (255, 220, 0, 255),
+        2,
+    );
+    let mut donate_hits = Vec::new();
+    let donate_btn_path = Path::new("assets/templates/donate/buttons/donate_btn.png");
+    if donate_btn_path.exists() {
+        if let Ok(t) = Template::load(donate_btn_path) {
+            let t = t.with_scales(vec![1.0]);
+            let m85 = TemplateMatcher {
+                min_confidence: 0.85,
+                scales: vec![1.0],
+                ..Default::default()
+            };
+            for m in m85.find_all_region(&screen, &t, donate_roi.donate_btn_search_rect) {
+                let (cx, cy) = m.center();
+                crate::helpers::pixels::draw_rect(
+                    &mut overlay,
+                    m.x,
+                    m.y,
+                    m.w as u32,
+                    m.h as u32,
+                    (0, 255, 0, 255),
+                    2,
+                );
+                donate_hits.push(format!("({},{},{:.2})", cx, cy, m.confidence));
+            }
+        }
+    }
+
+    let _ = overlay.save(dbg_dir.join("chat_scroll_overlay.png"));
+    Ok(format!(
+        "Screen={:?} | {} | {} | donate_btn={} {:?} | saved Logs/donate_crops/chat_scroll_overlay.png",
+        step,
+        up_res,
+        down_res,
+        donate_hits.len(),
+        donate_hits
+    ))
+}
+
+/// Vision Tester: inspect `request_btn`, `request_made`, `send_request_btn`, and `i_understand`,
+/// saving raw + debug overlay to `Logs/donate_crops/request_btn_overlay.png`.
+pub async fn test_request_button(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    screen_cfg: &crate::screen::CoCScreenConfig,
+    donate_roi: &crate::donate::roi::DonateRoiConfig,
+) -> Result<String> {
+    if !screenshot_path.as_os_str().is_empty() {
+        emulator.take_screenshot(screenshot_path).await?;
+    }
+    let screen = capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("request_btn_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, screen_cfg);
+    let mut overlay = screen.clone();
+
+    let req_res = inspect_button_in_rect(
+        &screen,
+        &mut overlay,
+        "request_btn",
+        Path::new("assets/templates/donate/buttons/request_btn.png"),
+        donate_roi.request_btn_search_rect,
+        (0, 220, 255, 255),
+        true,
+    );
+    let made_res = inspect_button_in_rect(
+        &screen,
+        &mut overlay,
+        "request_made",
+        Path::new("assets/templates/donate/buttons/request_made.png"),
+        donate_roi.request_btn_search_rect,
+        (255, 160, 0, 255),
+        false,
+    );
+    let send_res = inspect_button_in_rect(
+        &screen,
+        &mut overlay,
+        "send_request_btn",
+        Path::new("assets/templates/donate/buttons/send_request_btn.png"),
+        donate_roi.send_request_btn_rect,
+        (80, 255, 120, 255),
+        true,
+    );
+    let (cx, cy, cw, ch) = donate_roi.send_request_click_rect;
+    crate::helpers::pixels::draw_rect(&mut overlay, cx, cy, cw, ch, (255, 255, 255, 255), 2);
+    let i_res = inspect_button_in_rect(
+        &screen,
+        &mut overlay,
+        "i_understand",
+        Path::new("assets/templates/donate/buttons/i_understand.png"),
+        donate_roi.i_understand_rect,
+        (255, 220, 0, 255),
+        false,
+    );
+
+    let _ = overlay.save(dbg_dir.join("request_btn_overlay.png"));
+    Ok(format!(
+        "Screen={:?} | {} | {} | {} | {} | saved Logs/donate_crops/request_btn_overlay.png",
+        step, req_res, made_res, send_res, i_res
+    ))
+}
+/// Vision Tester: inspect `donate_btn.png` inside `donate_btn_search_rect`,
+/// saving raw + debug overlay to `Logs/donate_crops/donate_btn_overlay.png`.
+pub async fn test_donate_button(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    screen_cfg: &crate::screen::CoCScreenConfig,
+    donate_roi: &crate::donate::roi::DonateRoiConfig,
+) -> Result<String> {
+    if !screenshot_path.as_os_str().is_empty() {
+        emulator.take_screenshot(screenshot_path).await?;
+    }
+    let screen = capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("donate_btn_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, screen_cfg);
+    let mut overlay = screen.clone();
+
+    let r = donate_roi.donate_btn_search_rect;
+    crate::helpers::pixels::draw_rect(
+        &mut overlay,
+        r.0,
+        r.1,
+        (r.2 - r.0).max(0) as u32,
+        (r.3 - r.1).max(0) as u32,
+        (255, 220, 0, 255),
+        2,
+    );
+
+    let btn_path = Path::new("assets/templates/donate/buttons/donate_btn.png");
+    if !btn_path.exists() {
+        let _ = overlay.save(dbg_dir.join("donate_btn_overlay.png"));
+        return Ok(format!(
+            "Screen={:?} | donate_btn:NO_TMPL ({}) | saved Logs/donate_crops/donate_btn_overlay.png",
+            step,
+            btn_path.display()
+        ));
+    }
+
+    let tmpl = Template::load(btn_path)?.with_scales(vec![1.0]);
+    let m85 = TemplateMatcher {
+        min_confidence: 0.85,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let mut hits = m85.find_all_region(&screen, &tmpl, r);
+    hits.sort_by_key(|m| m.y);
+
+    let summary = if hits.is_empty() {
+        let probe = TemplateMatcher {
+            min_confidence: 0.0,
+            scales: vec![1.0],
+            ..Default::default()
+        };
+        match probe.find_best_region(&screen, &tmpl, r) {
+            Some(best) => {
+                let (cx, cy) = best.center();
+                crate::helpers::pixels::draw_rect(
+                    &mut overlay,
+                    best.x,
+                    best.y,
+                    best.w as u32,
+                    best.h as u32,
+                    (255, 80, 80, 255),
+                    2,
+                );
+                format!("MISS(best={:.2}@({},{}))", best.confidence, cx, cy)
+            }
+            None => "NONE".to_string(),
+        }
+    } else {
+        let desc: Vec<String> = hits
+            .iter()
+            .map(|m| {
+                let (cx, cy) = m.center();
+                let active = crate::donate::is_slot_active(&screen, m, &tmpl);
+                let col = if active { (0, 255, 0, 255) } else { (128, 128, 128, 255) };
+                crate::helpers::pixels::draw_rect(
+                    &mut overlay,
+                    m.x,
+                    m.y,
+                    m.w as u32,
+                    m.h as u32,
+                    col,
+                    2,
+                );
+                let tag = if active { "" } else { "[GREY]" };
+                format!("{}{}({},{},{:.2})", tag, if active { "" } else { "@" }, cx, cy, m.confidence)
+            })
+            .collect();
+        format!("{} hits {:?}", hits.len(), desc)
+    };
+
+    let _ = overlay.save(dbg_dir.join("donate_btn_overlay.png"));
+    Ok(format!(
+        "Screen={:?} | donate_btn: {} | saved Logs/donate_crops/donate_btn_overlay.png",
+        step, summary
+    ))
+}

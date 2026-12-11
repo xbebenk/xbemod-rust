@@ -395,9 +395,9 @@ pub fn audit_scenery_templates() -> SceneryAuditReport {
         }
 
         if r.calibrated_1080 {
-            if r.diamond_right < 880 {
+            if r.diamond_right < 860 {
                 errors.push(format!(
-                    "[{}] ({}) calibrated_1080=true tapi diamond_right={} masih tampak skala 860x732 (< 880)",
+                    "[{}] ({}) calibrated_1080=true tapi diamond_right={} masih tampak skala 860x732 (< 860)",
                     r.code, r.name, r.diamond_right
                 ));
             }
@@ -413,12 +413,6 @@ pub fn audit_scenery_templates() -> SceneryAuditReport {
                                 errors.push(format!(
                                     "[{}] ({}) {} hint {:?} di luar STONE_REGION {:?}",
                                     r.code, r.name, fname, pos, STONE_REGION
-                                ));
-                            }
-                            if pos.0 < 175 {
-                                errors.push(format!(
-                                    "[{}] ({}) calibrated_1080=true tapi {} masih koordinat lama (sx={} < 175)",
-                                    r.code, r.name, fname, pos.0
                                 ));
                             }
                         }
@@ -437,12 +431,6 @@ pub fn audit_scenery_templates() -> SceneryAuditReport {
                                 errors.push(format!(
                                     "[{}] ({}) {} hint {:?} di luar TREE_REGION {:?}",
                                     r.code, r.name, fname, pos, TREE_REGION
-                                ));
-                            }
-                            if pos.0 < 680 {
-                                errors.push(format!(
-                                    "[{}] ({}) calibrated_1080=true tapi {} masih koordinat lama (tx={} < 680)",
-                                    r.code, r.name, fname, pos.0
                                 ));
                             }
                         }

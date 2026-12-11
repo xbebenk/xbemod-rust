@@ -261,7 +261,7 @@ pub async fn close_clan_chat(bot: &mut Bot) -> Result<()> {
                     tap(&*bot.emulator, fx, fy).await?;
                 }
             }
-            ScreenStep::ChatDrawer | ScreenStep::GlobalChatDrawer => {
+            ScreenStep::RequestWindow | ScreenStep::ChatDrawer | ScreenStep::GlobalChatDrawer => {
                 let _ = dismiss_screen_step(&*bot.emulator, step, &cfg).await?;
             }
             _ => return Ok(()),
@@ -308,6 +308,14 @@ pub async fn run_request_cc_in_open_chat(bot: &mut Bot) -> Result<bool> {
         );
         return Ok(false);
     };
+    if !is_slot_active(&screen, &req_match, &req_tmpl) {
+        let ((pl, pc), (tl, tc)) = slot_luma_chroma(&screen, &req_match, &req_tmpl);
+        tracing::info!(
+            "request: tombol Request berwarna abu-abu (CC sudah penuh), skip (luma={:.0}/{:.0}, chroma={:.1}/{:.1})",
+            pl, tl, pc, tc
+        );
+        return Ok(false);
+    }
 
     let (rx, ry) = req_match.center();
     tracing::info!("request: klik tombol Request di ({}, {})", rx, ry);
@@ -318,8 +326,14 @@ pub async fn run_request_cc_in_open_chat(bot: &mut Bot) -> Result<bool> {
         let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         if let Some(send_match) = m.find_best_region(&s, &send_tmpl, roi.send_request_btn_rect) {
             let (sx, sy) = send_match.center();
-            tracing::info!("request: klik Send Request di ({}, {})", sx, sy);
-            tap(&*bot.emulator, sx, sy).await?;
+            tracing::info!(
+                "request: tombol Send terdeteksi di ({}, {}) conf={:.2} -> klik rect {:?}",
+                sx,
+                sy,
+                send_match.confidence,
+                roi.send_request_click_rect
+            );
+            tap_rect_center(&*bot.emulator, roi.send_request_click_rect).await?;
             crate::control::sleep_control(Duration::from_millis(500)).await?;
             return Ok(true);
         }
@@ -384,9 +398,9 @@ fn region_luma_chroma(
     )
 }
 
-/// Reject greyed-out / dimmed slots in DonateWindow (since TemplateMatcher runs on grayscale luma).
-pub fn is_slot_active(screen: &Image, hit: &Match, tmpl: &Template) -> bool {
-    let (tmpl_luma, tmpl_chroma) = region_luma_chroma(
+/// Return `((patch_luma, patch_chroma), (tmpl_luma, tmpl_chroma))` for an active/grey check.
+pub fn slot_luma_chroma(screen: &Image, hit: &Match, tmpl: &Template) -> ((f32, f32), (f32, f32)) {
+    let tmpl_lc = region_luma_chroma(
         &tmpl.image,
         0,
         0,
@@ -394,8 +408,14 @@ pub fn is_slot_active(screen: &Image, hit: &Match, tmpl: &Template) -> bool {
         tmpl.image.height(),
         true,
     );
-    let (patch_luma, patch_chroma) =
-        region_luma_chroma(screen, hit.x, hit.y, hit.w, hit.h, false);
+    let patch_lc = region_luma_chroma(screen, hit.x, hit.y, hit.w, hit.h, false);
+    (patch_lc, tmpl_lc)
+}
+
+/// Reject greyed-out / dimmed slots/buttons (since TemplateMatcher runs on grayscale luma).
+pub fn is_slot_active(screen: &Image, hit: &Match, tmpl: &Template) -> bool {
+    let ((patch_luma, patch_chroma), (tmpl_luma, tmpl_chroma)) =
+        slot_luma_chroma(screen, hit, tmpl);
     if patch_luma < tmpl_luma * 0.65 {
         return false;
     }
@@ -644,10 +664,20 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
 
             let mut buttons = m.find_all_region(&s, &donate_btn_tmpl, search_bounds);
             buttons.sort_by_key(|b| b.y);
-            let Some(btn) = buttons.into_iter().next() else {
+            let mut chosen = None;
+            for b in buttons {
+                min_y = b.y + b.h as i32 + 12;
+                if is_slot_active(&s, &b, &donate_btn_tmpl) {
+                    chosen = Some(b);
+                    break;
+                }
+            }
+            let Some(btn) = chosen else {
+                if min_y > search_bounds.1 {
+                    continue;
+                }
                 break;
             };
-            min_y = btn.y + btn.h as i32 + 12;
 
             let (bx, by) = btn.center();
             tracing::info!("donate: klik tombol Donate di ({}, {})", bx, by);
@@ -783,10 +813,11 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
         }
 
         if page < donate_cfg.max_chat_scrolls {
-            let scrolled_by_btn = if let Some(ref down_tmpl) = scroll_down_tmpl {
-                let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let jumped_down = if let Some(ref down_tmpl) = scroll_down_tmpl {
                 if let Some(hit) = m.find_best_region(&s, down_tmpl, roi.chat_scroll_down_rect) {
                     let (dx, dy) = hit.center();
+                    tracing::info!("donate: klik scroll_down di ({}, {}) conf={:.2}", dx, dy, hit.confidence);
                     tap(&*bot.emulator, dx, dy).await?;
                     true
                 } else {
@@ -796,7 +827,28 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                 false
             };
 
-            if !scrolled_by_btn {
+            let jumped_up = if !jumped_down {
+                if let Some(ref up_tmpl) = scroll_up_tmpl {
+                    if let Some(hit) = m.find_best_region(&s, up_tmpl, roi.chat_scroll_up_rect) {
+                        let (ux, uy) = hit.center();
+                        tracing::info!("donate: klik scroll_up di ({}, {}) conf={:.2}", ux, uy, hit.confidence);
+                        tap(&*bot.emulator, ux, uy).await?;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if !jumped_down && !jumped_up {
+                if scroll_up_tmpl.is_some() || scroll_down_tmpl.is_some() {
+                    tracing::info!("donate: tidak ada tombol scroll_up/scroll_down aktif lagi, selesai scan chat");
+                    break;
+                }
                 let (sx, sy, ex, ey, dur) = roi.chat_swipe_older;
                 let _ = bot.emulator.swipe(sx, sy, ex, ey, dur).await;
             }

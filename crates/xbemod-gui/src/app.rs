@@ -156,6 +156,9 @@ pub struct ConfigApp {
     hovered_log_row: Option<usize>,
     pub vision_status: String,
     pub vision_screen_status: String,
+    pub vision_attack_status: String,
+    pub vision_upgrade_status: String,
+    pub vision_donate_status: String,
     pub vision_scenery: String,
     pub vision_all_sceneries: bool,
     pub profiles_dir: PathBuf,
@@ -298,6 +301,9 @@ impl ConfigApp {
             hovered_log_row: None,
             vision_status: String::new(),
             vision_screen_status: String::new(),
+            vision_attack_status: String::new(),
+            vision_upgrade_status: String::new(),
+            vision_donate_status: String::new(),
             vision_scenery: String::new(),
             vision_all_sceneries: false,
             profiles_dir,
@@ -400,7 +406,7 @@ impl ConfigApp {
 
         let msg = format!("Saved profile '{}' ({}).", name, path);
         self.add_log("INFO", &msg);
-        self.set_config_status(msg, false);
+        self.set_config_status(format!("Saved to {}", path), false);
         Ok(())
     }
 
@@ -506,126 +512,179 @@ impl eframe::App for ConfigApp {
                     .inner_margin(Margin::symmetric(16.0, 9.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let locked = self.running || self.emu.pending;
-                    ui.add_enabled_ui(!locked, |ui| {
-                        ui.label(RichText::new("Profile").size(12.5).color(TEXT_MUTED));
-                        let names = self.profile_names();
-                        let current = self
-                            .profile
-                            .as_ref()
-                            .map(|p| p.name.clone())
-                            .unwrap_or_default();
-                        let mut selected = current.clone();
-                        egui::ComboBox::from_id_source("profile_sel")
-                            .selected_text(if current.is_empty() {
-                                "<select>".into()
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.running {
+                        if self.stopping {
+                            ui.add_enabled(
+                                false,
+                                egui::Button::new(format!("{}  Stopping...", icons::STOP)),
+                            );
+                        } else {
+                            if widgets::cta_button(ui, icons::STOP, "Stop Bot", DANGER_SOLID)
+                                .clicked()
+                            {
+                                self.stop_bot();
+                            }
+                            let pause_clicked = if self.paused {
+                                widgets::cta_button(ui, icons::PLAY, "Resume", SUCCESS_SOLID)
+                                    .clicked()
                             } else {
-                                current.clone()
-                            })
-                            .show_ui(ui, |ui| {
-                                for n in &names {
-                                    ui.selectable_value(&mut selected, n.clone(), n);
-                                }
-                            });
-                        if selected != current && !selected.is_empty() {
-                            self.reload_profile(&selected);
-                        }
-
-                        if widgets::cta_button(ui, icons::FLOPPY_DISK, "Save", ACCENT).clicked() {
-                            if let Err(e) = self.save_current_profile() {
-                                let msg = format!("Save error: {}", e);
-                                self.add_log("ERROR", &msg);
-                                self.set_config_status(msg, true);
+                                ui.button(format!("{}  Pause", icons::PAUSE)).clicked()
+                            };
+                            if pause_clicked {
+                                self.toggle_pause_bot();
                             }
                         }
-
-                        if ui
-                            .add_enabled(
-                                !current.is_empty(),
-                                egui::Button::new(format!("{}  Reload", icons::ARROWS_CLOCKWISE)),
-                            )
-                            .clicked()
-                        {
-                            self.reload_profile(&current);
-                        }
-
-                        ui.separator();
-                        ui.label(RichText::new("Instance").size(12.5).color(TEXT_MUTED));
-                        let inst_resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.emu.instance).desired_width(48.0),
-                        );
-                        if inst_resp.changed() {
-                            self.sync_instance_to_config();
-                        }
-                    });
-
-                    if !self.config_status.is_empty() {
-                        ui.separator();
-                        let color = if self.config_status_err { DANGER } else { SUCCESS };
-                        widgets::status_badge(ui, &self.config_status, color);
+                    } else if widgets::cta_button(ui, icons::PLAY, "Start Bot", SUCCESS_SOLID)
+                        .clicked()
+                    {
+                        self.start_bot();
                     }
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.running {
-                            if self.stopping {
-                                ui.add_enabled(
-                                    false,
-                                    egui::Button::new(format!("{}  Stopping...", icons::STOP)),
-                                );
-                            } else {
-                                if widgets::cta_button(ui, icons::STOP, "Stop Bot", DANGER_SOLID)
+                    let vis_label = if self.emu_hidden {
+                        format!("{}  Show Emu", icons::EYE)
+                    } else {
+                        format!("{}  Hide Emu", icons::EYE_SLASH)
+                    };
+                    if ui
+                        .button(vis_label)
+                        .on_hover_text("Toggle MuMu window visibility")
+                        .clicked()
+                    {
+                        self.toggle_emulator_visibility();
+                    }
+
+                    if ui
+                        .button(RichText::new(icons::MINUS).color(TEXT_SECONDARY))
+                        .on_hover_text("Minimize to tray")
+                        .clicked()
+                    {
+                        self.show_window = false;
+                    }
+
+                    ui.add_space(10.0);
+                    let rem_w = ui.available_width().max(0.0);
+                    let row_h = ui.spacing().interact_size.y.max(24.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(rem_w, row_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            let locked = self.running || self.emu.pending;
+                            ui.add_enabled_ui(!locked, |ui| {
+                                ui.label(RichText::new("Profile").size(12.5).color(TEXT_MUTED));
+                                let names = self.profile_names();
+                                let current = self
+                                    .profile
+                                    .as_ref()
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or_default();
+                                let mut selected = current.clone();
+                                egui::ComboBox::from_id_source("profile_sel")
+                                    .selected_text(if current.is_empty() {
+                                        "<select>".into()
+                                    } else {
+                                        current.clone()
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        for n in &names {
+                                            ui.selectable_value(&mut selected, n.clone(), n);
+                                        }
+                                    });
+                                if selected != current && !selected.is_empty() {
+                                    self.reload_profile(&selected);
+                                }
+
+                                if widgets::cta_button(ui, icons::FLOPPY_DISK, "Save", ACCENT)
                                     .clicked()
                                 {
-                                    self.stop_bot();
+                                    if let Err(e) = self.save_current_profile() {
+                                        let msg = format!("Save error: {}", e);
+                                        self.add_log("ERROR", &msg);
+                                        self.set_config_status(msg, true);
+                                    }
                                 }
-                                let pause_clicked = if self.paused {
-                                    widgets::cta_button(ui, icons::PLAY, "Resume", SUCCESS_SOLID)
-                                        .clicked()
+
+                                if ui
+                                    .add_enabled(
+                                        !current.is_empty(),
+                                        egui::Button::new(format!(
+                                            "{}  Reload",
+                                            icons::ARROWS_CLOCKWISE
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    self.reload_profile(&current);
+                                }
+
+                                ui.separator();
+                                ui.label(RichText::new("Instance").size(12.5).color(TEXT_MUTED));
+                                let inst_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.emu.instance)
+                                        .desired_width(48.0),
+                                );
+                                if inst_resp.changed() {
+                                    self.sync_instance_to_config();
+                                }
+                            });
+
+                            if ui.available_width() > 36.0 {
+                                ui.separator();
+                                let (status_txt, color) = if self.config_status_err {
+                                    (self.config_status.clone(), DANGER)
+                                } else if self.running && (self.stopping || self.paused) {
+                                    let txt = if self.config_status.is_empty() {
+                                        if self.stopping {
+                                            "Bot is Stopping...".to_string()
+                                        } else {
+                                            "Bot is Paused".to_string()
+                                        }
+                                    } else {
+                                        self.config_status.clone()
+                                    };
+                                    (txt, WARNING)
+                                } else if self.running {
+                                    let txt = if self.config_status.is_empty() {
+                                        "Bot is Running".to_string()
+                                    } else {
+                                        self.config_status.clone()
+                                    };
+                                    (txt, SUCCESS)
+                                } else if !self.config_status.is_empty() {
+                                    (self.config_status.clone(), SUCCESS)
                                 } else {
-                                    ui.button(format!("{}  Pause", icons::PAUSE)).clicked()
+                                    ("Idle".to_string(), TEXT_MUTED)
                                 };
-                                if pause_clicked {
-                                    self.toggle_pause_bot();
-                                }
+                                let max_w = ui.available_width().max(0.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(max_w, row_h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        egui::Frame::none()
+                                            .fill(color.linear_multiply(0.16))
+                                            .stroke(Stroke::new(
+                                                1.0_f32,
+                                                color.linear_multiply(0.45),
+                                            ))
+                                            .rounding(Rounding::same(6.0))
+                                            .inner_margin(Margin::symmetric(8.0, 3.0))
+                                            .show(ui, |ui| {
+                                                ui.set_max_width((max_w - 18.0).max(0.0));
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&status_txt)
+                                                            .size(11.5)
+                                                            .color(color),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(&status_txt);
+                                            });
+                                    },
+                                );
                             }
-                        } else if widgets::cta_button(ui, icons::PLAY, "Start Bot", SUCCESS_SOLID)
-                            .clicked()
-                        {
-                            self.start_bot();
-                        }
-
-                        let vis_label = if self.emu_hidden {
-                            format!("{}  Show Emu", icons::EYE)
-                        } else {
-                            format!("{}  Hide Emu", icons::EYE_SLASH)
-                        };
-                        if ui
-                            .button(vis_label)
-                            .on_hover_text("Toggle MuMu window visibility")
-                            .clicked()
-                        {
-                            self.toggle_emulator_visibility();
-                        }
-
-                        if ui
-                            .button(RichText::new(icons::MINUS).color(TEXT_SECONDARY))
-                            .on_hover_text("Minimize to tray")
-                            .clicked()
-                        {
-                            self.show_window = false;
-                        }
-
-                        if self.running && self.stopping {
-                            widgets::status_badge(ui, "STOPPING", WARNING);
-                        } else if self.running && self.paused {
-                            widgets::status_badge(ui, "PAUSED", WARNING);
-                        } else if self.running {
-                            widgets::status_badge(ui, "RUNNING", SUCCESS);
-                        } else {
-                            widgets::status_badge(ui, "IDLE", TEXT_MUTED);
-                        }
-                    });
+                        },
+                    );
                 });
             });
 
@@ -1751,7 +1810,7 @@ impl ConfigApp {
                         ui.horizontal_wrapped(|ui| {
                             if ui.button(format!("{}  Test Enemy Loot OCR", icons::COINS)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Enemy Loot OCR...");
-                                s.vision_status = match s.make_action_bot_with(true, false) {
+                                s.vision_attack_status = match s.make_action_bot_with(true, false) {
                                     Ok(mut b) => s
                                         .rt
                                         .block_on(async {
@@ -1774,13 +1833,13 @@ impl ConfigApp {
                                         .unwrap_or_else(|e| format!("error: {}", e)),
                                     Err(e) => format!("error: {}", e),
                                 };
-                                s.add_log("INFO", &s.vision_status.clone());
+                                s.add_log("INFO", &s.vision_attack_status.clone());
                             }
 
 
                             if ui.button(format!("{}  Scan AttackBar", icons::SCAN)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Scan AttackBar...");
-                                s.vision_status = match s.make_action_bot_with(true, true) {
+                                s.vision_attack_status = match s.make_action_bot_with(true, true) {
                                     Ok(mut b) => s
                                         .rt
                                         .block_on(async {
@@ -1810,12 +1869,12 @@ impl ConfigApp {
                                         .unwrap_or_else(|e| format!("error: {}", e)),
                                     Err(e) => format!("error: {}", e),
                                 };
-                                s.add_log("INFO", &s.vision_status.clone());
+                                s.add_log("INFO", &s.vision_attack_status.clone());
                             }
 
                             if ui.button(format!("{}  Test Battle EBO", icons::EYE)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Battle EBO...");
-                                s.vision_status = match s.make_action_bot_with(true, false) {
+                                s.vision_attack_status = match s.make_action_bot_with(true, false) {
                                     Ok(mut b) => s
                                         .rt
                                         .block_on(async {
@@ -1843,13 +1902,13 @@ impl ConfigApp {
                                         .unwrap_or_else(|e| format!("error: {}", e)),
                                     Err(e) => format!("error: {}", e),
                                 };
-                                let msg = s.vision_status.clone();
+                                let msg = s.vision_attack_status.clone();
                                 s.add_log("INFO", &format!("VisionTester: {}", msg));
                             }
 
                             if ui.button(format!("{}  Test ReturnHome Loot", icons::COINS)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test ReturnHome Loot (Gain + Bonus)...");
-                                s.vision_status = match s.make_action_bot_with(true, false) {
+                                s.vision_attack_status = match s.make_action_bot_with(true, false) {
                                     Ok(mut b) => s
                                         .rt
                                         .block_on(async {
@@ -1878,12 +1937,12 @@ impl ConfigApp {
                                         .unwrap_or_else(|e| format!("error: {}", e)),
                                     Err(e) => format!("error: {}", e),
                                 };
-                                let msg = s.vision_status.clone();
+                                let msg = s.vision_attack_status.clone();
                                 s.add_log("INFO", &format!("VisionTester: {}", msg));
                             }
                         });
                     });
-                    if !s.vision_status.is_empty() {
+                    if !s.vision_attack_status.is_empty() {
                         ui.add_space(8.0);
                         egui::Frame::none()
                             .fill(BG_INPUT)
@@ -1892,7 +1951,7 @@ impl ConfigApp {
                             .inner_margin(Margin::symmetric(10.0, 6.0))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new(&s.vision_status)
+                                    RichText::new(&s.vision_attack_status)
                                         .monospace()
                                         .color(TEXT_PRIMARY),
                                 );
@@ -1914,7 +1973,7 @@ impl ConfigApp {
                         )
                         .clicked()
                     {
-                        s.vision_status = match s.make_action_bot() {
+                        s.vision_upgrade_status = match s.make_action_bot() {
                             Ok(mut b) => {
                                 let corner = std::path::PathBuf::from("assets")
                                     .join("templates")
@@ -1941,13 +2000,20 @@ impl ConfigApp {
                             Err(e) => format!("error: {}", e),
                         };
                     }
-                    if !s.vision_status.is_empty() {
+                    if !s.vision_upgrade_status.is_empty() {
                         ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(&s.vision_status)
-                                .monospace()
-                                .color(TEXT_SECONDARY),
-                        );
+                        egui::Frame::none()
+                            .fill(BG_INPUT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&s.vision_upgrade_status)
+                                        .monospace()
+                                        .color(TEXT_PRIMARY),
+                                );
+                            });
                     }
                 },
             );
@@ -1962,7 +2028,7 @@ impl ConfigApp {
                         ui.horizontal_wrapped(|ui| {
                             if ui.button(format!("{}  Test Chat Badge", icons::SCAN)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Chat Badge...");
-                                s.vision_status = match s.make_action_bot() {
+                                s.vision_donate_status = match s.make_action_bot() {
                                     Ok(mut b) => s
                                         .rt
                                         .block_on(async {
@@ -1977,13 +2043,13 @@ impl ConfigApp {
                                         .unwrap_or_else(|e| format!("error: {}", e)),
                                     Err(e) => format!("error: {}", e),
                                 };
-                                let msg = s.vision_status.clone();
+                                let msg = s.vision_donate_status.clone();
                                 s.add_log("INFO", &format!("VisionTester: {}", msg));
                             }
 
                             if ui.button(format!("{}  Test Donate Window", icons::USER)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Donate Window...");
-                                s.vision_status = match s.make_action_bot() {
+                                s.vision_donate_status = match s.make_action_bot() {
                                     Ok(mut b) => s
                                         .rt
                                         .block_on(async {
@@ -1999,18 +2065,91 @@ impl ConfigApp {
                                         .unwrap_or_else(|e| format!("error: {}", e)),
                                     Err(e) => format!("error: {}", e),
                                 };
-                                let msg = s.vision_status.clone();
+                                let msg = s.vision_donate_status.clone();
+                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                            }
+
+                            if ui.button(format!("{}  Test Chat Scroll Btns", icons::ARROWS_CLOCKWISE)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Chat Scroll Btns...");
+                                s.vision_donate_status = match s.make_action_bot() {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            xbemod_core::vision_test::test_chat_scroll_buttons(
+                                                &*b.emulator,
+                                                &mut *b.capture,
+                                                &b.screenshot_path,
+                                                &b.screen_cfg,
+                                                &b.donate_roi,
+                                            )
+                                            .await
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                let msg = s.vision_donate_status.clone();
+                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                            }
+
+                            if ui.button(format!("{}  Test Request Button", icons::CHECK)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Request Button...");
+                                s.vision_donate_status = match s.make_action_bot() {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            xbemod_core::vision_test::test_request_button(
+                                                &*b.emulator,
+                                                &mut *b.capture,
+                                                &b.screenshot_path,
+                                                &b.screen_cfg,
+                                                &b.donate_roi,
+                                            )
+                                            .await
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                let msg = s.vision_donate_status.clone();
+                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                            }
+
+                            if ui.button(format!("{}  Test Donate Button", icons::CROSSHAIR)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Donate Button...");
+                                s.vision_donate_status = match s.make_action_bot() {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            xbemod_core::vision_test::test_donate_button(
+                                                &*b.emulator,
+                                                &mut *b.capture,
+                                                &b.screenshot_path,
+                                                &b.screen_cfg,
+                                                &b.donate_roi,
+                                            )
+                                            .await
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                let msg = s.vision_donate_status.clone();
                                 s.add_log("INFO", &format!("VisionTester: {}", msg));
                             }
                         });
                     });
-                    if !s.vision_status.is_empty() {
+                    if !s.vision_donate_status.is_empty() {
                         ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(&s.vision_status)
-                                .monospace()
-                                .color(TEXT_SECONDARY),
-                        );
+                        egui::Frame::none()
+                            .fill(BG_INPUT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&s.vision_donate_status)
+                                        .monospace()
+                                        .color(TEXT_PRIMARY),
+                                );
+                            });
                     }
                 },
             );
@@ -2250,13 +2389,14 @@ impl ConfigApp {
             } else {
                 RunState::Running
             };
-            let msg = if self.paused {
-                "Bot paused."
+            let (msg, badge) = if self.paused {
+                ("Bot paused.", "Bot is Paused")
             } else {
-                "Bot resumed."
+                ("Bot resumed.", "Bot is Running")
             };
             self.add_log("INFO", msg);
             self.emu.status = msg.to_string();
+            self.set_config_status(badge, false);
         }
     }
 
@@ -2356,6 +2496,7 @@ impl ConfigApp {
         self.emu.rx = Some(rx);
         self.emu.pending = true;
         self.emu.status = "Starting bot...".to_string();
+        self.set_config_status("Starting bot...", false);
         self.running = true;
         self.stopping = false;
 
@@ -2434,6 +2575,7 @@ impl ConfigApp {
         self.stopping = true;
         self.paused = false;
         self.emu.status = "Stopping bot...".to_string();
+        self.set_config_status("Bot is Stopping...", false);
         self.add_log("INFO", "Stop requested (waiting for active step to exit)...");
     }
 
@@ -2479,6 +2621,13 @@ impl ConfigApp {
                 Ok(msg) => {
                     if let Some(step) = msg.strip_prefix("PROGRESS:") {
                         self.emu.status = step.to_string();
+                        if self.running {
+                            if step == "Bot running." {
+                                self.set_config_status("Bot is Running", false);
+                            } else {
+                                self.set_config_status(step, false);
+                            }
+                        }
                     } else {
                         if msg == "Bot stopped." || msg.starts_with("Error") {
                             if let Some(arc) = &self.bot_telemetry {
@@ -2501,6 +2650,9 @@ impl ConfigApp {
                             self.set_config_status(msg.clone(), true);
                         } else {
                             self.add_log("INFO", &msg);
+                            if msg == "Bot stopped." {
+                                self.set_config_status("Bot stopped.", false);
+                            }
                         }
                         self.emu.status = msg;
                         self.emu.pending = false;
@@ -2895,6 +3047,9 @@ mod tests {
             hovered_log_row: None,
             vision_status: String::new(),
             vision_screen_status: String::new(),
+            vision_attack_status: String::new(),
+            vision_upgrade_status: String::new(),
+            vision_donate_status: String::new(),
             vision_scenery: String::new(),
             vision_all_sceneries: false,
             profiles_dir,
