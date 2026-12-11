@@ -11,6 +11,7 @@ members = [
     "xtask",
     "tools/ocr-symbol-converter",
 ]
+default-members = ["crates/xbemod"]
 
 [workspace.package]
 version = "0.1.0"

@@ -324,12 +324,12 @@ impl ConfigApp {
         }
     }
 
-    fn set_config_status(&mut self, msg: impl Into<String>, is_err: bool) {
+    pub(crate) fn set_config_status(&mut self, msg: impl Into<String>, is_err: bool) {
         self.config_status = msg.into();
         self.config_status_err = is_err;
     }
 
-    fn add_log(&self, level: &str, message: &str) {
+    pub(crate) fn add_log(&self, level: &str, message: &str) {
         if message.starts_with("VisionTester") {
             match level {
                 "ERROR" => tracing::error!("{}", message),
@@ -396,6 +396,7 @@ impl ConfigApp {
             Some(p) => p,
             None => Profile::load(self.profiles_dir.join(&self.config.general.profile_name))?,
         };
+        self.config.general.profile_name = profile.name.clone();
         profile.config = self.config.clone();
         profile.save()?;
         let name = profile.name.clone();
@@ -591,6 +592,41 @@ impl eframe::App for ConfigApp {
                                 if selected != current && !selected.is_empty() {
                                     self.reload_profile(&selected);
                                 }
+
+                                ui.menu_button(icons::PLUS, |ui| {
+                                    ui.set_min_width(220.0);
+                                    ui.label(
+                                        RichText::new("Create New Profile")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut self.new_profile_name)
+                                                .desired_width(140.0)
+                                                .hint_text("Profile name"),
+                                        );
+                                        let enter = resp.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        if ui.button("Create").clicked() || enter {
+                                            let name = self.new_profile_name.clone();
+                                            match self.create_profile(&name) {
+                                                Ok(()) => {
+                                                    self.new_profile_name.clear();
+                                                    ui.close_menu();
+                                                }
+                                                Err(e) => {
+                                                    let msg = format!("Create error: {}", e);
+                                                    self.add_log("ERROR", &msg);
+                                                    self.set_config_status(msg, true);
+                                                }
+                                            }
+                                        }
+                                    });
+                                })
+                                .response
+                                .on_hover_text("Create new profile");
 
                                 if widgets::cta_button(ui, icons::FLOPPY_DISK, "Save", ACCENT)
                                     .clicked()
@@ -967,7 +1003,7 @@ impl ConfigApp {
         let vr = self.last_village_report.clone();
 
         let account_kpi = if let Some((Some(slot), idx, total, _, _)) = &telemetry {
-            format!("Slot #{} ({}/{})", slot, idx + 1, total)
+            format!("{} ({}/{})", self.config.general.account_label(*slot), idx + 1, total)
         } else if self.config.general.switch_accounts.len() > 1 {
             format!("{} slots ready", self.config.general.switch_accounts.len())
         } else {
@@ -1010,9 +1046,11 @@ impl ConfigApp {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "auto".to_string());
-            format!("SharedFolder ({})", custom)
+            format!("MuMu Shared Folder ({})", custom)
         } else if bg_mode.eq_ignore_ascii_case("Adb") {
-            "ADB (Direct Memory)".to_string()
+            "ADB Memory Stream".to_string()
+        } else if bg_mode.eq_ignore_ascii_case("Dxgi") {
+            "DXGI (Coming soon -> ADB)".to_string()
         } else {
             bg_mode.clone()
         };
@@ -1030,13 +1068,13 @@ impl ConfigApp {
                 .general
                 .switch_accounts
                 .iter()
-                .map(|a| a.to_string())
+                .map(|a| self.config.general.account_label(*a))
                 .collect();
             let start_flag = match self.config.general.start_account {
-                Some(acc) => format!("#{}", acc),
+                Some(acc) => self.config.general.account_label(acc),
                 None => "current".to_string(),
             };
-            if list.len() > 6 {
+            if list.len() > 4 {
                 let mid = (list.len() + 1) / 2;
                 let row1 = list[..mid].join(" -> ");
                 let row2 = list[mid..].join(" -> ");
@@ -3173,6 +3211,7 @@ mod tests {
         app.config.attack.strategy = "CSV".to_string();
         app.config.search.filters.min_gold = 250_000;
         app.config.upgrade.stay_at_th_level = 14;
+        app.config.general.set_account_name(5, "Donator");
         app.config.upgrade.ignored_upgrades.push("Mortar".to_string());
         app.config.donate.request_troops.push("Yeti".to_string());
 
@@ -3195,6 +3234,7 @@ mod tests {
         assert_eq!(reloaded.config.general.input_mode, InputMode::LegacyAdb);
         assert_eq!(reloaded.config.attack.strategy, "CSV");
         assert_eq!(reloaded.config.search.filters.min_gold, 250_000);
+        assert_eq!(reloaded.config.general.account_name(5), Some("Donator"));
         assert_eq!(reloaded.config.upgrade.stay_at_th_level, 14);
         assert!(reloaded.config.upgrade.ignored_upgrades.iter().any(|x| x == "Mortar"));
         assert!(reloaded

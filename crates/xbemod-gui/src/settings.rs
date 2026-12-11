@@ -539,7 +539,30 @@ impl ConfigApp {
         self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-                self.settings_general(ui);
+                let avail = ui.available_width().max(320.0);
+                let gap = ui.spacing().item_spacing.x;
+                let left_w = ((avail - gap) * 0.40).floor();
+                let right_w = (avail - gap - left_w).max(160.0);
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(left_w);
+                            self.card_general_identity(ui);
+                            self.card_capture_touch(ui);
+                            self.card_path_overrides(ui);
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(right_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(right_w);
+                            self.card_multi_account(ui);
+                        },
+                    );
+                });
             });
         });
     }
@@ -555,7 +578,7 @@ impl ConfigApp {
         });
     }
 
-    fn settings_general(&mut self, ui: &mut egui::Ui) {
+    fn card_general_identity(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::SLIDERS,
@@ -564,100 +587,141 @@ impl ConfigApp {
             |s, ui| {
                 egui::Grid::new("settings_general_grid")
                     .num_columns(2)
-                    .spacing([18.0, 8.0])
+                    .spacing([14.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Profile Name").color(TEXT_SECONDARY));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut s.config.general.profile_name)
-                                .desired_width(240.0),
-                        );
+                        ui.label(RichText::new("Active Profile").color(TEXT_SECONDARY));
+                        let active_name = s
+                            .profile
+                            .as_ref()
+                            .map(|p| p.name.clone())
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| s.config.general.profile_name.clone());
+                        ui.label(RichText::new(&active_name).strong().color(TEXT_PRIMARY));
+                        ui.end_row();
+
+                        ui.label(RichText::new("New Profile").color(TEXT_SECONDARY));
+                        ui.horizontal(|ui| {
+                            let new_w = (ui.available_width() - 78.0).clamp(80.0, 170.0);
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut s.new_profile_name)
+                                    .desired_width(new_w)
+                                    .hint_text("Profile name"),
+                            );
+                            let enter = resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.button(format!("{}  Create", icons::PLUS)).clicked() || enter {
+                                let name = s.new_profile_name.clone();
+                                match s.create_profile(&name) {
+                                    Ok(()) => s.new_profile_name.clear(),
+                                    Err(e) => {
+                                        let msg = format!("Create error: {}", e);
+                                        s.add_log("ERROR", &msg);
+                                        s.set_config_status(msg, true);
+                                    }
+                                }
+                            }
+                        });
                         ui.end_row();
 
                         ui.label(RichText::new("Emulator").color(TEXT_SECONDARY));
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_source("general_emulator")
-                                .selected_text(&s.config.general.emulator)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut s.config.general.emulator,
-                                        "MuMu".to_string(),
-                                        "MuMu",
-                                    );
-                                    ui.selectable_value(
-                                        &mut s.config.general.emulator,
-                                        "BlueStacks5".to_string(),
-                                        "BlueStacks5",
-                                    );
-                                });
-                            ui.add(
-                                egui::TextEdit::singleline(&mut s.config.general.emulator)
-                                    .desired_width(120.0),
-                            );
-                        });
+                        let emu_label = if s.config.general.emulator.eq_ignore_ascii_case("MuMu") {
+                            "MuMu"
+                        } else {
+                            &s.config.general.emulator
+                        };
+                        egui::ComboBox::from_id_source("general_emulator")
+                            .selected_text(emu_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut s.config.general.emulator,
+                                    "MuMu".to_string(),
+                                    "MuMu",
+                                );
+                                ui.add_enabled(
+                                    false,
+                                    egui::SelectableLabel::new(
+                                        false,
+                                        "BlueStacks5 (Coming soon)",
+                                    ),
+                                );
+                            });
                         ui.end_row();
 
-                        ui.label(RichText::new("Instance / Lang").color(TEXT_SECONDARY));
-                        ui.horizontal(|ui| {
-                            let resp = ui.add(
+                        ui.label(RichText::new("Instance").color(TEXT_SECONDARY));
+                        let resp = ui
+                            .add(
                                 egui::TextEdit::singleline(&mut s.config.general.instance)
-                                    .desired_width(80.0),
-                            );
-                            if resp.changed() {
-                                s.emu.instance = s.config.general.instance.clone();
-                            }
-                            ui.label(RichText::new("Language:").color(TEXT_SECONDARY));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut s.config.general.language)
-                                    .desired_width(60.0),
-                            );
-                        });
+                                    .desired_width(72.0),
+                            )
+                            .on_hover_text("MuMu instance index (0, 1, ...)");
+                        if resp.changed() {
+                            s.emu.instance = s.config.general.instance.clone();
+                        }
+                        ui.end_row();
+
+                        ui.label(RichText::new("Game Language").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new("English (Required for OCR/vision)")
+                                .size(12.5)
+                                .color(TEXT_MUTED),
+                        );
                         ui.end_row();
 
                         ui.label(RichText::new("Package Name").color(TEXT_SECONDARY));
+                        let pkg_w = ui.available_width().clamp(100.0, 200.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.general.package_name)
-                                .desired_width(280.0),
+                                .desired_width(pkg_w),
                         );
                         ui.end_row();
                     });
-
-                ui.add_space(8.0);
-                widgets::toggle_switch(
-                    ui,
-                    &mut s.config.general.auto_launch,
-                    "Auto-launch emulator instance if not running",
-                );
             },
         );
+    }
 
+    fn card_capture_touch(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::CPU,
             "Capture & Touch Backend",
             Some("Frame capture & input injection"),
             |s, ui| {
+                let capture_display = |mode: &str| -> &'static str {
+                    if mode.eq_ignore_ascii_case("Adb") {
+                        "ADB Memory Stream (Default)"
+                    } else if mode.eq_ignore_ascii_case("SharedFolder") {
+                        "MuMu Shared Folder (File)"
+                    } else if mode.eq_ignore_ascii_case("Dxgi") {
+                        "DXGI (Not ready -> ADB)"
+                    } else {
+                        "ADB Memory Stream (Default)"
+                    }
+                };
+
                 egui::Grid::new("settings_backend_grid")
                     .num_columns(2)
-                    .spacing([18.0, 8.0])
+                    .spacing([14.0, 8.0])
                     .show(ui, |ui| {
                         ui.label(RichText::new("Capture Backend").color(TEXT_SECONDARY));
                         egui::ComboBox::new("background_mode", "")
-                            .selected_text(&s.config.general.background_mode)
+                            .selected_text(capture_display(&s.config.general.background_mode))
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut s.config.general.background_mode,
-                                    "SharedFolder".to_string(),
-                                    "SharedFolder",
-                                );
-                                ui.selectable_value(
-                                    &mut s.config.general.background_mode,
                                     "Adb".to_string(),
-                                    "Adb (Memory Capture)",
+                                    "ADB Memory Stream (Default)",
                                 );
                                 ui.selectable_value(
                                     &mut s.config.general.background_mode,
-                                    "Dxgi".to_string(),
-                                    "Dxgi",
+                                    "SharedFolder".to_string(),
+                                    "MuMu Shared Folder (File)",
+                                );
+                                ui.add_enabled(
+                                    false,
+                                    egui::SelectableLabel::new(
+                                        false,
+                                        "DXGI Desktop Capture (Coming soon)",
+                                    ),
                                 );
                             });
                         ui.end_row();
@@ -683,30 +747,50 @@ impl ConfigApp {
                         ui.end_row();
                     });
 
+                ui.add_space(4.0);
+                let is_shared = s
+                    .config
+                    .general
+                    .background_mode
+                    .eq_ignore_ascii_case("SharedFolder");
+                let cap_hint = if is_shared {
+                    "Emulator writes screenshot.png into the MuMu shared folder for bot reading."
+                } else if s.config.general.background_mode.eq_ignore_ascii_case("Dxgi") {
+                    "DXGI capture is not implemented yet; runtime falls back to ADB Memory Stream."
+                } else {
+                    "Streams frames directly into RAM via ADB (no disk writes)."
+                };
+                ui.label(RichText::new(cap_hint).size(11.5).color(TEXT_MUTED));
+
                 ui.add_space(6.0);
-                widgets::optional_path_edit(
-                    ui,
-                    "Shared Folder:",
-                    &mut s.config.general.shared_folder_path,
-                    "Auto-detect if empty",
-                );
+                ui.add_enabled_ui(is_shared, |ui| {
+                    widgets::optional_path_edit(
+                        ui,
+                        "Shared Folder:",
+                        &mut s.config.general.shared_folder_path,
+                        "Auto-detect if empty",
+                    );
+                });
             },
         );
+    }
 
+    fn card_path_overrides(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::FOLDER,
             "Executable Path Overrides",
             Some("Leave blank for auto-detection"),
             |s, ui| {
+                let w = (ui.available_width() - 100.0).clamp(100.0, 210.0);
                 egui::Grid::new("settings_paths_grid")
                     .num_columns(2)
-                    .spacing([18.0, 8.0])
+                    .spacing([14.0, 8.0])
                     .show(ui, |ui| {
                         ui.label(RichText::new("Install Dir").color(TEXT_SECONDARY));
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.general.install_dir)
-                                .desired_width(340.0)
+                                .desired_width(w)
                                 .hint_text("Auto-detect if empty"),
                         );
                         ui.end_row();
@@ -714,36 +798,37 @@ impl ConfigApp {
                         ui.label(RichText::new("ADB Path").color(TEXT_SECONDARY));
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.general.adb_path)
-                                .desired_width(340.0)
+                                .desired_width(w)
                                 .hint_text("Auto-detect if empty"),
                         );
                         ui.end_row();
                     });
             },
         );
+    }
 
+    fn card_multi_account(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::ARROWS_CLOCKWISE,
             "Multi-Account Rotation",
-            Some("Rotate Supercell ID slots (1-16) at the end of each loop"),
+            Some("Name your Supercell ID slots (1-16) & set rotation order"),
             |s, ui| {
                 ui.label(
                     RichText::new(
-                        "How it works: 1 Profile = 1 Emulator Instance. Select 2 or more account \
-                         slots in the exact order you want to rotate. After finishing Collect & \
-                         Auto-Upgrade on one account, the bot switches to the next slot and \
-                         repeats. Timers (collect/upgrade) are tracked per account, while \
-                         settings are shared from this profile.",
+                        "1 Profile = 1 Emulator Instance. Add your Supercell ID slots in \
+                         rotation order and give each slot an optional nickname so you can \
+                         tell them apart easily.",
                     )
                     .size(12.0)
                     .color(TEXT_MUTED),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Start from account").color(TEXT_SECONDARY));
+                    ui.label(RichText::new("Start from").color(TEXT_SECONDARY));
                     let selected_label = match s.config.general.start_account {
-                        Some(acc) => format!("Account #{}", acc),
+                        Some(acc) => s.config.general.account_label(acc),
                         None => "Current (no initial switch)".to_string(),
                     };
                     let choices: Vec<u32> = if s.config.general.switch_accounts.is_empty() {
@@ -760,92 +845,215 @@ impl ConfigApp {
                                 "Current (no initial switch)",
                             );
                             for acc in choices {
+                                let lbl = s.config.general.account_label(acc);
                                 ui.selectable_value(
                                     &mut s.config.general.start_account,
                                     Some(acc),
-                                    format!("Account #{}", acc),
+                                    lbl,
                                 );
                             }
                         });
                 });
+
                 ui.add_space(4.0);
                 let note = match s.config.general.start_account {
                     Some(acc) => format!(
-                        "Startup behavior: Bot will switch to Account #{} first before running routines, then continue rotation from there.",
-                        acc
+                        "Startup: switches to {} first before running routines.",
+                        s.config.general.account_label(acc)
                     ),
-                    None => "Note: Bot starts on whichever account is currently open on screen, then follows the rotation order below.".to_string(),
+                    None => "Startup: begins on whichever account is currently open on screen."
+                        .to_string(),
                 };
                 ui.label(RichText::new(note).size(11.5).italics().color(TEXT_MUTED));
-                ui.add_space(8.0);
+                ui.add_space(10.0);
 
-                egui::Grid::new("switch_accounts_grid")
-                    .spacing([6.0, 6.0])
-                    .show(ui, |ui| {
-                        for row in 0..2 {
-                            for col in 1..=8 {
-                                let acc = (row * 8 + col) as u32;
-                                let order_pos = s
-                                    .config
-                                    .general
-                                    .switch_accounts
-                                    .iter()
-                                    .position(|&x| x == acc);
-                                let selected = order_pos.is_some();
-                                let label = match order_pos {
-                                    Some(idx) => format!("{:>2} #{}", acc, idx + 1),
-                                    None => format!("{:>2}", acc),
-                                };
-                                let resp = ui
-                                    .add_sized(
-                                        [62.0, 28.0],
-                                        egui::SelectableLabel::new(
-                                            selected,
-                                            RichText::new(label).monospace(),
-                                        ),
-                                    )
-                                    .on_hover_text(match order_pos {
-                                        Some(idx) => format!(
-                                            "Account {} — Rotation order #{}. Click to remove.",
-                                            acc,
-                                            idx + 1
-                                        ),
-                                        None => format!(
-                                            "Account {} — Click to add to rotation.",
-                                            acc
-                                        ),
-                                    });
-                                if resp.clicked() {
-                                    if let Some(pos) = order_pos {
-                                        s.config.general.switch_accounts.remove(pos);
-                                        if s.config.general.start_account == Some(acc) {
-                                            s.config.general.start_account = None;
-                                        }
-                                    } else {
-                                        s.config.general.switch_accounts.push(acc);
-                                    }
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    });
-
-                ui.add_space(8.0);
+                // Action bar: + Add Account & Clear
+                let next_free_slot = (1..=16)
+                    .find(|slot| !s.config.general.switch_accounts.contains(slot));
                 ui.horizontal(|ui| {
-                    let list = &s.config.general.switch_accounts;
-                    let summary = if list.len() <= 1 {
-                        "Rotation: Disabled (select at least 2 accounts)".to_string()
-                    } else {
-                        let order: Vec<String> = list.iter().map(|a| a.to_string()).collect();
-                        format!("Rotation order: {}", order.join(" -> "))
-                    };
-                    ui.label(RichText::new(summary).color(TEXT_SECONDARY));
+                    if ui
+                        .add_enabled(
+                            next_free_slot.is_some(),
+                            egui::Button::new(format!("{}  Add Account", icons::PLUS)),
+                        )
+                        .on_hover_text("Add next available Supercell ID slot to rotation")
+                        .clicked()
+                    {
+                        if let Some(slot) = next_free_slot {
+                            s.config.general.switch_accounts.push(slot);
+                        }
+                    }
 
-                    if !list.is_empty() && ui.button("Clear").clicked() {
+                    if !s.config.general.switch_accounts.is_empty()
+                        && ui.button("Clear All").clicked()
+                    {
                         s.config.general.switch_accounts.clear();
                         s.config.general.start_account = None;
                     }
                 });
+                ui.add_space(8.0);
+
+                if s.config.general.switch_accounts.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "No accounts in rotation yet. Click '+ Add Account' above and add \
+                             at least 2 accounts to enable multi-account switching.",
+                        )
+                        .size(12.0)
+                        .italics()
+                        .color(TEXT_MUTED),
+                    );
+                } else {
+                    let count = s.config.general.switch_accounts.len();
+                    let snapshot = s.config.general.switch_accounts.clone();
+                    let mut move_up: Option<usize> = None;
+                    let mut move_down: Option<usize> = None;
+                    let mut remove_idx: Option<usize> = None;
+                    let mut slot_change: Option<(usize, u32, u32)> = None;
+
+                    for (idx, &slot) in snapshot.iter().enumerate() {
+                        ui.push_id(("acc_row", slot), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
+                                ui.add_sized(
+                                    [28.0, 22.0],
+                                    egui::Label::new(
+                                        RichText::new(format!("#{:>2}", idx + 1))
+                                            .monospace()
+                                            .strong()
+                                            .color(TEXT_SECONDARY),
+                                    ),
+                                );
+
+                                let mut chosen = slot;
+                                egui::ComboBox::from_id_source(("acc_slot", slot))
+                                    .width(74.0)
+                                    .selected_text(format!("Slot #{}", slot))
+                                    .show_ui(ui, |ui| {
+                                        for cand in 1..=16 {
+                                            let in_use_elsewhere = cand != slot
+                                                && snapshot.contains(&cand);
+                                            if !in_use_elsewhere {
+                                                ui.selectable_value(
+                                                    &mut chosen,
+                                                    cand,
+                                                    format!("Slot #{}", cand),
+                                                );
+                                            }
+                                        }
+                                    });
+                                if chosen != slot {
+                                    slot_change = Some((idx, slot, chosen));
+                                }
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_sized(
+                                                [24.0, 24.0],
+                                                egui::Button::new(
+                                                    RichText::new("✕").color(DANGER),
+                                                )
+                                                .small(),
+                                            )
+                                            .on_hover_text("Remove from rotation")
+                                            .clicked()
+                                        {
+                                            remove_idx = Some(idx);
+                                        }
+                                        ui.add_enabled_ui(idx + 1 < count, |ui| {
+                                            if ui
+                                                .add_sized([24.0, 24.0], egui::Button::new("▼").small())
+                                                .on_hover_text("Move down")
+                                                .clicked()
+                                            {
+                                                move_down = Some(idx);
+                                            }
+                                        });
+                                        ui.add_enabled_ui(idx > 0, |ui| {
+                                            if ui
+                                                .add_sized([24.0, 24.0], egui::Button::new("▲").small())
+                                                .on_hover_text("Move up")
+                                                .clicked()
+                                            {
+                                                move_up = Some(idx);
+                                            }
+                                        });
+
+                                        let mut name_buf = s
+                                            .config
+                                            .general
+                                            .account_name(slot)
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let name_w = ui.available_width().max(70.0);
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut name_buf)
+                                                .desired_width(name_w)
+                                                .hint_text(format!(
+                                                    "Nickname (Slot {})",
+                                                    slot
+                                                )),
+                                        );
+                                        if resp.changed() {
+                                            s.config.general.set_account_name(slot, &name_buf);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    }
+
+                    if let Some((idx, old_slot, new_slot)) = slot_change {
+                        s.config.general.switch_accounts[idx] = new_slot;
+                        if s.config.general.start_account == Some(old_slot) {
+                            s.config.general.start_account = Some(new_slot);
+                        }
+                        if s.config.general.account_name(new_slot).is_none() {
+                            if let Some(old_name) =
+                                s.config.general.account_name(old_slot).map(|n| n.to_string())
+                            {
+                                s.config.general.set_account_name(new_slot, &old_name);
+                                s.config.general.set_account_name(old_slot, "");
+                            }
+                        }
+                    }
+                    if let Some(idx) = move_up {
+                        s.config.general.switch_accounts.swap(idx - 1, idx);
+                    }
+                    if let Some(idx) = move_down {
+                        s.config.general.switch_accounts.swap(idx, idx + 1);
+                    }
+                    if let Some(idx) = remove_idx {
+                        let removed = s.config.general.switch_accounts.remove(idx);
+                        if s.config.general.start_account == Some(removed) {
+                            s.config.general.start_account = None;
+                        }
+                    }
+                }
+
+                ui.add_space(8.0);
+                let list = &s.config.general.switch_accounts;
+                let summary = if list.is_empty() {
+                    "Rotation: Disabled".to_string()
+                } else if list.len() == 1 {
+                    format!(
+                        "Rotation: Disabled (only {} — add 1 more account)",
+                        s.config.general.account_label(list[0])
+                    )
+                } else {
+                    let order: Vec<String> = list
+                        .iter()
+                        .map(|a| s.config.general.account_label(*a))
+                        .collect();
+                    format!("Order: {}", order.join(" -> "))
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(summary).size(12.0).color(TEXT_SECONDARY))
+                        .wrap(),
+                );
             },
         );
     }
@@ -1380,6 +1588,12 @@ impl ConfigApp {
         );
 
         self.card_with_icon(ui, icons::WRENCH, "Runtime Flags", None, |s, ui| {
+            widgets::toggle_switch(
+                ui,
+                &mut s.config.general.auto_launch,
+                "Auto-launch emulator instance if not running",
+            );
+            ui.add_space(4.0);
             widgets::toggle_switch(
                 ui,
                 &mut s.config.advanced.debug_images,

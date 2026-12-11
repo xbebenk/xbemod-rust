@@ -45,7 +45,7 @@ struct Cli {
     command: Commands,
 
     /// Profile name to use.
-    #[arg(long, short = 'p', default_value = "Default")]
+    #[arg(long, short = 'p', default_value = "xbemod")]
     profile: String,
 
     /// Base path to Profiles directory.
@@ -774,7 +774,11 @@ fn spawn_cli_commands(control: Arc<Mutex<RunState>>) {
 
 /// Run the GUI config window.
 fn run_gui(profile_name: String, profiles_dir: PathBuf) -> Result<()> {
-    let profile = Profile::load(profiles_dir.join(&profile_name))?;
+    let mut profile = Profile::load(profiles_dir.join(&profile_name))?;
+    if !profile.config_path.exists() {
+        profile.config.general.profile_name = profile.name.clone();
+        profile.save()?;
+    }
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1150.0, 900.0])
