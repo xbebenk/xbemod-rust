@@ -51,24 +51,38 @@ fn name_matches(candidate_name: &str, rule_name: &str) -> bool {
     cand == rule || cand.contains(&rule)
 }
 
+#[inline]
+fn bypasses_smart_min(name: &str) -> bool {
+    let n = normalize_name(name);
+    n.contains("townhall")
+        || n == "town"
+        || n.contains("barracks")
+        || n.contains("laboratory")
+        || HERO_PRIORITY_KEYWORDS
+            .iter()
+            .any(|k| n.contains(&k.to_ascii_lowercase()))
+}
+
 /// Apakah upgrade ini diabaikan berdasarkan konfigurasi.
 pub fn check_ignore_upgrade(name: &str, config: &AutoUpgradeConfig) -> bool {
     let norm = if name.contains("Wall") { "Wall" } else { name };
     if norm == "Wall" && !config.walls.enabled {
         return true;
     }
+    let cand_norm = normalize_name(norm);
+    if (cand_norm.contains("townhall") || cand_norm == "town")
+        && config.stay_at_th_level > 0
+        && config.town_hall_level >= config.stay_at_th_level
+    {
+        return true;
+    }
     if config.ignored_upgrades.contains(norm) {
         return true;
     }
-    let cand_norm = normalize_name(norm);
-    if config
-        .ignored_upgrades
-        .iter()
-        .any(|ig| {
-            let ig_norm = normalize_name(ig);
-            !ig_norm.is_empty() && (cand_norm == ig_norm || cand_norm.contains(&ig_norm))
-        })
-    {
+    if config.ignored_upgrades.iter().any(|ig| {
+        let ig_norm = normalize_name(ig);
+        !ig_norm.is_empty() && cand_norm == ig_norm
+    }) {
         return true;
     }
     if (name.contains("Barbarian") && !config.heroes.king)
@@ -102,16 +116,23 @@ pub fn check_resource_for_upgrade(
     }
 
     let cost = candidate.cost as u64;
+    let bypass = bypasses_smart_min(&candidate.name);
     match candidate.resource {
         ResourceType::Gold => {
-            if candidate.name.contains("Giga") || candidate.name.contains("Town") {
+            if bypass {
                 gold >= cost
             } else {
                 gold >= cost + config.smart_min_gold
             }
         }
-        ResourceType::Elixir => elixir >= cost + config.smart_min_elixir,
-        ResourceType::DarkElixir => dark >= cost + config.smart_min_dark,
+        ResourceType::Elixir => {
+            if bypass {
+                elixir >= cost
+            } else {
+                elixir >= cost + config.smart_min_elixir
+            }
+        }
+        ResourceType::DarkElixir => dark >= cost,
         ResourceType::Gem | ResourceType::Unknown => false,
     }
 }
@@ -157,23 +178,7 @@ pub fn score_candidates(
             continue;
         }
 
-        // 3. Configured ordered priority list (top-to-bottom).
-        if !config.chk_rush_th && !config.priority.is_empty() {
-            if let Some((idx, _)) = config
-                .priority
-                .iter()
-                .enumerate()
-                .find(|(_, p)| name_matches(&c.name, p))
-            {
-                let rank = config.priority.len().saturating_sub(idx).min(20) as u32;
-                let base = 17 + rank;
-                c.score = UpgradeScore::Value(base * mult);
-                c.category = UpgradeCategory::Priority;
-                continue;
-            }
-        }
-
-        // 4. Fallback Priority vs RushTH table.
+        // 3. Priority vs RushTH table.
         let table: &[(&str, u32)] = if config.chk_rush_th {
             &RUSH_TABLE
         } else {
@@ -286,26 +291,34 @@ mod tests {
         assert!(!check_resource_for_upgrade(&normal, 1400, 0, 0, &cfg));
         assert!(check_resource_for_upgrade(&normal, 1500, 0, 0, &cfg));
 
-        let giga = cand(ResourceType::Gold, "Giga Tesla", 1000);
-        assert!(check_resource_for_upgrade(&giga, 1000, 0, 0, &cfg));
         let town = cand(ResourceType::Gold, "Town Hall", 1000);
         assert!(check_resource_for_upgrade(&town, 1000, 0, 0, &cfg));
+        let lab = cand(ResourceType::Elixir, "Laboratory", 1000);
+        let cfg_all = AutoUpgradeConfig {
+            smart_min_gold: 500,
+            smart_min_elixir: 500,
+            ..Default::default()
+        };
+        assert!(check_resource_for_upgrade(&lab, 0, 1000, 0, &cfg_all));
+        let barracks = cand(ResourceType::Elixir, "Dark Barracks", 1000);
+        assert!(check_resource_for_upgrade(&barracks, 0, 1000, 0, &cfg_all));
+        let king = cand(ResourceType::DarkElixir, "Barbarian King", 1000);
+        assert!(check_resource_for_upgrade(&king, 0, 0, 1000, &cfg_all));
     }
 
     #[test]
     fn resource_elixir_dark_gem() {
         let cfg = AutoUpgradeConfig {
             smart_min_elixir: 200,
-            smart_min_dark: 50,
             ..Default::default()
         };
-        let el = cand(ResourceType::Elixir, "Barracks", 1000);
+        let el = cand(ResourceType::Elixir, "Army Camp", 1000);
         assert!(check_resource_for_upgrade(&el, 0, 1200, 0, &cfg));
         assert!(!check_resource_for_upgrade(&el, 0, 1100, 0, &cfg));
 
         let dk = cand(ResourceType::DarkElixir, "Dark Drill", 100);
-        assert!(check_resource_for_upgrade(&dk, 0, 0, 150, &cfg));
-        assert!(!check_resource_for_upgrade(&dk, 0, 0, 140, &cfg));
+        assert!(check_resource_for_upgrade(&dk, 0, 0, 100, &cfg));
+        assert!(!check_resource_for_upgrade(&dk, 0, 0, 99, &cfg));
 
         let gem = cand(ResourceType::Gem, "Gem", 10);
         assert!(!check_resource_for_upgrade(&gem, 0, 0, 0, &cfg));
@@ -425,31 +438,22 @@ mod tests {
     }
 
     #[test]
-    fn priority_order_matches_camel_case_and_ranks_top_to_bottom() {
-        let cfg = AutoUpgradeConfig {
-            priority: vec![
-                "TownHall".to_string(),
-                "EagleArtillery".to_string(),
-                "InfernoTower".to_string(),
-            ],
-            ..Default::default()
-        };
-        let mut cs = vec![
-            cand(ResourceType::Gold, "Inferno Tower", 100),
-            cand(ResourceType::Gold, "Eagle Artillery", 100),
-            cand(ResourceType::Gold, "Town Hall", 100),
-        ];
-        score_candidates(&mut cs, 100, 100, &cfg);
-        assert!(cs[2].score > cs[1].score);
-        assert!(cs[1].score > cs[0].score);
-        assert_eq!(cs[0].category, UpgradeCategory::Priority);
+    fn stay_at_th_and_exact_ignore_prevent_false_matches() {
+        let mut cfg = AutoUpgradeConfig::default();
+        cfg.town_hall_level = 12;
+        cfg.stay_at_th_level = 12;
+        cfg.ignored_upgrades.insert("Archer Tower".to_string());
+        assert!(check_ignore_upgrade("Town Hall", &cfg));
+        assert!(check_ignore_upgrade("Archer Tower", &cfg));
+        assert!(!check_ignore_upgrade("Multi-Archer Tower", &cfg));
     }
 
     #[test]
     fn walls_and_hero_toggles_ignore_when_disabled() {
         let mut src = xbemod_common::UpgradeConfig::default();
         src.walls.enabled = false;
-        src.heroes.king = true;
+        src.heroes.warden = false;
+        src.heroes.champion = false;
         src.heroes.queen = false;
         let cfg = AutoUpgradeConfig::from(&src);
 
@@ -465,7 +469,6 @@ mod tests {
     fn other_defenses_filters_non_defenses_when_mapped() {
         let mut src = xbemod_common::UpgradeConfig::default();
         src.upgrade_other_defenses = true;
-        src.priority.clear();
         let cfg = AutoUpgradeConfig::from(&src);
 
         let mut cs = vec![

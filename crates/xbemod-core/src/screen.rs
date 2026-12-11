@@ -350,7 +350,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(675, 535, 0x6D, 0xBB, 0x20), // green Send button
                 PixelPoint::rgb(320, 110, 0xFF, 0xFF, 0xFF), // white header anchor
             ],
-            request_window_close: (880, 320, 120, 120),
+            request_window_close: (300, 20, 500, 60),
 
             donate_window: [
                 PixelPoint::todo(0, 0), // TODO: DonateWindow header/border pixel 1
@@ -364,13 +364,13 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(400, 438, 0xFF, 0xFF, 0xFF), // left chat popup white pixel 1
                 PixelPoint::rgb(400, 534, 0xFF, 0xFF, 0xFF), // left chat popup white pixel 2
             ],
-            left_chat_popup_close: (880, 320, 120, 120), // click-away on right side
+            left_chat_popup_close: (300, 20, 500, 60), // click-away on right side
 
             left_chat_popup_gatcha: [
                 PixelPoint::rgb(290, 500, 0xFF, 0xFF, 0xFF), // gacha popup white pixel 1
                 PixelPoint::rgb(540, 500, 0xFF, 0xFF, 0xFF), // gacha popup white pixel 2
             ],
-            left_chat_popup_gatcha_close: (880, 320, 120, 120), // click-away on right side
+            left_chat_popup_gatcha_close: (300, 20, 500, 60), // click-away on right side
 
             globalchat_drawer: [
                 PixelPoint::rgb(660, 375, 0xE6, 0x86, 0x3E), // global chat close button
@@ -450,7 +450,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(275, 555, 0xF9, 0xAE, 0x2B), // find match button
                 PixelPoint::rgb(662, 70, 0x6E, 0x66, 0x5B),  // right border of multiplayer window
             ],
-            multiplayer_window_close: (880, 320, 120, 120), // click away outside right border
+            multiplayer_window_close: (660, 20, 140, 80), // click away outside right border
 
 
             start_attack_window: [

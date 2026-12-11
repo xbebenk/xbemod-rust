@@ -5,8 +5,66 @@ use egui_phosphor::regular as icons;
 use xbemod_common::InputMode;
 
 use crate::app::ConfigApp;
-use crate::theme::{TEXT_MUTED, TEXT_SECONDARY};
+use crate::theme::{DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::widgets;
+
+const KNOWN_UPGRADE_BUILDINGS: &[(&str, &[&str])] = &[
+    ("Town Hall & Core", &[
+        "Town Hall",
+        "Clan Castle",
+        "Laboratory",
+        "Spell Factory",
+        "Dark Spell Factory",
+        "Barracks",
+        "Dark Barracks",
+        "Army Camp",
+        "Workshop",
+        "Blacksmith",
+        "Pet House",
+        "Hero Hall",
+    ]),
+    ("Resources & Storage", &[
+        "Gold Mine",
+        "Elixir Collector",
+        "Dark Elixir Drill",
+        "Gold Storage",
+        "Elixir Storage",
+        "Dark Elixir Storage",
+    ]),
+    ("Defenses", &[
+        "Cannon",
+        "Archer Tower",
+        "Mortar",
+        "Air Defense",
+        "Wizard Tower",
+        "Air Sweeper",
+        "Hidden Tesla",
+        "Bomb Tower",
+        "X-Bow",
+        "Inferno Tower",
+        "Eagle Artillery",
+        "Scattershot",
+        "Builder's Hut",
+        "Spell Tower",
+        "Monolith",
+        "Multi-Archer Tower",
+        "Ricochet Cannon",
+        "Firespitter",
+        "Multi-Gear Tower",
+        "Revenge Tower",
+        "Super Wizard Tower",
+    ]),
+    ("Traps", &[
+        "Bomb",
+        "Spring Trap",
+        "Giant Bomb",
+        "Air Bomb",
+        "Seeking Air Mine",
+        "Skeleton Trap",
+        "Tornado Trap",
+        "Giga Bomb",
+    ]),
+];
 
 impl ConfigApp {
     fn lock_notice_if_running(&self, ui: &mut egui::Ui) {
@@ -28,249 +86,402 @@ impl ConfigApp {
         self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-            self.card_with_icon(
-                ui,
-                icons::SLIDERS,
-                "Auto-Upgrade Controls",
-                Some("Core auto-upgrade behavior, Town Hall level & potions"),
-                |s, ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.enabled,
-                            "Enable Auto-Upgrade",
-                        );
-                        ui.add_space(12.0);
-                        ui.add(
-                            egui::DragValue::new(&mut s.config.upgrade.town_hall_level)
-                                .range(0..=17)
-                                .prefix("TH Level: "),
-                        );
-                        ui.add_space(12.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.chk_rush_th,
-                            "Rush TH",
-                        );
-                        ui.add_space(12.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.hero_priority,
-                            "Hero Priority",
-                        );
-                        ui.add_space(12.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.upgrade_other_defenses,
-                            "Other Defenses",
-                        );
+                ui.columns(2, |cols| {
+                    self.card_upgrade_core(&mut cols[0]);
+                    self.card_upgrade_reserves(&mut cols[1]);
+                    self.card_upgrade_walls(&mut cols[1]);
+                    self.card_upgrade_lab_pets(&mut cols[1]);
+                });
+            });
+        });
+    }
+
+    fn card_upgrade_core(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::SLIDERS,
+            "Auto-Upgrade & Mode",
+            Some("Core auto-upgrade, heroes, ignored buildings & resource filter"),
+            |s, ui| {
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.enabled,
+                    "Enable Auto-Upgrade",
+                );
+                ui.add_space(8.0);
+
+                egui::Grid::new("upgrade_core_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Upgrade Mode").color(TEXT_SECONDARY));
+                        let mode_label = if s.config.upgrade.chk_rush_th {
+                            "Rush TH (Offense & Heroes)"
+                        } else {
+                            "Priority (Balanced)"
+                        };
+                        egui::ComboBox::new("upgrade_mode", "")
+                            .selected_text(mode_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut s.config.upgrade.chk_rush_th,
+                                    false,
+                                    "Priority (Balanced)",
+                                );
+                                ui.selectable_value(
+                                    &mut s.config.upgrade.chk_rush_th,
+                                    true,
+                                    "Rush TH (Offense & Heroes)",
+                                );
+                            });
+                        ui.end_row();
+
+                        ui.label(RichText::new("TH Level").color(TEXT_SECONDARY));
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut s.config.upgrade.town_hall_level)
+                                    .range(0..=17)
+                                    .prefix("TH "),
+                            )
+                            .on_hover_text("Dipakai Builder Apprentice (>= TH9) dan batas Stay at TH (manual sampai deteksi TH otomatis jadi).");
+                            ui.label(
+                                RichText::new("(Apprentice >=9 & Stay TH)")
+                                    .small()
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+                        ui.end_row();
+
+                        ui.label(RichText::new("Stay at TH").color(TEXT_SECONDARY));
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut s.config.upgrade.stay_at_th_level)
+                                    .range(0..=17)
+                                    .prefix("Max TH "),
+                            )
+                            .on_hover_text("Skip upgrade Town Hall jika TH Level >= nilai ini (0 = bebas).");
+                            let cap_txt = if s.config.upgrade.stay_at_th_level == 0 {
+                                "(0 = bebas up TH)"
+                            } else {
+                                "(Skip TH jika >= batas)"
+                            };
+                            ui.label(RichText::new(cap_txt).small().color(TEXT_MUTED));
+                        });
+                        ui.end_row();
                     });
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.use_builder_potion,
-                            "Use Builder Potion",
-                        );
-                        ui.add_space(12.0);
+
+                ui.add_space(4.0);
+                let mode_hint = if s.config.upgrade.chk_rush_th {
+                    "Mode Rush TH: Fokus Hero, Workshop, Blacksmith, Spell Factory, Barracks (skip bangunan Essential lain)."
+                } else {
+                    "Mode Priority: Fokus Lab, Barracks, CC, Pet House, Storage, Army, TH, lalu bangunan Essential."
+                };
+                ui.add(egui::Label::new(RichText::new(mode_hint).small().color(TEXT_MUTED)).wrap());
+
+                ui.add_space(8.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.hero_priority,
+                    "Hero Priority",
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Dahulukan upgrade Hero di atas bangunan biasa.")
+                            .small()
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(6.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.upgrade_other_defenses,
+                    "Other Defenses",
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Prioritaskan defense (Cannon, Archer Tower, Mortar, X-Bow, Inferno, dll) di atas bangunan biasa.")
+                            .small()
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(6.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.use_builder_potion,
+                    "Use Builder Potion",
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Aktifkan Builder Potion jika 0 builder bebas & sisa waktu upgrade tercepat > 1 hari.")
+                            .small()
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Hero Books").size(12.5).strong().color(TEXT_SECONDARY));
+                    ui.label(RichText::new("(Belum bisa dipakai)").small().color(TEXT_MUTED));
+                });
+                ui.add_space(4.0);
+                ui.add_enabled_ui(false, |ui| {
+                    ui.horizontal(|ui| {
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.upgrade.use_hero_books,
                             "Use Hero Books",
                         );
                         ui.add_space(12.0);
-                        ui.add_enabled(
-                            s.config.upgrade.use_hero_books,
+                        ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.hero_min_upgrade_days)
                                 .range(0..=30)
-                                .prefix("Hero Min Days: "),
+                                .prefix("Min Days: "),
                         );
                     });
-                },
-            );
+                });
 
-            self.card_with_icon(
-                ui,
-                icons::SHIELD,
-                "Builder Reserves & Resource Limits",
-                Some("Minimum resources to keep & builder reserve rules"),
-                |s, ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.upgrade_wall_save_builder,
-                            "Save Builder for Walls",
-                        );
-                        ui.add_space(12.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.use_wall_reserve_builder,
-                            "Use Wall Reserve Builder",
-                        );
-                        ui.add_space(12.0);
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Ignored Upgrades (Exact CoC Building)")
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_SECONDARY),
+                );
+                ui.add_space(4.0);
+                let picker = s
+                    .list_drafts
+                    .entry("ignored_upgrades_picker".to_string())
+                    .or_insert_with(|| "Mortar".to_string());
+
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_source("ignored_building_picker")
+                        .selected_text(picker.as_str())
+                        .show_ui(ui, |ui| {
+                            for (cat, items) in KNOWN_UPGRADE_BUILDINGS {
+                                ui.label(RichText::new(*cat).small().strong().color(TEXT_MUTED));
+                                for &b in *items {
+                                    ui.selectable_value(picker, b.to_string(), b);
+                                }
+                                ui.separator();
+                            }
+                        });
+                    let already = s
+                        .config
+                        .upgrade
+                        .ignored_upgrades
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(picker));
+                    if ui
+                        .add_enabled(!already, egui::Button::new(format!("{}  Add", icons::PLUS)))
+                        .clicked()
+                    {
+                        s.config.upgrade.ignored_upgrades.push(picker.clone());
+                    }
+                    if !s.config.upgrade.ignored_upgrades.is_empty()
+                        && ui
+                            .button(RichText::new("Clear").color(DANGER))
+                            .clicked()
+                    {
+                        s.config.upgrade.ignored_upgrades.clear();
+                    }
+                });
+
+                ui.add_space(6.0);
+                if s.config.upgrade.ignored_upgrades.is_empty() {
+                    ui.label(RichText::new("No buildings ignored.").italics().color(TEXT_MUTED));
+                } else {
+                    let mut remove_idx: Option<usize> = None;
+                    for (i, item) in s.config.upgrade.ignored_upgrades.iter().enumerate() {
+                        ui.push_id(("ignored_row", i), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("#{:<2}", i + 1))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+                                ui.label(RichText::new(item).color(TEXT_PRIMARY));
+                                if ui
+                                    .button(RichText::new(icons::TRASH).color(DANGER))
+                                    .on_hover_text("Remove")
+                                    .clicked()
+                                {
+                                    remove_idx = Some(i);
+                                }
+                            });
+                        });
+                    }
+                    if let Some(i) = remove_idx {
+                        s.config.upgrade.ignored_upgrades.remove(i);
+                    }
+                }
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Heroes (Disable untuk skip)")
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_SECONDARY),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    widgets::toggle_switch(ui, &mut s.config.upgrade.heroes.king, "Barbarian King");
+                    ui.add_space(12.0);
+                    widgets::toggle_switch(ui, &mut s.config.upgrade.heroes.queen, "Archer Queen");
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    widgets::toggle_switch(ui, &mut s.config.upgrade.heroes.warden, "Grand Warden");
+                    ui.add_space(12.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.upgrade.heroes.champion,
+                        "Royal Champion",
+                    );
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Ignore Resource")
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_SECONDARY),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    widgets::toggle_switch(ui, &mut s.config.upgrade.ignore_gold, "Ignore Gold");
+                    ui.add_space(12.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.upgrade.ignore_elixir,
+                        "Ignore Elixir",
+                    );
+                    ui.add_space(12.0);
+                    widgets::toggle_switch(ui, &mut s.config.upgrade.ignore_dark, "Ignore Dark");
+                });
+            },
+        );
+    }
+
+    fn card_upgrade_reserves(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::SHIELD,
+            "Builder Reserves & Min Resources",
+            Some("Hero builder reserve & regular building resource floor"),
+            |s, ui| {
+                egui::Grid::new("upgrade_reserves_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Hero Reserved").color(TEXT_SECONDARY));
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.hero_reserved_builder)
                                 .range(0..=6)
-                                .prefix("Hero Reserved: "),
+                                .suffix(" builder"),
                         );
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
+                        ui.end_row();
+
+                        ui.label(RichText::new("Min Gold").color(TEXT_SECONDARY));
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.smart_min_gold)
                                 .range(0..=50_000_000)
-                                .speed(10_000.0)
-                                .prefix("Min Gold: "),
+                                .speed(10_000.0),
                         );
-                        ui.add_space(8.0);
+                        ui.end_row();
+
+                        ui.label(RichText::new("Min Elixir").color(TEXT_SECONDARY));
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.smart_min_elixir)
                                 .range(0..=50_000_000)
-                                .speed(10_000.0)
-                                .prefix("Min Elixir: "),
+                                .speed(10_000.0),
                         );
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::DragValue::new(&mut s.config.upgrade.smart_min_dark)
-                                .range(0..=1_000_000)
-                                .speed(1_000.0)
-                                .prefix("Min Dark: "),
-                        );
+                        ui.end_row();
                     });
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.ignore_gold,
-                            "Ignore Gold",
-                        );
-                        ui.add_space(12.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.ignore_elixir,
-                            "Ignore Elixir",
-                        );
-                        ui.add_space(12.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.ignore_dark,
-                            "Ignore Dark",
-                        );
-                    });
-                },
-            );
 
-            self.card_with_icon(
-                ui,
-                icons::HAMMER,
-                "Ignored Upgrades",
-                Some("Buildings or hero keywords to skip"),
-                |s, ui| {
-                    widgets::string_list_editor(
-                        ui,
-                        "ignored_upgrades",
-                        &mut s.config.upgrade.ignored_upgrades,
-                        &mut s.list_drafts,
-                        "Keyword (e.g. Wall, Mortar, Queen)",
-                        &["Wall", "Barbarian", "Queen", "Warden", "Champion", "Collector", "Mine"],
-                    );
-                },
-            );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Min Gold/Elixir berlaku untuk bangunan biasa (bypass: Town Hall, Heroes, Barracks, Laboratory).",
+                        )
+                        .small()
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+            },
+        );
+    }
 
-            self.card_with_icon(
-                ui,
-                icons::HAMMER,
-                "Building Priority Order",
-                Some("Top-to-bottom upgrade preference"),
-                |s, ui| {
-                    widgets::string_list_editor(
-                        ui,
-                        "upgrade_priority",
-                        &mut s.config.upgrade.priority,
-                        &mut s.list_drafts,
-                        "Building name (e.g. TownHall)",
-                        &[
-                            "TownHall",
-                            "ClanCastle",
-                            "Laboratory",
-                            "EagleArtillery",
-                            "InfernoTower",
-                            "XBow",
-                            "AirDefense",
-                        ],
-                    );
-                },
-            );
-
-            self.card_with_icon(
-                ui,
-                icons::USER,
-                "Heroes",
-                Some("Enable automatic hero upgrades"),
-                |s, ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.heroes.king,
-                            "Barbarian King",
-                        );
-                        ui.add_space(12.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.heroes.queen,
-                            "Archer Queen",
-                        );
-                        ui.add_space(12.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.heroes.warden,
-                            "Grand Warden",
-                        );
-                        ui.add_space(12.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.heroes.champion,
-                            "Royal Champion",
-                        );
-                    });
-                },
-            );
-
-            self.card_with_icon(
-                ui,
-                icons::SHIELD,
-                "Walls",
-                Some("Spend excess resources on walls"),
-                |s, ui| {
+    fn card_upgrade_walls(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::SHIELD,
+            "Wall Upgrade",
+            Some("Wall auto-upgrade & builder reserve rules"),
+            |s, ui| {
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.walls.enabled,
+                    "Auto-upgrade Walls",
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.upgrade_wall_save_builder,
+                    "Save 1 Builder for Walls",
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.use_wall_reserve_builder,
+                    "Use Wall Reserve Builder",
+                );
+                ui.add_space(6.0);
+                ui.add_enabled_ui(false, |ui| {
                     ui.horizontal(|ui| {
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.upgrade.walls.enabled,
-                            "Auto-upgrade Walls",
-                        );
-                        ui.add_space(12.0);
-                        ui.add_enabled(
-                            s.config.upgrade.walls.enabled,
+                        ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.walls.max_level)
-                                .range(1..=17)
+                                .range(1..=20)
                                 .prefix("Max Level: "),
                         );
+                        ui.label(
+                            RichText::new("(Perlu deteksi TH sendiri)").small().color(TEXT_MUTED),
+                        );
                     });
-                },
-            );
+                });
+            },
+        );
+    }
 
-            self.card_with_icon(
-                ui,
-                icons::LIGHTNING,
-                "Laboratory",
-                Some("Troop & spell research queue"),
-                |s, ui| {
+    fn card_upgrade_lab_pets(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::LIGHTNING,
+            "Laboratory & Pet House",
+            Some("Belum siap / Coming soon"),
+            |s, ui| {
+                ui.add_enabled_ui(false, |ui| {
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.upgrade.lab.enabled,
                         "Auto-upgrade Lab",
                     );
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     ui.label(RichText::new("Lab Priority Order").color(TEXT_SECONDARY));
                     widgets::string_list_editor(
                         ui,
@@ -280,44 +491,45 @@ impl ConfigApp {
                         "Troop / Spell name",
                         &["Barbarian", "Archer", "Balloon", "Dragon", "Lightning"],
                     );
-                },
-            );
 
-            self.card_with_icon(
-                ui,
-                icons::SPARKLE,
-                "Pet House",
-                None,
-                |s, ui| {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.upgrade.pet_house.enabled,
                         "Auto-upgrade Pets",
                     );
-                },
-            );
-            });
-        });
+                });
+            },
+        );
     }
-
     pub(crate) fn attack_search_tab(&mut self, ui: &mut egui::Ui) {
         let locked = self.running;
         self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-                self.settings_attack(ui);
-                self.settings_search(ui);
+                ui.columns(2, |cols| {
+                    self.card_halt_attack(&mut cols[0]);
+                    self.card_strategy_army(&mut cols[1]);
+                });
+                ui.columns(2, |cols| {
+                    self.card_search_filters(&mut cols[0]);
+                    self.card_end_battle(&mut cols[1]);
+                });
             });
         });
     }
 
-    pub(crate) fn donate_scheduler_tab(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn donate_tab(&mut self, ui: &mut egui::Ui) {
         let locked = self.running;
         self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-                self.settings_donate(ui);
-                self.settings_scheduler(ui);
+                ui.columns(2, |cols| {
+                    self.card_request_cc(&mut cols[0]);
+                    self.card_donate_cc(&mut cols[1]);
+                });
             });
         });
     }
@@ -638,36 +850,130 @@ impl ConfigApp {
         );
     }
 
-    fn settings_attack(&mut self, ui: &mut egui::Ui) {
+    fn card_halt_attack(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::SHIELD,
+            "Halt Attack (Storage Full)",
+            Some("Stop/skip when own resource bars are full"),
+            |s, ui| {
+                use xbemod_common::{HaltAttackAction, HaltAttackWhen};
+
+                let when_label = |w: HaltAttackWhen| match w {
+                    HaltAttackWhen::Disabled => "Disabled (Never halt)",
+                    HaltAttackWhen::GoldFull => "Gold Full",
+                    HaltAttackWhen::ElixirFull => "Elixir Full",
+                    HaltAttackWhen::DarkFull => "Dark Elixir Full",
+                    HaltAttackWhen::GoldAndElixirFull => "Gold & Elixir Full",
+                    HaltAttackWhen::AllFull => "All Storage Full",
+                    HaltAttackWhen::AnyFull => "Any Storage Full",
+                };
+                let active = s.config.search.halt_attack_when != HaltAttackWhen::Disabled;
+                let action_label = |a: HaltAttackAction| match a {
+                    HaltAttackAction::SkipAttack => "Skip Attack (continue other tasks)",
+                    HaltAttackAction::ExcludeFromSwitch => {
+                        "Exclude Account from Switch (multi-account)"
+                    }
+                    HaltAttackAction::StopBot => "Stop Bot (single-account only)",
+                };
+
+                egui::Grid::new("halt_attack_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Halt Attack If").color(TEXT_SECONDARY));
+                        egui::ComboBox::new("halt_attack_when", "")
+                            .selected_text(when_label(s.config.search.halt_attack_when))
+                            .show_ui(ui, |ui| {
+                                for opt in [
+                                    HaltAttackWhen::Disabled,
+                                    HaltAttackWhen::GoldFull,
+                                    HaltAttackWhen::ElixirFull,
+                                    HaltAttackWhen::DarkFull,
+                                    HaltAttackWhen::GoldAndElixirFull,
+                                    HaltAttackWhen::AllFull,
+                                    HaltAttackWhen::AnyFull,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut s.config.search.halt_attack_when,
+                                        opt,
+                                        when_label(opt),
+                                    );
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label(RichText::new("When Full").color(TEXT_SECONDARY));
+                        ui.add_enabled_ui(active, |ui| {
+                            egui::ComboBox::new("halt_attack_action", "")
+                                .selected_text(action_label(s.config.search.halt_attack_action))
+                                .show_ui(ui, |ui| {
+                                    for act in [
+                                        HaltAttackAction::SkipAttack,
+                                        HaltAttackAction::ExcludeFromSwitch,
+                                        HaltAttackAction::StopBot,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut s.config.search.halt_attack_action,
+                                            act,
+                                            action_label(act),
+                                        );
+                                    }
+                                });
+                        });
+                        ui.end_row();
+                    });
+
+                ui.add_space(6.0);
+                ui.add_enabled_ui(active, |ui| {
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.search.skip_collect_when_full,
+                        "Skip Collect Resources when storage is full",
+                    );
+                });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "If Auto-Upgrade is enabled, upgrades run first before halting. Calibrate via Vision Tester -> Test Main Storage.",
+                        )
+                        .small()
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+            },
+        );
+    }
+
+    fn card_strategy_army(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::SWORD,
-            "Strategy",
-            Some("Attack algorithm & CSV script"),
+            "Strategy & Army",
+            Some("Attack algorithm, SmartZap & saved army"),
             |s, ui| {
-                egui::ComboBox::new("attack_strategy", "Strategy")
-                    .selected_text(&s.config.attack.strategy)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut s.config.attack.strategy,
-                            "SmartFarm".to_string(),
-                            "Smart Farm",
-                        );
-                        ui.selectable_value(
-                            &mut s.config.attack.strategy,
-                            "CSV".to_string(),
-                            "CSV Attack",
-                        );
-                        ui.selectable_value(
-                            &mut s.config.attack.strategy,
-                            "RedArea".to_string(),
-                            "Red Area",
-                        );
-                        ui.selectable_value(
-                            &mut s.config.attack.strategy,
-                            "SmartZap".to_string(),
-                            "Smart Zap",
-                        );
+                egui::Grid::new("attack_strategy_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Strategy").color(TEXT_SECONDARY));
+                        egui::ComboBox::new("attack_strategy", "")
+                            .selected_text(&s.config.attack.strategy)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut s.config.attack.strategy,
+                                    "SmartFarm".to_string(),
+                                    "Smart Farm",
+                                );
+                                ui.selectable_value(
+                                    &mut s.config.attack.strategy,
+                                    "CSV".to_string(),
+                                    "CSV Attack",
+                                );
+                            });
+                        ui.end_row();
                     });
 
                 ui.add_space(6.0);
@@ -675,62 +981,152 @@ impl ConfigApp {
                     ui,
                     "CSV File:",
                     &mut s.config.attack.csv_file,
-                    "Path to CSV attack script (when strategy == CSV)",
+                    "Path to CSV script (strategy == CSV)",
                 );
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.attack.smart_zap,
+                    "SmartZap (46-49% Lightning rescue)",
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Zaps low-HP targets at 0 stars (46-49%) to push 50% 1-star win.",
+                        )
+                        .small()
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.attack.use_saved_army,
+                    "Use Saved Army (placeholder)",
+                );
+                ui.add_space(6.0);
+                ui.add_enabled_ui(s.config.attack.use_saved_army, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Army Slot:").color(TEXT_SECONDARY));
+                        egui::ComboBox::from_id_source("saved_army_slot")
+                            .selected_text(format!("Army {}", s.config.attack.saved_army_slot))
+                            .show_ui(ui, |ui| {
+                                for slot in 1u8..=3 {
+                                    ui.selectable_value(
+                                        &mut s.config.attack.saved_army_slot,
+                                        slot,
+                                        format!("Army {}", slot),
+                                    );
+                                }
+                            });
+                    });
+                });
             },
         );
+    }
 
+    fn card_search_filters(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
-            icons::USER,
-            "Troop Composition",
-            None,
+            icons::MAGNIFYING_GLASS,
+            "Village Search & Filters",
+            Some("Search, loot/TH filters & dead base"),
             |s, ui| {
-                widgets::map_u32_editor(
-                    ui,
-                    "attack_troops",
-                    &mut s.config.attack.troop_composition,
-                    &mut s.list_drafts,
-                    &mut s.map_u32_drafts,
-                    "Troop name (e.g. Barbarian)",
+                widgets::toggle_switch(ui, &mut s.config.search.enabled, "Search Enabled");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Max searches:").color(TEXT_SECONDARY));
+                    ui.add(
+                        egui::DragValue::new(&mut s.config.search.max_searches)
+                            .range(1..=500),
+                    );
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Attacks/cycle:").color(TEXT_SECONDARY));
+                    ui.add(
+                        egui::DragValue::new(&mut s.config.search.attacks_per_cycle)
+                            .range(1..=10)
+                            .suffix("x"),
+                    );
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Resource Filters")
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_SECONDARY),
                 );
+                ui.add_space(4.0);
+
+                egui::Grid::new("search_filters_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Min Gold").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.search.filters.min_gold)
+                                .speed(1000.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(RichText::new("Min Elixir").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.search.filters.min_elixir)
+                                .speed(1000.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(RichText::new("Min Dark Elixir").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.search.filters.min_dark_elixir)
+                                .speed(50.0),
+                        );
+                        ui.end_row();
+                    });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Dead Base Detection")
+                            .size(12.5)
+                            .strong()
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.label(RichText::new("(Belum siap / Coming soon)").small().color(TEXT_MUTED));
+                });
+                ui.add_space(4.0);
+                ui.add_enabled_ui(false, |ui| {
+                    s.config.search.dead_base.enabled = false;
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.search.dead_base.enabled,
+                        "Dead Base Detection Enabled",
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::DragValue::new(&mut s.config.search.dead_base.elixir_threshold_k)
+                            .prefix("Elixir Threshold: ")
+                            .suffix("k"),
+                    );
+                });
             },
         );
+    }
 
-        self.card_with_icon(
-            ui,
-            icons::LIGHTNING,
-            "Spell Usage",
-            None,
-            |s, ui| {
-                widgets::map_bool_editor(
-                    ui,
-                    "attack_spells",
-                    &mut s.config.attack.spell_usage,
-                    &mut s.list_drafts,
-                    &mut s.map_bool_drafts,
-                    "Spell name (e.g. Lightning)",
-                );
-            },
-        );
-
-        self.card_with_icon(
-            ui,
-            icons::SHIELD,
-            "Hero Usage",
-            None,
-            |s, ui| {
-                widgets::map_bool_editor(
-                    ui,
-                    "attack_heroes",
-                    &mut s.config.attack.hero_usage,
-                    &mut s.list_drafts,
-                    &mut s.map_bool_drafts,
-                    "Hero name (e.g. King)",
-                );
-            },
-        );
-
+    fn card_end_battle(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::CLOCK,
@@ -750,7 +1146,7 @@ impl ConfigApp {
                         &mut eb.stop_on_no_loot_change,
                         "Stop on no loot change",
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(8.0);
                     ui.add_enabled(
                         eb.stop_on_no_loot_change,
                         egui::DragValue::new(&mut eb.no_loot_change_secs)
@@ -760,17 +1156,15 @@ impl ConfigApp {
                     );
                 });
                 ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    widgets::toggle_switch(ui, &mut eb.stop_on_one_star, "Stop at 1 Star");
-                    ui.add_space(12.0);
-                    widgets::toggle_switch(ui, &mut eb.stop_on_two_stars, "Stop at 2 Stars");
-                    ui.add_space(12.0);
-                    widgets::toggle_switch(
-                        ui,
-                        &mut eb.stop_when_storage_full,
-                        "Stop when own storage full",
-                    );
-                });
+                widgets::toggle_switch(ui, &mut eb.stop_on_one_star, "Stop at 1 Star");
+                ui.add_space(4.0);
+                widgets::toggle_switch(ui, &mut eb.stop_on_two_stars, "Stop at 2 Stars");
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut eb.stop_when_storage_full,
+                    "Stop when own storage full",
+                );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     widgets::toggle_switch(ui, &mut eb.stop_on_pct_above, "Stop on % >=");
@@ -781,7 +1175,9 @@ impl ConfigApp {
                             .range(1..=100)
                             .suffix("%"),
                     );
-                    ui.add_space(16.0);
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
                     widgets::toggle_switch(
                         ui,
                         &mut eb.stop_on_pct_no_change,
@@ -796,355 +1192,107 @@ impl ConfigApp {
                             .suffix(" s"),
                     );
                 });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Note: Loot 0 & No Loot Change work immediately. Stars, %, and Storage Full activate once their pixels/ROI are calibrated in roi.rs.",
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Note: Loot 0 & No Loot Change work immediately. Stars, %, and Storage Full activate once calibrated in roi.rs.",
+                        )
+                        .size(11.5)
+                        .italics()
+                        .color(TEXT_MUTED),
                     )
-                    .size(11.5)
-                    .italics()
-                    .color(TEXT_MUTED),
+                    .wrap(),
                 );
             },
         );
     }
 
-    fn settings_search(&mut self, ui: &mut egui::Ui) {
-        self.card_with_icon(
-            ui,
-            icons::MAGNIFYING_GLASS,
-            "Village Search",
-            None,
-            |s, ui| {
-                widgets::toggle_switch(ui, &mut s.config.search.enabled, "Search Enabled");
-                ui.add_space(4.0);
-                widgets::toggle_switch(
-                    ui,
-                    &mut s.config.search.next_button_search,
-                    "Click Next continuously while searching",
-                );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("Attacks per cycle:");
-                    ui.add(
-                        egui::DragValue::new(&mut s.config.search.attacks_per_cycle)
-                            .range(1..=10)
-                            .suffix("x"),
-                    );
-                });
-            },
-        );
-
-        self.card_with_icon(
-            ui,
-            icons::SLIDERS,
-            "Resource & Town Hall Filters",
-            Some("Minimum loot & TH range"),
-            |s, ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut s.config.search.filters.min_gold)
-                            .speed(1000.0)
-                            .prefix("Min Gold: "),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut s.config.search.filters.min_elixir)
-                            .speed(1000.0)
-                            .prefix("Min Elixir: "),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut s.config.search.filters.min_dark_elixir)
-                            .speed(50.0)
-                            .prefix("Min Dark Elixir: "),
-                    );
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let min_resp = ui.add(
-                        egui::DragValue::new(&mut s.config.search.filters.min_th)
-                            .range(1..=17)
-                            .prefix("Min TH: "),
-                    );
-                    let max_resp = ui.add(
-                        egui::DragValue::new(&mut s.config.search.filters.max_th)
-                            .range(1..=17)
-                            .prefix("Max TH: "),
-                    );
-                    if min_resp.changed()
-                        && s.config.search.filters.min_th > s.config.search.filters.max_th
-                    {
-                        s.config.search.filters.max_th = s.config.search.filters.min_th;
-                    }
-                    if max_resp.changed()
-                        && s.config.search.filters.max_th < s.config.search.filters.min_th
-                    {
-                        s.config.search.filters.min_th = s.config.search.filters.max_th;
-                    }
-                });
-            },
-        );
-
-        self.card_with_icon(
-            ui,
-            icons::EYE,
-            "Dead Base Detection",
-            None,
-            |s, ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle_switch(
-                        ui,
-                        &mut s.config.search.dead_base.enabled,
-                        "Dead Base Detection Enabled",
-                    );
-                    ui.add_space(12.0);
-                    ui.add_enabled(
-                        s.config.search.dead_base.enabled,
-                        egui::DragValue::new(&mut s.config.search.dead_base.elixir_threshold_k)
-                            .prefix("Elixir Threshold: ")
-                            .suffix("k"),
-                    );
-                });
-            },
-        );
-
+    fn card_request_cc(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::SHIELD,
-            "Halt Attack (Storage Full)",
-            Some("Stop/skip attacking when own home-village resource bars are full"),
+            "Request Clan Castle",
+            Some("Automatic CC troop request"),
             |s, ui| {
-                use xbemod_common::{HaltAttackAction, HaltAttackWhen};
-
-                let when_label = |w: HaltAttackWhen| match w {
-                    HaltAttackWhen::Disabled => "Disabled (Never halt)",
-                    HaltAttackWhen::GoldFull => "Gold Full",
-                    HaltAttackWhen::ElixirFull => "Elixir Full",
-                    HaltAttackWhen::DarkFull => "Dark Elixir Full",
-                    HaltAttackWhen::GoldAndElixirFull => "Gold & Elixir Full",
-                    HaltAttackWhen::AllFull => "All Storage Full",
-                    HaltAttackWhen::AnyFull => "Any Storage Full",
-                };
-                egui::ComboBox::new("halt_attack_when", "Halt Attack If")
-                    .selected_text(when_label(s.config.search.halt_attack_when))
-                    .show_ui(ui, |ui| {
-                        for opt in [
-                            HaltAttackWhen::Disabled,
-                            HaltAttackWhen::GoldFull,
-                            HaltAttackWhen::ElixirFull,
-                            HaltAttackWhen::DarkFull,
-                            HaltAttackWhen::GoldAndElixirFull,
-                            HaltAttackWhen::AllFull,
-                            HaltAttackWhen::AnyFull,
-                        ] {
-                            ui.selectable_value(
-                                &mut s.config.search.halt_attack_when,
-                                opt,
-                                when_label(opt),
-                            );
-                        }
-                    });
-
-                ui.add_space(6.0);
-                let active = s.config.search.halt_attack_when != HaltAttackWhen::Disabled;
-                let action_label = |a: HaltAttackAction| match a {
-                    HaltAttackAction::SkipAttack => "Skip Attack (continue other tasks)",
-                    HaltAttackAction::ExcludeFromSwitch => {
-                        "Exclude Account from Switch (multi-account)"
-                    }
-                    HaltAttackAction::StopBot => "Stop Bot (single-account only)",
-                };
-                ui.add_enabled_ui(active, |ui| {
-                    egui::ComboBox::new("halt_attack_action", "When Full Action")
-                        .selected_text(action_label(s.config.search.halt_attack_action))
-                        .show_ui(ui, |ui| {
-                            for act in [
-                                HaltAttackAction::SkipAttack,
-                                HaltAttackAction::ExcludeFromSwitch,
-                                HaltAttackAction::StopBot,
-                            ] {
-                                ui.selectable_value(
-                                    &mut s.config.search.halt_attack_action,
-                                    act,
-                                    action_label(act),
-                                );
-                            }
-                        });
-                    ui.add_space(6.0);
-                    widgets::toggle_switch(
-                        ui,
-                        &mut s.config.search.skip_collect_when_full,
-                        "Skip Collect Resources when storage is full",
-                    );
-                });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "If Auto-Upgrade is enabled, upgrades run first before halting. Calibrate bars via Vision Tester -> Test Main Storage.",
-                    )
-                    .small()
-                    .color(TEXT_SECONDARY),
-                );
-            },
-        );
-    }
-
-    fn settings_donate(&mut self, ui: &mut egui::Ui) {
-        self.card_with_icon(ui, icons::SHIELD, "Request Clan Castle", None, |s, ui| {
-            ui.horizontal(|ui| {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.donate.request_enabled,
                     "Enable Request CC",
                 );
-                ui.add_space(12.0);
-                ui.add_enabled(
-                    s.config.donate.request_enabled,
-                    egui::DragValue::new(&mut s.config.donate.request_interval_secs)
-                        .range(30..=3600)
-                        .suffix("s interval"),
-                );
-            });
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Request text & composition editor will be added later; currently sends active CC request.")
-                    .small()
-                    .color(TEXT_SECONDARY),
-            );
-            ui.add_space(6.0);
-            widgets::string_list_editor(
-                ui,
-                "donate_request",
-                &mut s.config.donate.request_troops,
-                &mut s.list_drafts,
-                "Troop name",
-                &["Balloon", "Dragon", "ElectroDragon", "Yeti"],
-            );
-        });
-
-        self.card_with_icon(
-            ui,
-            icons::USER,
-            "Donate Clan Castle (Quick Always)",
-            None,
-            |s, ui| {
-                widgets::toggle_switch(
-                    ui,
-                    &mut s.config.donate.donate_enabled,
-                    "Enable Donate CC (always quick donate until full)",
-                );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    widgets::toggle_switch(
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.add_enabled_ui(false, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Interval:").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.donate.request_interval_secs)
+                                .range(30..=3600)
+                                .suffix(" s"),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Request composition editor belum aktif; saat ini mengirim request CC aktif.",
+                            )
+                            .small()
+                            .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    widgets::string_list_editor(
                         ui,
-                        &mut s.config.donate.donate_only_on_chat_badge,
-                        "Only open chat when red badge detected",
-                    );
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("Fallback:").color(TEXT_SECONDARY));
-                    ui.add(
-                        egui::DragValue::new(&mut s.config.donate.donate_interval_secs)
-                            .range(15..=600)
-                            .suffix("s"),
-                    );
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Scrolls:").color(TEXT_SECONDARY));
-                    ui.add(
-                        egui::DragValue::new(&mut s.config.donate.max_chat_scrolls)
-                            .range(0..=5),
+                        "donate_request",
+                        &mut s.config.donate.request_troops,
+                        &mut s.list_drafts,
+                        "Troop name",
+                        &["Balloon", "Dragon", "ElectroDragon", "Yeti"],
                     );
                 });
-                ui.add_space(8.0);
-                ui.label(RichText::new("Donate Troops Priority").color(TEXT_SECONDARY));
-                widgets::string_list_editor(
-                    ui,
-                    "donate_troops",
-                    &mut s.config.donate.donate_troops,
-                    &mut s.list_drafts,
-                    "Troop template stem",
-                    &[
-                        "Archer",
-                        "Barbarian",
-                        "Balloon",
-                        "Dragon",
-                        "ElectroDragon",
-                        "Yeti",
-                        "Wizard",
-                    ],
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new("Donate Spells Priority").color(TEXT_SECONDARY));
-                widgets::string_list_editor(
-                    ui,
-                    "donate_spells",
-                    &mut s.config.donate.donate_spells,
-                    &mut s.list_drafts,
-                    "Spell template stem",
-                    &["Rage", "Freeze", "Poison", "Lightning", "Healing"],
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new("Donate Sieges Priority").color(TEXT_SECONDARY));
-                widgets::string_list_editor(
-                    ui,
-                    "donate_sieges",
-                    &mut s.config.donate.donate_sieges,
-                    &mut s.list_drafts,
-                    "Siege template stem",
-                    &[
-                        "StoneSlammer",
-                        "SiegeBarracks",
-                        "LogLauncher",
-                        "BattleBlimp",
-                        "WallWrecker",
-                    ],
-                );
             },
         );
     }
 
-    fn settings_scheduler(&mut self, ui: &mut egui::Ui) {
+    fn card_donate_cc(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
-            icons::CLOCK,
-            "Boosts & Periodic Tasks",
-            None,
+            icons::USER,
+            "Donate Clan Castle",
+            Some("Quick donate when chat badge detected or alongside Request CC"),
             |s, ui| {
                 widgets::toggle_switch(
                     ui,
-                    &mut s.config.scheduler.boost_barracks,
-                    "Boost Barracks",
+                    &mut s.config.donate.donate_enabled,
+                    "Enable Donate",
                 );
-                ui.add_space(4.0);
-                widgets::toggle_switch(ui, &mut s.config.scheduler.boost_heroes, "Boost Heroes");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Min Elixir to Donate:").color(TEXT_SECONDARY));
+                    ui.add_enabled(
+                        s.config.donate.donate_enabled,
+                        egui::DragValue::new(&mut s.config.donate.min_elixir_to_donate)
+                            .range(0..=50_000_000)
+                            .speed(10_000.0),
+                    );
+                    if s.config.donate.min_elixir_to_donate == 0 {
+                        ui.label(RichText::new("(0 = no limit)").small().color(TEXT_MUTED));
+                    }
+                });
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    widgets::toggle_switch(
-                        ui,
-                        &mut s.config.scheduler.clock_tower,
-                        "Clock Tower Boost",
-                    );
-                    ui.add_space(12.0);
-                    ui.add_enabled(
-                        s.config.scheduler.clock_tower,
-                        egui::DragValue::new(&mut s.config.scheduler.clock_tower_interval_hours)
-                            .range(1..=168)
-                            .prefix("Interval: ")
-                            .suffix(" h"),
-                    );
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    widgets::toggle_switch(ui, &mut s.config.scheduler.shield_check, "Shield Check");
-                    ui.add_space(12.0);
-                    ui.add_enabled(
-                        s.config.scheduler.shield_check,
-                        egui::DragValue::new(
-                            &mut s.config.scheduler.shield_check_interval_minutes,
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Cek badge merah di MainScreen tanpa cooldown; jika ada badge, donate dulu baru request. Scroll chat otomatis pakai tombol scroll.",
                         )
-                        .range(1..=1440)
-                        .prefix("Interval: ")
-                        .suffix(" min"),
-                    );
-                });
+                        .small()
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
             },
         );
     }

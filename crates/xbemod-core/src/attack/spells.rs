@@ -899,7 +899,7 @@ pub async fn step_mid_battle_spells(
     }
 
     // 5. Emergency 46-49% Lightning rescue (if 0 stars & loot stagnant >= 6s or no troops left)
-    if stars == 0 {
+    if bot.config.attack.smart_zap && stars == 0 {
         if let Some(pct) = cur_pct {
             if (46..=49).contains(&pct) {
                 if let Some(l_idx) = find_spell_slot_idx(bar, SpellKind::Lightning) {

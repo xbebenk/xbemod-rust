@@ -166,8 +166,6 @@ pub struct ConfigApp {
     pub config_status: String,
     pub config_status_err: bool,
     pub(crate) list_drafts: HashMap<String, String>,
-    pub(crate) map_u32_drafts: HashMap<String, u32>,
-    pub(crate) map_bool_drafts: HashMap<String, bool>,
     pub(crate) bot_telemetry: Option<Arc<Mutex<BotTelemetry>>>,
     preview_texture: Option<egui::TextureHandle>,
     preview_seq: u64,
@@ -175,6 +173,7 @@ pub struct ConfigApp {
     idle_adb_serial: String,
     preview_dirty: bool,
     last_attack_report: Option<xbemod_core::SessionLootReport>,
+    last_village_report: Option<xbemod_core::village::report::VillageReport>,
     last_session_elapsed_secs: u64,
     attack_report_filter_account: Option<u32>,
     rt: tokio::runtime::Runtime,
@@ -237,9 +236,9 @@ const NAV: &[NavItem] = &[
     },
     NavItem {
         section: None,
-        icon: icons::CLOCK,
-        title: "Donate & Boosts",
-        subtitle: "Clan Castle donation rules and scheduled periodic tasks",
+        icon: icons::SHIELD,
+        title: "Donate",
+        subtitle: "Clan Castle request & quick donate rules",
     },
     NavItem {
         section: Some("SYSTEM"),
@@ -311,8 +310,6 @@ impl ConfigApp {
             config_status: String::new(),
             config_status_err: false,
             list_drafts: HashMap::new(),
-            map_u32_drafts: HashMap::new(),
-            map_bool_drafts: HashMap::new(),
             bot_telemetry: None,
             preview_texture: None,
             preview_seq: 0,
@@ -320,6 +317,7 @@ impl ConfigApp {
             idle_adb_serial: String::new(),
             preview_dirty: false,
             last_attack_report: None,
+            last_village_report: None,
             last_session_elapsed_secs: 0,
             attack_report_filter_account: None,
             rt: tokio::runtime::Runtime::new().expect("failed to build tokio runtime"),
@@ -876,7 +874,7 @@ impl eframe::App for ConfigApp {
                     4 => self.village_tab(ui),
                     5 => self.attack_search_tab(ui),
                     6 => self.upgrades_tab(ui),
-                    7 => self.donate_scheduler_tab(ui),
+                    7 => self.donate_tab(ui),
                     8 => self.general_accounts_tab(ui),
                     9 => self.card_with_icon(
                         ui,
@@ -956,11 +954,17 @@ impl ConfigApp {
         let running = self.running;
         let paused = self.paused;
 
-        let telemetry = self
-            .bot_telemetry
-            .as_ref()
-            .and_then(|arc| arc.lock().ok())
-            .map(|t| (t.active_account, t.account_index, t.account_total, t.adb_serial.clone(), t.step_label.clone()));
+        let (telemetry, live_vr) = match self.bot_telemetry.as_ref().and_then(|arc| arc.lock().ok()) {
+            Some(t) => (
+                Some((t.active_account, t.account_index, t.account_total, t.adb_serial.clone(), t.step_label.clone())),
+                t.village_report.clone(),
+            ),
+            None => (None, None),
+        };
+        if let Some(vr) = live_vr {
+            self.last_village_report = Some(vr);
+        }
+        let vr = self.last_village_report.clone();
 
         let account_kpi = if let Some((Some(slot), idx, total, _, _)) = &telemetry {
             format!("Slot #{} ({}/{})", slot, idx + 1, total)
@@ -1084,6 +1088,56 @@ impl ConfigApp {
                     } else {
                         TEXT_MUTED
                     },
+                );
+            });
+
+            ui.add_space(10.0);
+
+            let fmt_res = |val: Option<u64>| -> String {
+                match val {
+                    Some(v) => xbemod_core::attack::report::format_res_short(v),
+                    None => "-".to_string(),
+                }
+            };
+            let builders_txt = match &vr {
+                Some(r) if r.total_builders > 0 => format!("{}/{}", r.free_builders, r.total_builders),
+                _ => "-".to_string(),
+            };
+            ui.columns(5, |cols| {
+                widgets::kpi_tile(
+                    &mut cols[0],
+                    icons::HAMMER,
+                    "Builders Free",
+                    &builders_txt,
+                    TEXT_PRIMARY,
+                );
+                widgets::kpi_tile(
+                    &mut cols[1],
+                    icons::COINS,
+                    "Gold",
+                    &fmt_res(vr.as_ref().map(|r| r.gold)),
+                    WARNING,
+                );
+                widgets::kpi_tile(
+                    &mut cols[2],
+                    icons::COINS,
+                    "Elixir",
+                    &fmt_res(vr.as_ref().map(|r| r.elixir)),
+                    ACCENT_HOVER,
+                );
+                widgets::kpi_tile(
+                    &mut cols[3],
+                    icons::COINS,
+                    "Dark Elixir",
+                    &fmt_res(vr.as_ref().map(|r| r.dark)),
+                    INFO,
+                );
+                widgets::kpi_tile(
+                    &mut cols[4],
+                    icons::SPARKLE,
+                    "Gems",
+                    &fmt_res(vr.as_ref().map(|r| r.gems)),
+                    SUCCESS,
                 );
             });
 
@@ -2517,6 +2571,7 @@ impl ConfigApp {
         self.bot_control = Some(control.clone());
         self.bot_telemetry = Some(telemetry.clone());
         self.last_attack_report = None;
+        self.last_village_report = None;
         self.last_session_elapsed_secs = 0;
         self.paused = false;
 
@@ -2664,6 +2719,9 @@ impl ConfigApp {
                                         self.last_attack_report = Some(t.attack_report.clone());
                                         self.last_session_elapsed_secs = t.session_elapsed_secs;
                                     }
+                                    if t.village_report.is_some() {
+                                        self.last_village_report = t.village_report.clone();
+                                    }
                                 }
                             }
                             self.running = false;
@@ -2698,6 +2756,9 @@ impl ConfigApp {
                             if t.attack_report.total_attacks > 0 {
                                 self.last_attack_report = Some(t.attack_report.clone());
                                 self.last_session_elapsed_secs = t.session_elapsed_secs;
+                            }
+                            if t.village_report.is_some() {
+                                self.last_village_report = t.village_report.clone();
                             }
                         }
                     }
@@ -3085,8 +3146,6 @@ mod tests {
             config_status: String::new(),
             config_status_err: false,
             list_drafts: HashMap::new(),
-            map_u32_drafts: HashMap::new(),
-            map_bool_drafts: HashMap::new(),
             bot_telemetry: None,
             preview_texture: None,
             preview_seq: 0,
@@ -3094,6 +3153,7 @@ mod tests {
             idle_adb_serial: String::new(),
             preview_dirty: false,
             last_attack_report: None,
+            last_village_report: None,
             last_session_elapsed_secs: 0,
             attack_report_filter_account: None,
             rt: tokio::runtime::Runtime::new().unwrap(),
@@ -3112,7 +3172,8 @@ mod tests {
         app.config.general.background_mode = "Adb".to_string();
         app.config.attack.strategy = "CSV".to_string();
         app.config.search.filters.min_gold = 250_000;
-        app.config.upgrade.priority.push("XBow".to_string());
+        app.config.upgrade.stay_at_th_level = 14;
+        app.config.upgrade.ignored_upgrades.push("Mortar".to_string());
         app.config.donate.request_troops.push("Yeti".to_string());
 
         // Runtime profile & session config must reflect unsaved GUI edits immediately.
@@ -3134,7 +3195,8 @@ mod tests {
         assert_eq!(reloaded.config.general.input_mode, InputMode::LegacyAdb);
         assert_eq!(reloaded.config.attack.strategy, "CSV");
         assert_eq!(reloaded.config.search.filters.min_gold, 250_000);
-        assert!(reloaded.config.upgrade.priority.iter().any(|x| x == "XBow"));
+        assert_eq!(reloaded.config.upgrade.stay_at_th_level, 14);
+        assert!(reloaded.config.upgrade.ignored_upgrades.iter().any(|x| x == "Mortar"));
         assert!(reloaded
             .config
             .donate

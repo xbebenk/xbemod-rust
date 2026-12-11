@@ -80,8 +80,6 @@ pub struct AttackRoiConfig {
     pub header_tolerance: u8,
 
     // --- Search & Battle behavior ---
-    /// Safety cap on Next clicks per search session.
-    pub max_searches: u32,
     /// Wait for AttackPage after entering search or clicking Next.
     pub attack_page_timeout_secs: u64,
     /// Extra settle delay (ms) after AttackPage pixel matches so clouds/loot finish rendering.
@@ -173,7 +171,6 @@ impl Default for AttackRoiConfig {
             normal_header_pixel: (-15, 656),
             header_tolerance: 30,
 
-            max_searches: 30,
             attack_page_timeout_secs: 25,
             post_cloud_settle_ms: 800,
             max_battle_secs: 185,

@@ -33,10 +33,10 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
 
     tracing::info!("=== Auto-Upgrade START ===");
     tracing::info!(
-        "Auto-Upgrade config: th={} rush={} priority={} heroes=[K:{} Q:{} W:{} C:{}] walls={}(max {}) lab={}(prio {}) pets={}",
+        "Auto-Upgrade config: th={} stay_th={} rush={} heroes=[K:{} Q:{} W:{} C:{}] walls={}(max {}) lab={}(prio {}) pets={}",
         config.town_hall_level,
+        config.stay_at_th_level,
         config.chk_rush_th,
-        config.priority.len(),
         config.heroes.king,
         config.heroes.queen,
         config.heroes.warden,
@@ -108,6 +108,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         bot.auto_upgrade_ocr.borrow_mut(),
     )
     .await?;
+    bot.record_village_report(report.clone());
     let (mut gold, mut elixir, mut dark) = (report.gold, report.elixir, report.dark);
     let (mut free_builders, _total_builders) = (report.free_builders, report.total_builders);
     tracing::info!(
@@ -206,9 +207,9 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         }
     }
 
-    // 8. Verify can_use_builder & minimum gold
-    if !can_use_builder(free_builders as i32, &config) || gold < config.smart_min_gold {
-        tracing::warn!("Builder/resource tidak cukup, abort");
+    // 8. Verify can_use_builder (smart_min_* dicek per kandidat di scoring agar bypass TH/Hero/Barracks/Lab tetap jalan)
+    if !can_use_builder(free_builders as i32, &config) {
+        tracing::warn!("Builder tidak cukup, abort");
         if builder_menu_open {
             close_builder_menu(
                 &*bot.emulator,
@@ -375,8 +376,8 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                     free_builders
                 );
 
-                if !can_use_builder(free_builders as i32, &config) || gold < config.smart_min_gold {
-                    tracing::info!("Builder/resource habis setelah upgrade, berhenti");
+                if !can_use_builder(free_builders as i32, &config) {
+                    tracing::info!("Builder habis setelah upgrade, berhenti");
                     break 'scroll;
                 }
 
@@ -424,13 +425,14 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     .await?;
 
     // Final village report
-    refresh_village_report(
+    let final_report = refresh_village_report(
         &*bot.emulator,
         &mut *bot.capture,
         &bot.screenshot_path,
         bot.auto_upgrade_ocr.borrow_mut(),
     )
     .await?;
+    bot.record_village_report(final_report);
 
     crate::control::check_control_or(&bot.control).await?;
 
