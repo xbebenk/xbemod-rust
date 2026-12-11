@@ -95,6 +95,7 @@ pub struct AutoUpgradeConfig {
     pub enabled: bool,
     pub test_mode: bool,
     pub town_hall_level: u8,
+    pub stay_at_th_level: u8,
     pub chk_rush_th: bool,
     pub upgrade_other_defenses: bool,
     pub hero_priority: bool,
@@ -106,12 +107,10 @@ pub struct AutoUpgradeConfig {
     pub hero_min_upgrade_days: u32,
     pub smart_min_gold: u64,
     pub smart_min_elixir: u64,
-    pub smart_min_dark: u64,
     pub ignore_gold: bool,
     pub ignore_elixir: bool,
     pub ignore_dark: bool,
     pub ignored_upgrades: HashSet<String>,
-    pub priority: Vec<String>,
     pub heroes: HeroUpgradeConfig,
     pub walls: WallConfig,
     pub lab: LabConfig,
@@ -126,6 +125,7 @@ impl Default for AutoUpgradeConfig {
             enabled: true,
             test_mode: false,
             town_hall_level: 0,
+            stay_at_th_level: 0,
             chk_rush_th: false,
             upgrade_other_defenses: false,
             hero_priority: true,
@@ -135,14 +135,12 @@ impl Default for AutoUpgradeConfig {
             use_builder_potion: false,
             use_hero_books: false,
             hero_min_upgrade_days: 0,
-            smart_min_gold: 0,
-            smart_min_elixir: 0,
-            smart_min_dark: 0,
+            smart_min_gold: 50_000,
+            smart_min_elixir: 50_000,
             ignore_gold: false,
             ignore_elixir: false,
             ignore_dark: false,
             ignored_upgrades: HashSet::new(),
-            priority: Vec::new(),
             heroes: HeroUpgradeConfig {
                 king: true,
                 queen: true,
@@ -181,7 +179,7 @@ impl From<&xbemod_common::UpgradeConfig> for AutoUpgradeConfig {
             .iter()
             .map(|&name| {
                 let n = norm_ascii(name);
-                let enabled = !ignored_norm.iter().any(|ig| n == *ig || n.contains(ig));
+                let enabled = !ignored_norm.iter().any(|ig| n == *ig);
                 (name.to_string(), enabled)
             })
             .collect();
@@ -195,6 +193,7 @@ impl From<&xbemod_common::UpgradeConfig> for AutoUpgradeConfig {
             enabled: cfg.enabled,
             test_mode: false,
             town_hall_level: cfg.town_hall_level,
+            stay_at_th_level: cfg.stay_at_th_level,
             chk_rush_th: cfg.chk_rush_th,
             upgrade_other_defenses: cfg.upgrade_other_defenses,
             hero_priority: cfg.hero_priority,
@@ -206,12 +205,10 @@ impl From<&xbemod_common::UpgradeConfig> for AutoUpgradeConfig {
             hero_min_upgrade_days: cfg.hero_min_upgrade_days,
             smart_min_gold: cfg.smart_min_gold,
             smart_min_elixir: cfg.smart_min_elixir,
-            smart_min_dark: cfg.smart_min_dark,
             ignore_gold: cfg.ignore_gold,
             ignore_elixir: cfg.ignore_elixir,
             ignore_dark: cfg.ignore_dark,
             ignored_upgrades: cfg.ignored_upgrades.iter().cloned().collect(),
-            priority: cfg.priority.clone(),
             heroes: cfg.heroes.clone(),
             walls: cfg.walls.clone(),
             lab: cfg.lab.clone(),
@@ -233,8 +230,8 @@ mod tests {
         src.town_hall_level = 14;
         src.use_builder_potion = true;
         src.smart_min_gold = 250_000;
+        src.stay_at_th_level = 15;
         src.ignored_upgrades = vec!["Wall".to_string(), "Mortar".to_string()];
-        src.priority = vec!["TownHall".to_string(), "EagleArtillery".to_string()];
         src.heroes = HeroUpgradeConfig {
             king: true,
             queen: true,
@@ -256,9 +253,9 @@ mod tests {
         assert_eq!(dst.town_hall_level, 14);
         assert!(dst.use_builder_potion);
         assert_eq!(dst.smart_min_gold, 250_000);
+        assert_eq!(dst.stay_at_th_level, 15);
         assert!(dst.ignored_upgrades.contains("Wall"));
         assert!(dst.ignored_upgrades.contains("Mortar"));
-        assert_eq!(dst.priority, vec!["TownHall", "EagleArtillery"]);
         assert!(dst.heroes.king && dst.heroes.queen && !dst.heroes.warden);
         assert!(dst.walls.enabled && dst.walls.max_level == 15);
         assert!(dst.lab.enabled && dst.lab.priority == vec!["Dragon", "Balloon"]);

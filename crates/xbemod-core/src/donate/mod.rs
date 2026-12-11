@@ -51,99 +51,10 @@ fn load_button_template(name: &str) -> Option<Template> {
     }
 }
 
-const NAME_ALIASES: &[(&str, &str)] = &[
-    // Troops
-    ("barbarian", "barb"),
-    ("archer", "arch"),
-    ("giant", "giant"),
-    ("goblin", "gobl"),
-    ("wallbreaker", "wall"),
-    ("balloon", "ball"),
-    ("wizard", "wiza"),
-    ("healer", "heal"),
-    ("dragon", "drag"),
-    ("pekka", "pekka"),
-    ("babydragon", "babyd"),
-    ("miner", "mine"),
-    ("electrodragon", "edrag"),
-    ("yeti", "yeti"),
-    ("dragonrider", "dragr"),
-    ("electrotitan", "etitan"),
-    ("rootrider", "rootr"),
-    ("thrower", "throw"),
-    ("minion", "mini"),
-    ("hogrider", "hogs"),
-    ("valkyrie", "valk"),
-    ("golem", "gole"),
-    ("witch", "witc"),
-    ("lavahound", "lava"),
-    ("bowler", "bowl"),
-    ("icegolem", "iceg"),
-    ("headhunter", "headh"),
-    ("apprenticewarden", "appw"),
-    // Super Troops
-    ("superbarbarian", "sbarb"),
-    ("superarcher", "sarch"),
-    ("supergiant", "sgiant"),
-    ("sneakygoblin", "sgobl"),
-    ("superwallbreaker", "swall"),
-    ("rocketballoon", "rball"),
-    ("superwizard", "swiza"),
-    ("superdragon", "sdrag"),
-    ("infernodragon", "idrag"),
-    ("superminion", "smini"),
-    ("supervalkyrie", "svalk"),
-    ("superwitch", "switc"),
-    ("icehound", "iceh"),
-    ("superbowler", "sbowl"),
-    ("superminer", "smine"),
-    ("superhogrider", "shog"),
-    ("superyeti", "syeti"),
-    // Spells
-    ("lightning", "lspell"),
-    ("healing", "hspell"),
-    ("rage", "rspell"),
-    ("jump", "jspell"),
-    ("freeze", "fspell"),
-    ("clone", "cspell"),
-    ("invisibility", "ispell"),
-    ("recall", "rcspell"),
-    ("revive", "rvspell"),
-    ("poison", "pspell"),
-    ("earthquake", "espell"),
-    ("haste", "haspell"),
-    ("skeleton", "skspell"),
-    ("bat", "btspell"),
-    ("overgrowth", "ogspell"),
-    // Sieges
-    ("wallwrecker", "wallw"),
-    ("battleblimp", "battleb"),
-    ("stoneslammer", "stones"),
-    ("siegebarracks", "siegeb"),
-    ("loglauncher", "logl"),
-    ("flameflinger", "flamef"),
-    ("battledrill", "battled"),
-    ("trooplauncher", "troopl"),
-];
+const MAX_CHAT_SCROLL_PAGES: u8 = 5;
 
-fn expand_name_keys(raw_name: &str) -> Vec<String> {
-    let key = raw_name.trim().to_ascii_lowercase().replace([' ', '-', '.'], "");
-    if key.is_empty() {
-        return Vec::new();
-    }
-    let mut keys = vec![key.clone()];
-    for &(full, short) in NAME_ALIASES {
-        if key == full && !keys.iter().any(|k| k == short) {
-            keys.push(short.to_string());
-        } else if key == short && !keys.iter().any(|k| k == full) {
-            keys.push(full.to_string());
-        }
-    }
-    keys
-}
-
-/// Load templates across `dirs` matching configured names or aliases (`<Name>.png` or `<Name>_*.png`).
-fn load_category_templates(dirs: &[&str], names: &[String]) -> Vec<(String, Vec<Template>)> {
+/// Load all `.png` templates from `dirs` in deterministic filename order (no priority filtering).
+fn load_all_category_templates(dirs: &[&str]) -> Vec<(String, Vec<Template>)> {
     let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
     for dir in dirs {
         let dir_path = Path::new(dir);
@@ -159,32 +70,18 @@ fn load_category_templates(dirs: &[&str], names: &[String]) -> Vec<(String, Vec<
                 == Some(true)
             {
                 if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                    files.push((stem.to_ascii_lowercase(), p));
+                    files.push((stem.to_string(), p));
                 }
             }
         }
     }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut out = Vec::new();
-    for raw_name in names {
-        let keys = expand_name_keys(raw_name);
-        if keys.is_empty() {
-            continue;
-        }
-        let mut tmpls = Vec::new();
-        for (stem, path) in &files {
-            let matched = keys
-                .iter()
-                .any(|k| stem == k || stem.starts_with(&format!("{k}_")));
-            if matched {
-                match Template::load(path) {
-                    Ok(t) => tmpls.push(t.with_scales(vec![1.0])),
-                    Err(e) => tracing::warn!("donate: gagal load {}: {}", path.display(), e),
-                }
-            }
-        }
-        if !tmpls.is_empty() {
-            out.push((raw_name.clone(), tmpls));
+    for (stem, path) in files {
+        match Template::load(&path) {
+            Ok(t) => out.push((stem, vec![t.with_scales(vec![1.0])])),
+            Err(e) => tracing::warn!("donate: gagal load {}: {}", path.display(), e),
         }
     }
     out
@@ -585,8 +482,6 @@ async fn swipe_category_horizontal(bot: &Bot, rect: Rect) {
 pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
     let cfg = bot.screen_cfg.clone();
     let roi = bot.donate_roi.clone();
-    let donate_cfg = bot.config.donate.clone();
-
     let Some(donate_btn_tmpl) = load_button_template("donate_btn") else {
         tracing::warn!(
             "donate: template {}/donate_btn.png belum ada, lewati donate",
@@ -611,12 +506,12 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
         return Ok(0);
     }
 
-    let troops = load_category_templates(&[TROOPS_DIR, SIEGES_DIR], &donate_cfg.donate_troops);
-    let sieges = load_category_templates(&[SIEGES_DIR, TROOPS_DIR], &donate_cfg.donate_sieges);
-    let spells = load_category_templates(&[SPELLS_DIR], &donate_cfg.donate_spells);
+    let troops = load_all_category_templates(&[TROOPS_DIR]);
+    let sieges = load_all_category_templates(&[SIEGES_DIR]);
+    let spells = load_all_category_templates(&[SPELLS_DIR]);
     if troops.is_empty() && sieges.is_empty() && spells.is_empty() {
         tracing::warn!(
-            "donate: belum ada template troop/siege/spell yang cocok di assets/templates/donate/"
+            "donate: belum ada template troop/siege/spell di assets/templates/donate/"
         );
         return Ok(0);
     }
@@ -641,7 +536,7 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
     let mut requests_served = 0usize;
     let analyzer = ColorAnalyzer::new();
 
-    for page in 0..=donate_cfg.max_chat_scrolls {
+    for page in 0..=MAX_CHAT_SCROLL_PAGES {
         let mut min_y = roi.donate_btn_search_rect.1;
 
         for _ in 0..10 {
@@ -812,7 +707,7 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
             }
         }
 
-        if page < donate_cfg.max_chat_scrolls {
+        if page < MAX_CHAT_SCROLL_PAGES {
             let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
             let jumped_down = if let Some(ref down_tmpl) = scroll_down_tmpl {
                 if let Some(hit) = m.find_best_region(&s, down_tmpl, roi.chat_scroll_down_rect) {
@@ -859,10 +754,47 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
     Ok(requests_served)
 }
 
+fn resolve_elixir_for_donate(
+    bot: &mut Bot,
+    screen_opt: Option<&Image>,
+) -> Option<u64> {
+    if let Some(screen) = screen_opt {
+        let vcfg = crate::village::report::VillageConfig::default();
+        let read = {
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            crate::village::report::read_main_elixir_from_image(
+                screen,
+                &ocr,
+                &vcfg,
+                &bot.screen_cfg,
+            )
+        };
+        if let Some(el) = read {
+            bot.update_cached_elixir(el);
+            return Some(el);
+        }
+    }
+    bot.last_village_report.as_ref().map(|r| r.elixir)
+}
+
 /// Open chat, donate all pending requests, then close chat.
 pub async fn run_donate_cc(bot: &mut Bot) -> Result<usize> {
     if !bot.config.donate.donate_enabled {
         return Ok(0);
+    }
+    let min_elixir = bot.config.donate.min_elixir_to_donate;
+    if min_elixir > 0 {
+        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if let Some(el) = resolve_elixir_for_donate(bot, Some(&screen)) {
+            if el < min_elixir {
+                tracing::info!(
+                    "donate: skip donate karena Elixir ({}) < min_elixir_to_donate ({})",
+                    el,
+                    min_elixir
+                );
+                return Ok(0);
+            }
+        }
     }
     if !open_clan_chat(bot).await? {
         return Ok(0);
@@ -873,7 +805,9 @@ pub async fn run_donate_cc(bot: &mut Bot) -> Result<usize> {
 }
 
 /// Periodic hook called from `Bot::main_loop_iteration`:
-/// Checks request cooldown + chat badge (or donate interval), opens chat once if needed.
+/// - Checks red badge on MainScreen (free pixel check) when `donate_enabled`.
+/// - If badge is present & Elixir allows -> donate first, then request if due.
+/// - Otherwise if request is due -> request first, then donate if Elixir allows.
 pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
     let donate_cfg = bot.config.donate.clone();
     if !donate_cfg.request_enabled && !donate_cfg.donate_enabled {
@@ -886,38 +820,41 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
             .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.request_interval_secs))
             .unwrap_or(true);
 
-    let badge_state = if donate_cfg.donate_enabled {
-        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        check_chat_badge(&screen, &bot.screen_cfg)
+    let main_screen_opt = if donate_cfg.donate_enabled {
+        Some(grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?)
+    } else {
+        None
+    };
+
+    let mut donate_allowed = donate_cfg.donate_enabled;
+    if donate_allowed && donate_cfg.min_elixir_to_donate > 0 {
+        if let Some(el) = resolve_elixir_for_donate(bot, main_screen_opt.as_ref()) {
+            if el < donate_cfg.min_elixir_to_donate {
+                tracing::info!(
+                    "donate: skip donate karena Elixir ({}) < min_elixir_to_donate ({})",
+                    el,
+                    donate_cfg.min_elixir_to_donate
+                );
+                donate_allowed = false;
+            }
+        }
+    }
+
+    let badge_state = if donate_allowed {
+        main_screen_opt
+            .as_ref()
+            .and_then(|s| check_chat_badge(s, &bot.screen_cfg))
     } else {
         None
     };
     let has_badge = badge_state == Some(true);
+    if has_badge {
+        tracing::info!(
+            "donate: badge merah chat baru terdeteksi di MainScreen -> prioritas donatecc dulu"
+        );
+    }
 
-    let donate_due = if !donate_cfg.donate_enabled {
-        false
-    } else if has_badge {
-        tracing::info!("donate: badge merah chat baru terdeteksi di MainScreen -> prioritas donatecc dulu");
-        true
-    } else if donate_cfg.donate_only_on_chat_badge {
-        match badge_state {
-            Some(false) => {
-                tracing::debug!("donate: tidak ada badge chat baru di MainScreen");
-                false
-            }
-            Some(true) => true,
-            None => bot
-                .last_donate
-                .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.donate_interval_secs))
-                .unwrap_or(true),
-        }
-    } else {
-        bot.last_donate
-            .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.donate_interval_secs))
-            .unwrap_or(true)
-    };
-
-    if !request_due && !donate_due {
+    if !has_badge && !request_due {
         return Ok(());
     }
 
@@ -933,13 +870,11 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
             let _ = run_request_cc_in_open_chat(bot).await?;
             bot.last_request = Some(Instant::now());
         }
-    } else {
-        // Sekali buka chat untuk Request -> sekalian kejar Donate jika enabled.
-        if request_due {
-            let _ = run_request_cc_in_open_chat(bot).await?;
-            bot.last_request = Some(Instant::now());
-        }
-        if donate_due || (request_due && donate_cfg.donate_enabled) {
+    } else if request_due {
+        // Sekali buka chat untuk Request -> sekalian kejar Donate jika enabled & Elixir cukup.
+        let _ = run_request_cc_in_open_chat(bot).await?;
+        bot.last_request = Some(Instant::now());
+        if donate_allowed {
             let _ = run_donate_cc_in_open_chat(bot).await?;
             bot.last_donate = Some(Instant::now());
         }
@@ -948,22 +883,15 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
     close_clan_chat(bot).await?;
     Ok(())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn alias_expansion_handles_full_and_short_names() {
-        let arch = expand_name_keys("Archer");
-        assert!(arch.contains(&"archer".to_string()));
-        assert!(arch.contains(&"arch".to_string()));
-
-        let fspell = expand_name_keys("FSpell");
-        assert!(fspell.contains(&"fspell".to_string()));
-        assert!(fspell.contains(&"freeze".to_string()));
-
-        let ss = expand_name_keys("StoneSlammer");
-        assert!(ss.contains(&"stoneslammer".to_string()));
-        assert!(ss.contains(&"stones".to_string()));
+    fn resolve_relative_rect_clamps_to_screen() {
+        let r = resolve_relative_rect((450, 200), (20, 30, 300, 200), 1080, 760).unwrap();
+        assert_eq!(r, (470, 230, 300, 200));
+        assert!(resolve_relative_rect((450, 200), (0, 0, 0, 0), 1080, 760).is_none());
     }
 }

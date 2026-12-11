@@ -30,12 +30,12 @@ pub fn section_card(
                     ui.label(RichText::new(icon).size(16.0).color(ACCENT_HOVER));
                 }
                 ui.label(RichText::new(title).size(15.5).strong().color(TEXT_PRIMARY));
-                if let Some(sub) = subtitle {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(sub).size(11.5).color(TEXT_MUTED));
-                    });
-                }
             });
+            if let Some(sub) = subtitle {
+                ui.add(
+                    egui::Label::new(RichText::new(sub).size(11.5).color(TEXT_MUTED)).wrap(),
+                );
+            }
             ui.add_space(4.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
             ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, BORDER_SUBTLE));
@@ -315,7 +315,7 @@ pub fn optional_string_edit(
         ui.label(RichText::new(label).color(TEXT_SECONDARY));
         let resp = ui.add(
             egui::TextEdit::singleline(&mut text)
-                .desired_width(260.0)
+                .desired_width((ui.available_width() - 36.0).clamp(120.0, 260.0))
                 .hint_text(hint),
         );
         if resp.changed() {
@@ -347,7 +347,7 @@ pub fn optional_path_edit(
         ui.label(RichText::new(label).color(TEXT_SECONDARY));
         let resp = ui.add(
             egui::TextEdit::singleline(&mut text)
-                .desired_width(260.0)
+                .desired_width((ui.available_width() - 36.0).clamp(120.0, 260.0))
                 .hint_text(hint),
         );
         if resp.changed() {
@@ -468,122 +468,5 @@ pub fn string_list_editor(
     }
 }
 
-/// Editable HashMap<String, u32> rendered in stable sorted key order.
-pub fn map_u32_editor(
-    ui: &mut egui::Ui,
-    id: &str,
-    map: &mut HashMap<String, u32>,
-    key_drafts: &mut HashMap<String, String>,
-    val_drafts: &mut HashMap<String, u32>,
-    key_hint: &str,
-) {
-    let mut keys: Vec<String> = map.keys().cloned().collect();
-    keys.sort();
 
-    let mut remove_key: Option<String> = None;
-    if keys.is_empty() {
-        ui.label(RichText::new("No entries configured.").italics().color(TEXT_MUTED));
-    } else {
-        egui::Grid::new((id, "grid"))
-            .num_columns(3)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                for key in &keys {
-                    if let Some(val) = map.get_mut(key) {
-                        ui.label(RichText::new(key).color(TEXT_PRIMARY));
-                        ui.add(egui::DragValue::new(val).range(0..=999));
-                        if ui
-                            .button(RichText::new(icons::TRASH).color(DANGER))
-                            .on_hover_text("Remove")
-                            .clicked()
-                        {
-                            remove_key = Some(key.clone());
-                        }
-                        ui.end_row();
-                    }
-                }
-            });
-    }
-    if let Some(k) = remove_key {
-        map.remove(&k);
-    }
-
-    ui.add_space(6.0);
-    let key_draft = key_drafts.entry(id.to_string()).or_default();
-    let val_draft = val_drafts.entry(id.to_string()).or_insert(1);
-    ui.push_id((id, "add_map_u32"), |ui| {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(key_draft)
-                    .desired_width(160.0)
-                    .hint_text(key_hint),
-            );
-            ui.add(egui::DragValue::new(val_draft).range(0..=999).prefix("Qty: "));
-            if ui.button(format!("{}  Add / Set", icons::PLUS)).clicked()
-                && !key_draft.trim().is_empty()
-            {
-                map.insert(key_draft.trim().to_string(), *val_draft);
-                key_draft.clear();
-            }
-        });
-    });
-}
-
-/// Editable HashMap<String, bool> rendered in stable sorted key order.
-pub fn map_bool_editor(
-    ui: &mut egui::Ui,
-    id: &str,
-    map: &mut HashMap<String, bool>,
-    key_drafts: &mut HashMap<String, String>,
-    val_drafts: &mut HashMap<String, bool>,
-    key_hint: &str,
-) {
-    let mut keys: Vec<String> = map.keys().cloned().collect();
-    keys.sort();
-
-    let mut remove_key: Option<String> = None;
-    if keys.is_empty() {
-        ui.label(RichText::new("No entries configured.").italics().color(TEXT_MUTED));
-    } else {
-        for key in &keys {
-            if let Some(val) = map.get_mut(key) {
-                ui.push_id((id, key), |ui| {
-                    ui.horizontal(|ui| {
-                        toggle_switch(ui, val, key);
-                        if ui
-                            .button(RichText::new(icons::TRASH).color(DANGER))
-                            .on_hover_text("Remove")
-                            .clicked()
-                        {
-                            remove_key = Some(key.clone());
-                        }
-                    });
-                });
-            }
-        }
-    }
-    if let Some(k) = remove_key {
-        map.remove(&k);
-    }
-
-    ui.add_space(6.0);
-    let key_draft = key_drafts.entry(id.to_string()).or_default();
-    let val_draft = val_drafts.entry(id.to_string()).or_insert(true);
-    ui.push_id((id, "add_map_bool"), |ui| {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(key_draft)
-                    .desired_width(160.0)
-                    .hint_text(key_hint),
-            );
-            toggle_switch(ui, val_draft, "Enabled");
-            if ui.button(format!("{}  Add / Set", icons::PLUS)).clicked()
-                && !key_draft.trim().is_empty()
-            {
-                map.insert(key_draft.trim().to_string(), *val_draft);
-                key_draft.clear();
-            }
-        });
-    });
-}
 

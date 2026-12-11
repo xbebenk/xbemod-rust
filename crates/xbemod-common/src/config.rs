@@ -4,7 +4,6 @@
 //! strongly-typed config structs with serde deserialization and validation.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Top-level bot configuration loaded per profile.
@@ -156,16 +155,16 @@ impl Default for EndBattleConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AttackConfig {
-    /// Strategy name: "SmartFarm", "CSV", "RedArea", "SmartZap", etc.
+    /// Strategy name: "SmartFarm" or "CSV".
     pub strategy: String,
     /// Path to CSV attack script (used when strategy == "CSV").
     pub csv_file: Option<String>,
-    /// Desired troop composition (filled by CSV TRAIN section).
-    pub troop_composition: HashMap<String, u32>,
-    /// Spell usage rules.
-    pub spell_usage: HashMap<String, bool>,
-    /// Hero usage rules.
-    pub hero_usage: HashMap<String, bool>,
+    /// Enable emergency 46-49% Lightning rescue zap when stuck at 0 stars.
+    pub smart_zap: bool,
+    /// Use an in-game saved army slot (placeholder; training logic pending).
+    pub use_saved_army: bool,
+    /// Saved army slot number (1..=3).
+    pub saved_army_slot: u8,
     /// Early End Battle options (EBO) during live battle monitoring.
     pub end_battle: EndBattleConfig,
 }
@@ -175,9 +174,9 @@ impl Default for AttackConfig {
         Self {
             strategy: "SmartFarm".to_string(),
             csv_file: None,
-            troop_composition: HashMap::new(),
-            spell_usage: HashMap::new(),
-            hero_usage: HashMap::new(),
+            smart_zap: false,
+            use_saved_army: false,
+            saved_army_slot: 1,
             end_battle: EndBattleConfig::default(),
         }
     }
@@ -219,8 +218,8 @@ pub struct SearchConfig {
     pub filters: SearchFilters,
     /// Dead-base detection settings.
     pub dead_base: DeadBaseConfig,
-    /// Whether to click "Next" continuously while searching.
-    pub next_button_search: bool,
+    /// Maximum number of bases to scout (Next clicks) before returning home (1..=500).
+    pub max_searches: u32,
     /// Number of attacks to run per bot cycle / account visit (1..=10).
     pub attacks_per_cycle: u8,
     /// Halt attacking when calibrated home-village storage bars are full.
@@ -237,7 +236,7 @@ impl Default for SearchConfig {
             enabled: true,
             filters: SearchFilters::default(),
             dead_base: DeadBaseConfig::default(),
-            next_button_search: true,
+            max_searches: 30,
             attacks_per_cycle: 1,
             halt_attack_when: HaltAttackWhen::Disabled,
             halt_attack_action: HaltAttackAction::SkipAttack,
@@ -246,15 +245,13 @@ impl Default for SearchConfig {
     }
 }
 
-/// Resource and TH filters for village search.
+/// Resource filters for village search.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchFilters {
     pub min_gold: u64,
     pub min_elixir: u64,
     pub min_dark_elixir: u64,
-    pub min_th: u8,
-    pub max_th: u8,
 }
 
 impl Default for SearchFilters {
@@ -263,8 +260,6 @@ impl Default for SearchFilters {
             min_gold: 100_000,
             min_elixir: 100_000,
             min_dark_elixir: 0,
-            min_th: 1,
-            max_th: 15,
         }
     }
 }
@@ -283,8 +278,10 @@ pub struct DeadBaseConfig {
 pub struct UpgradeConfig {
     /// Enable automatic building/hero upgrades during bot loop.
     pub enabled: bool,
-    /// Town Hall level (used e.g. for Builder Apprentice >= TH9 and TH checks).
+    /// Town Hall level (used e.g. for Builder Apprentice >= TH9 and TH cap checks).
     pub town_hall_level: u8,
+    /// Stop upgrading Town Hall once `town_hall_level >= stay_at_th_level` (0 = no cap).
+    pub stay_at_th_level: u8,
     /// Rush Town Hall scoring mode.
     pub chk_rush_th: bool,
     /// Include other defenses in auto-upgrade scoring.
@@ -303,22 +300,18 @@ pub struct UpgradeConfig {
     pub use_hero_books: bool,
     /// Minimum upgrade duration (days) to trigger hero books.
     pub hero_min_upgrade_days: u32,
-    /// Minimum gold to keep in storage after starting an upgrade.
+    /// Minimum gold to keep in storage after starting a regular building upgrade.
     pub smart_min_gold: u64,
-    /// Minimum elixir to keep in storage after starting an upgrade.
+    /// Minimum elixir to keep in storage after starting a regular building upgrade.
     pub smart_min_elixir: u64,
-    /// Minimum dark elixir to keep in storage after starting an upgrade.
-    pub smart_min_dark: u64,
     /// Skip upgrades costing gold.
     pub ignore_gold: bool,
     /// Skip upgrades costing elixir.
     pub ignore_elixir: bool,
     /// Skip upgrades costing dark elixir.
     pub ignore_dark: bool,
-    /// Keywords/names of upgrades to ignore.
+    /// Building names to skip during auto-upgrade.
     pub ignored_upgrades: Vec<String>,
-    /// Ordered building priority list.
-    pub priority: Vec<String>,
     /// Hero upgrade toggles.
     pub heroes: HeroUpgradeConfig,
     /// Wall upgrade settings.
@@ -334,6 +327,7 @@ impl Default for UpgradeConfig {
         Self {
             enabled: true,
             town_hall_level: 0,
+            stay_at_th_level: 0,
             chk_rush_th: false,
             upgrade_other_defenses: false,
             hero_priority: true,
@@ -343,18 +337,12 @@ impl Default for UpgradeConfig {
             use_builder_potion: false,
             use_hero_books: false,
             hero_min_upgrade_days: 0,
-            smart_min_gold: 0,
-            smart_min_elixir: 0,
-            smart_min_dark: 0,
+            smart_min_gold: 50_000,
+            smart_min_elixir: 50_000,
             ignore_gold: false,
             ignore_elixir: false,
             ignore_dark: false,
             ignored_upgrades: Vec::new(),
-            priority: vec![
-                "TownHall".to_string(),
-                "EagleArtillery".to_string(),
-                "InfernoTower".to_string(),
-            ],
             heroes: HeroUpgradeConfig::default(),
             walls: WallConfig::default(),
             lab: LabConfig::default(),
@@ -363,13 +351,24 @@ impl Default for UpgradeConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HeroUpgradeConfig {
     pub king: bool,
     pub queen: bool,
     pub warden: bool,
     pub champion: bool,
+}
+
+impl Default for HeroUpgradeConfig {
+    fn default() -> Self {
+        Self {
+            king: true,
+            queen: true,
+            warden: true,
+            champion: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -400,22 +399,12 @@ pub struct DonateConfig {
     pub request_enabled: bool,
     /// Minimum interval between CC request checks (seconds).
     pub request_interval_secs: u64,
-    /// Enable automatic Clan Castle donations (always quick/direct donate until full).
+    /// Enable automatic Clan Castle donations.
     pub donate_enabled: bool,
-    /// Fallback interval between donate checks when `chat_new_badge` is not calibrated (seconds).
-    pub donate_interval_secs: u64,
-    /// Only open chat for donating when the red new-chat badge is detected on the chat tab.
-    pub donate_only_on_chat_badge: bool,
-    /// Max scroll pages in clan chat while scanning Donate buttons.
-    pub max_chat_scrolls: u8,
-    /// Requested troops list (kept for profile compatibility & upcoming request editing).
+    /// Minimum Elixir to keep in storage before donating (0 = no limit).
+    pub min_elixir_to_donate: u64,
+    /// Requested troops list (kept for upcoming request editing).
     pub request_troops: Vec<String>,
-    /// Priority list of troop template stems to donate.
-    pub donate_troops: Vec<String>,
-    /// Priority list of spell template stems to donate.
-    pub donate_spells: Vec<String>,
-    /// Priority list of siege machine template stems to donate.
-    pub donate_sieges: Vec<String>,
 }
 
 impl Default for DonateConfig {
@@ -424,25 +413,8 @@ impl Default for DonateConfig {
             request_enabled: true,
             request_interval_secs: 600,
             donate_enabled: true,
-            donate_interval_secs: 60,
-            donate_only_on_chat_badge: true,
-            max_chat_scrolls: 2,
+            min_elixir_to_donate: 0,
             request_troops: vec!["Balloon".to_string(), "Dragon".to_string()],
-            donate_troops: vec![
-                "Archer".to_string(),
-                "Barbarian".to_string(),
-                "Balloon".to_string(),
-                "Dragon".to_string(),
-            ],
-            donate_spells: vec![
-                "Rage".to_string(),
-                "Freeze".to_string(),
-                "Poison".to_string(),
-            ],
-            donate_sieges: vec![
-                "StoneSlammer".to_string(),
-                "SiegeBarracks".to_string(),
-            ],
         }
     }
 }
@@ -458,27 +430,19 @@ pub struct NotifyConfig {
     pub events: Vec<String>,
 }
 
-/// Scheduled background tasks.
+/// Scheduled Builder Base tasks (Clock Tower boost moves to Builder Base tab later).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SchedulerConfig {
-    pub boost_barracks: bool,
-    pub boost_heroes: bool,
     pub clock_tower: bool,
-    pub shield_check: bool,
     pub clock_tower_interval_hours: u32,
-    pub shield_check_interval_minutes: u32,
 }
 
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
-            boost_barracks: true,
-            boost_heroes: true,
             clock_tower: true,
-            shield_check: true,
             clock_tower_interval_hours: 8,
-            shield_check_interval_minutes: 30,
         }
     }
 }
@@ -528,6 +492,18 @@ pub fn validate_config(config: &BotConfig) -> anyhow::Result<()> {
     if config.general.emulator.is_empty() {
         anyhow::bail!("emulator must not be empty");
     }
+    if config.upgrade.town_hall_level > 17 {
+        anyhow::bail!(
+            "upgrade.town_hall_level must be between 0 and 17 (got {})",
+            config.upgrade.town_hall_level
+        );
+    }
+    if config.upgrade.stay_at_th_level > 17 {
+        anyhow::bail!(
+            "upgrade.stay_at_th_level must be between 0 and 17 (got {})",
+            config.upgrade.stay_at_th_level
+        );
+    }
     if config.advanced.ocr_confidence < 0.0 || config.advanced.ocr_confidence > 1.0 {
         anyhow::bail!("ocr_confidence must be between 0.0 and 1.0");
     }
@@ -542,6 +518,12 @@ pub fn validate_config(config: &BotConfig) -> anyhow::Result<()> {
         if !seen_accounts.insert(acc) {
             anyhow::bail!("switch_accounts must not contain duplicate account {}", acc);
         }
+    }
+    if !(1..=3).contains(&config.attack.saved_army_slot) {
+        anyhow::bail!(
+            "attack.saved_army_slot must be between 1 and 3 (got {})",
+            config.attack.saved_army_slot
+        );
     }
     if let Some(acc) = config.general.start_account {
         if !(1..=16).contains(&acc) {

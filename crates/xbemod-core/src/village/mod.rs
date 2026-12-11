@@ -134,13 +134,8 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
     Ok(())
 }
 
-/// Upgrade buildings following the priority list.
-pub async fn upgrade_buildings(bot: &mut Bot) -> Result<()> {
-    let _screen = bot.capture.capture(None).await?;
-    let config = bot.config.upgrade.priority.clone();
-    for building_name in &config {
-        tracing::debug!("Checking for building: {}", building_name);
-    }
+/// Legacy stub (auto-upgrade menggunakan `auto_upgrade::runner::run_auto_upgrade`).
+pub async fn upgrade_buildings(_bot: &mut Bot) -> Result<()> {
     Ok(())
 }
 

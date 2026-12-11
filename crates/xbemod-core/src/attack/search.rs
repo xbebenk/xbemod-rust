@@ -529,11 +529,7 @@ pub async fn run_village_search(bot: &mut Bot) -> Result<SearchOutcome> {
 
     enter_search(bot).await?;
 
-    let max_searches = if bot.config.search.next_button_search {
-        bot.attack_roi.max_searches.max(1)
-    } else {
-        1
-    };
+    let max_searches = bot.config.search.max_searches.max(1);
 
     let save_debug = bot.config.advanced.debug_images;
     let mut last_loot = LootInfo::default();

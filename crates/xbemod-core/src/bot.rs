@@ -29,6 +29,7 @@ struct AccountState {
     last_request: Option<Instant>,
     last_donate: Option<Instant>,
     upgrade_session: crate::auto_upgrade::models::UpgradeSession,
+    village_report: Option<crate::village::report::VillageReport>,
 }
 
 /// Runtime control state shared with the CLI/GUI to drive the bot loop.
@@ -55,6 +56,7 @@ pub struct BotTelemetry {
     pub preview_seq: u64,
     pub session_elapsed_secs: u64,
     pub attack_report: crate::attack::report::SessionLootReport,
+    pub village_report: Option<crate::village::report::VillageReport>,
 }
 
 /// The main bot struct tying together profile, vision, emulator, and scheduler.
@@ -115,6 +117,7 @@ pub struct Bot {
     pending_start_account: Option<u32>,
     pub session_started: Instant,
     pub attack_report: crate::attack::report::SessionLootReport,
+    pub last_village_report: Option<crate::village::report::VillageReport>,
 }
 
 impl Bot {
@@ -284,6 +287,7 @@ impl Bot {
             pending_start_account,
             session_started: Instant::now(),
             attack_report: crate::attack::report::SessionLootReport::default(),
+            last_village_report: None,
         }
     }
 
@@ -420,20 +424,41 @@ impl Bot {
         Ok(())
     }
 
+    pub(crate) fn record_village_report(&mut self, report: crate::village::report::VillageReport) {
+        if report.ok || report.gold > 0 || report.elixir > 0 {
+            self.last_village_report = Some(report.clone());
+            if let Ok(mut t) = self.telemetry.lock() {
+                t.village_report = Some(report);
+            }
+        }
+    }
+
+    pub(crate) fn update_cached_elixir(&mut self, elixir: u64) {
+        if let Some(ref mut r) = self.last_village_report {
+            r.elixir = elixir;
+            if let Ok(mut t) = self.telemetry.lock() {
+                t.village_report = Some(r.clone());
+            }
+        }
+    }
+
     async fn read_village_report(&mut self) -> Result<crate::village::report::VillageReport> {
-        let ocr = self.auto_upgrade_ocr.borrow();
-        run_village_report(
-            &*self.emulator,
-            &mut *self.capture,
-            &self.screenshot_path,
-            &ocr,
-            &VillageConfig::default(),
-            &self.screen_cfg,
-            None,
-            false,
-        )
-        .await
-        .map_err(anyhow::Error::from)
+        let report = {
+            let ocr = self.auto_upgrade_ocr.borrow();
+            run_village_report(
+                &*self.emulator,
+                &mut *self.capture,
+                &self.screenshot_path,
+                &ocr,
+                &VillageConfig::default(),
+                &self.screen_cfg,
+                None,
+                false,
+            )
+            .await
+        }?;
+        self.record_village_report(report.clone());
+        Ok(report)
     }
 
     async fn run_upgrade_phase(&mut self) -> Result<bool> {
@@ -756,6 +781,10 @@ impl Bot {
             self.last_request = next_state.last_request;
             self.last_donate = next_state.last_donate;
             *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
+            self.last_village_report = next_state.village_report;
+            if let Ok(mut t) = self.telemetry.lock() {
+                t.village_report = self.last_village_report.clone();
+            }
 
             self.needs_converge = true;
             self.village_diamond = None;
@@ -778,6 +807,7 @@ impl Bot {
                     last_request: self.last_request,
                     last_donate: self.last_donate,
                     upgrade_session: self.auto_upgrade_session.borrow().clone(),
+                    village_report: self.last_village_report.clone(),
                 },
             );
 
@@ -805,6 +835,10 @@ impl Bot {
             self.last_request = next_state.last_request;
             self.last_donate = next_state.last_donate;
             *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
+            self.last_village_report = next_state.village_report;
+            if let Ok(mut t) = self.telemetry.lock() {
+                t.village_report = self.last_village_report.clone();
+            }
 
             self.needs_converge = true;
             self.village_diamond = None;
@@ -942,6 +976,10 @@ impl Bot {
             self.needs_converge = true;
             self.village_diamond = None;
             self.pending_start_account = None;
+            self.last_village_report = None;
+            if let Ok(mut t) = self.telemetry.lock() {
+                t.village_report = None;
+            }
 
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);

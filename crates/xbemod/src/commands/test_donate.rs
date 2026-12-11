@@ -44,12 +44,10 @@ pub async fn test_donate_cmd(
         bot.profile.name
     );
     println!(
-        "Config: request_enabled={} donate_enabled={} troops={:?} spells={:?} sieges={:?}",
+        "Config: request_enabled={} donate_enabled={} min_elixir={}",
         bot.config.donate.request_enabled,
         bot.config.donate.donate_enabled,
-        bot.config.donate.donate_troops,
-        bot.config.donate.donate_spells,
-        bot.config.donate.donate_sieges,
+        bot.config.donate.min_elixir_to_donate,
     );
 
     if !bot.screenshot_path.as_os_str().is_empty() {
