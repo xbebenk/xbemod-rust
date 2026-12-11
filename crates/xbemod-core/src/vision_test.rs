@@ -128,3 +128,287 @@ pub async fn read_upgrade_menu(
 
     Ok(rows)
 }
+
+fn scan_donate_dir_matches(
+    screen: &xbemod_vision::Image,
+    overlay: &mut xbemod_vision::Image,
+    dir: &str,
+    bounds: crate::helpers::image_search::RectBounds,
+    matcher: &TemplateMatcher,
+    color: (u8, u8, u8, u8),
+) -> Vec<String> {
+    let dir_path = Path::new(dir);
+    if !dir_path.exists() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir_path) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("png"))
+                == Some(true)
+        })
+        .collect();
+    paths.sort();
+
+    let mut hits = Vec::new();
+    for p in paths {
+        let Ok(tmpl) = Template::load(&p) else {
+            continue;
+        };
+        let tmpl = tmpl.with_scales(vec![1.0]);
+        for m in matcher.find_all_region(screen, &tmpl, bounds) {
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("?")
+                .to_string();
+            let (cx, cy) = m.center();
+            let active = crate::donate::is_slot_active(screen, &m, &tmpl);
+            let draw_col = if active { color } else { (128, 128, 128, 255) };
+            crate::helpers::pixels::draw_rect(overlay, m.x, m.y, m.w as u32, m.h as u32, draw_col, 2);
+            let tag = if active { "" } else { "[GREY]" };
+            hits.push(format!("{}{}@({},{},{:.2})", stem, tag, cx, cy, m.confidence));
+        }
+    }
+    hits
+}
+
+/// Vision Tester: inspect MainScreen chat tab & `chat_new_badge` calibration,
+/// saving raw + overlay images to `Logs/donate_crops/`.
+pub async fn test_chat_badge(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    screen_cfg: &crate::screen::CoCScreenConfig,
+) -> Result<String> {
+    if !screenshot_path.as_os_str().is_empty() {
+        emulator.take_screenshot(screenshot_path).await?;
+    }
+    let screen = capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("chat_badge_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, screen_cfg);
+    let kind = crate::screen::detect_main_kind(&analyzer, &screen, screen_cfg);
+    let badge = crate::screen::has_new_chat_badge(&analyzer, &screen, screen_cfg);
+
+    let mut overlay = screen.clone();
+    let (tx, ty, tw, th) = screen_cfg.chat_tab_open;
+    if tw > 0 && th > 0 {
+        crate::helpers::pixels::draw_rect(&mut overlay, tx, ty, tw, th, (0, 220, 255, 255), 2);
+    }
+    let mut badge_pixels = Vec::new();
+    for (idx, p) in screen_cfg.chat_new_badge.iter().enumerate() {
+        if !p.is_calibrated() {
+            badge_pixels.push(format!("#{}:todo", idx));
+            continue;
+        }
+        let actual = analyzer
+            .pixel_color(&screen, p.x, p.y)
+            .map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]))
+            .unwrap_or_else(|| "oob".to_string());
+        let ok = analyzer.color_at(&screen, p.x, p.y, p.color, screen_cfg.tolerance);
+        let col = if ok { (0, 255, 0, 255) } else { (255, 60, 60, 255) };
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            p.x as i32 - 4,
+            p.y as i32 - 4,
+            9,
+            9,
+            col,
+            2,
+        );
+        badge_pixels.push(format!("#{}({},{})={}:{}", idx, p.x, p.y, actual, ok));
+    }
+    let _ = overlay.save(dbg_dir.join("chat_badge_overlay.png"));
+
+    Ok(format!(
+        "Screen={:?}({:?}) | badge={:?} [{}] | saved Logs/donate_crops/chat_badge_overlay.png",
+        step,
+        kind,
+        badge,
+        badge_pixels.join(", ")
+    ))
+}
+
+/// Vision Tester: capture ChatDrawer/DonateWindow, locate `donate_window_anchor.png`,
+/// resolve relative `donate_troop_offset_rect` & `donate_spell_offset_rect`, scan all
+/// troop/siege/spell PNGs, and save raw + debug overlay to `Logs/donate_crops/`.
+pub async fn test_donate_window(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    screen_cfg: &crate::screen::CoCScreenConfig,
+    donate_roi: &crate::donate::roi::DonateRoiConfig,
+) -> Result<String> {
+    if !screenshot_path.as_os_str().is_empty() {
+        emulator.take_screenshot(screenshot_path).await?;
+    }
+    let screen = capture.capture(None).await?;
+    let sw = screen.width() as i32;
+    let sh = screen.height() as i32;
+
+    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("donate_window_raw.png"));
+
+    let mut overlay = screen.clone();
+    let matcher = TemplateMatcher {
+        min_confidence: 0.85,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+
+    // Draw search strips: anchor (yellow), donate_btn (orange), request_btn (cyan)
+    let (ax0, ay0, ax1, ay1) = donate_roi.donate_window_anchor_rect;
+    crate::helpers::pixels::draw_rect(
+        &mut overlay,
+        ax0,
+        ay0,
+        (ax1 - ax0).max(0) as u32,
+        (ay1 - ay0).max(0) as u32,
+        (255, 220, 0, 255),
+        2,
+    );
+
+    let mut btn_count = 0usize;
+    let donate_btn_path = Path::new("assets/templates/donate/buttons/donate_btn.png");
+    if donate_btn_path.exists() {
+        if let Ok(t) = Template::load(donate_btn_path) {
+            let t = t.with_scales(vec![1.0]);
+            for m in matcher.find_all_region(&screen, &t, donate_roi.donate_btn_search_rect) {
+                btn_count += 1;
+                crate::helpers::pixels::draw_rect(
+                    &mut overlay,
+                    m.x,
+                    m.y,
+                    m.w as u32,
+                    m.h as u32,
+                    (255, 140, 0, 255),
+                    2,
+                );
+            }
+        }
+    }
+
+    let req_btn_path = Path::new("assets/templates/donate/buttons/request_btn.png");
+    let mut req_hit = false;
+    if req_btn_path.exists() {
+        if let Ok(t) = Template::load(req_btn_path) {
+            let t = t.with_scales(vec![1.0]);
+            if let Some(m) =
+                matcher.find_best_region(&screen, &t, donate_roi.request_btn_search_rect)
+            {
+                req_hit = true;
+                crate::helpers::pixels::draw_rect(
+                    &mut overlay,
+                    m.x,
+                    m.y,
+                    m.w as u32,
+                    m.h as u32,
+                    (0, 220, 255, 255),
+                    2,
+                );
+            }
+        }
+    }
+
+    let anchor_path = Path::new("assets/templates/donate/buttons/donate_window_anchor.png");
+    if !anchor_path.exists() {
+        let _ = overlay.save(dbg_dir.join("donate_window_overlay.png"));
+        return Ok(format!(
+            "donate_btn={} req_btn={} | anchor template belum ada ({}) -> saved donate_window_raw.png & overlay",
+            btn_count,
+            req_hit,
+            anchor_path.display()
+        ));
+    }
+
+    let anchor_tmpl = Template::load(anchor_path)?.with_scales(vec![1.0]);
+    let Some(anchor_hit) =
+        matcher.find_best_region(&screen, &anchor_tmpl, donate_roi.donate_window_anchor_rect)
+    else {
+        let _ = overlay.save(dbg_dir.join("donate_window_overlay.png"));
+        return Ok(format!(
+            "donate_btn={} req_btn={} | donate_window_anchor tidak ketemu di rect {:?} -> saved overlay",
+            btn_count, req_hit, donate_roi.donate_window_anchor_rect
+        ));
+    };
+
+    let wx = anchor_hit.x;
+    let wy = anchor_hit.y;
+    crate::helpers::pixels::draw_rect(
+        &mut overlay,
+        wx,
+        wy,
+        anchor_hit.w as u32,
+        anchor_hit.h as u32,
+        (0, 255, 0, 255),
+        2,
+    );
+
+    let troop_rect =
+        crate::donate::resolve_relative_rect((wx, wy), screen_cfg.donate_troop_offset_rect, sw, sh);
+    let spell_rect =
+        crate::donate::resolve_relative_rect((wx, wy), screen_cfg.donate_spell_offset_rect, sw, sh);
+
+    let mut troop_hits = Vec::new();
+    let mut siege_hits = Vec::new();
+    if let Some((x, y, w, h)) = troop_rect {
+        crate::helpers::pixels::draw_rect(&mut overlay, x, y, w, h, (60, 160, 255, 255), 2);
+        let bounds = crate::helpers::image_search::rect_bounds((x, y, w, h));
+        troop_hits = scan_donate_dir_matches(
+            &screen,
+            &mut overlay,
+            "assets/templates/donate/troops",
+            bounds,
+            &matcher,
+            (0, 255, 120, 255),
+        );
+        siege_hits = scan_donate_dir_matches(
+            &screen,
+            &mut overlay,
+            "assets/templates/donate/sieges",
+            bounds,
+            &matcher,
+            (255, 255, 80, 255),
+        );
+    }
+
+    let mut spell_hits = Vec::new();
+    if let Some((x, y, w, h)) = spell_rect {
+        crate::helpers::pixels::draw_rect(&mut overlay, x, y, w, h, (255, 80, 220, 255), 2);
+        let bounds = crate::helpers::image_search::rect_bounds((x, y, w, h));
+        spell_hits = scan_donate_dir_matches(
+            &screen,
+            &mut overlay,
+            "assets/templates/donate/spells",
+            bounds,
+            &matcher,
+            (255, 140, 255, 255),
+        );
+    }
+
+    let _ = overlay.save(dbg_dir.join("donate_window_overlay.png"));
+    Ok(format!(
+        "anchor=({}, {}, {:.2}) | troop_rect={:?} hits={:?} sieges={:?} | spell_rect={:?} hits={:?} | donate_btn={} req_btn={} | saved Logs/donate_crops/donate_window_overlay.png",
+        wx,
+        wy,
+        anchor_hit.confidence,
+        troop_rect,
+        troop_hits,
+        siege_hits,
+        spell_rect,
+        spell_hits,
+        btn_count,
+        req_hit
+    ))
+}

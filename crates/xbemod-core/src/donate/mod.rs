@@ -1,0 +1,899 @@
+//! Clan Castle Request & Donate automation (1080x760 MuMu).
+//!
+//! Designed for fast "always quick" donation without keyword or whitelist/blacklist filtering:
+//! - Detects unread red badge on the chat tab (`CoCScreenConfig::chat_new_badge`) when calibrated.
+//! - Opens Clan Chat, optionally sends CC Request, then scans Donate buttons.
+//! - Finds `donate_window_anchor.png` inside a vertical strip to get the dynamic popup `(wx, wy)`,
+//!   resolves relative `donate_troop_offset_rect` / `donate_spell_offset_rect`, clicks configured
+//!   troop/siege/spell templates until full (anchor disappears) or re-taps the Donate button to close.
+
+pub mod roi;
+
+use self::roi::DonateRoiConfig;
+use crate::bot::Bot;
+use crate::helpers::click::{tap, tap_rect_center};
+use crate::helpers::image_search::{rect_bounds, Rect, RectBounds};
+use crate::helpers::pixels::grab_screen;
+use crate::screen::{
+    detect_screen, dismiss_screen_step, has_new_chat_badge, CoCScreenConfig, ScreenStep,
+};
+use anyhow::Result;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use xbemod_vision::{ColorAnalyzer, Image, Match, Template, TemplateMatcher};
+
+const BUTTONS_DIR: &str = "assets/templates/donate/buttons";
+const TROOPS_DIR: &str = "assets/templates/donate/troops";
+const SPELLS_DIR: &str = "assets/templates/donate/spells";
+const SIEGES_DIR: &str = "assets/templates/donate/sieges";
+
+const MATCH_CONFIDENCE: f32 = 0.85;
+
+fn matcher_exact() -> TemplateMatcher {
+    TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: MATCH_CONFIDENCE,
+        ..Default::default()
+    }
+}
+
+fn load_button_template(name: &str) -> Option<Template> {
+    let path = Path::new(BUTTONS_DIR).join(format!("{name}.png"));
+    if !path.exists() {
+        return None;
+    }
+    match Template::load(&path) {
+        Ok(t) => Some(t.with_scales(vec![1.0])),
+        Err(e) => {
+            tracing::warn!("donate: gagal load template {}: {}", path.display(), e);
+            None
+        }
+    }
+}
+
+const NAME_ALIASES: &[(&str, &str)] = &[
+    // Troops
+    ("barbarian", "barb"),
+    ("archer", "arch"),
+    ("giant", "giant"),
+    ("goblin", "gobl"),
+    ("wallbreaker", "wall"),
+    ("balloon", "ball"),
+    ("wizard", "wiza"),
+    ("healer", "heal"),
+    ("dragon", "drag"),
+    ("pekka", "pekka"),
+    ("babydragon", "babyd"),
+    ("miner", "mine"),
+    ("electrodragon", "edrag"),
+    ("yeti", "yeti"),
+    ("dragonrider", "dragr"),
+    ("electrotitan", "etitan"),
+    ("rootrider", "rootr"),
+    ("thrower", "throw"),
+    ("minion", "mini"),
+    ("hogrider", "hogs"),
+    ("valkyrie", "valk"),
+    ("golem", "gole"),
+    ("witch", "witc"),
+    ("lavahound", "lava"),
+    ("bowler", "bowl"),
+    ("icegolem", "iceg"),
+    ("headhunter", "headh"),
+    ("apprenticewarden", "appw"),
+    // Super Troops
+    ("superbarbarian", "sbarb"),
+    ("superarcher", "sarch"),
+    ("supergiant", "sgiant"),
+    ("sneakygoblin", "sgobl"),
+    ("superwallbreaker", "swall"),
+    ("rocketballoon", "rball"),
+    ("superwizard", "swiza"),
+    ("superdragon", "sdrag"),
+    ("infernodragon", "idrag"),
+    ("superminion", "smini"),
+    ("supervalkyrie", "svalk"),
+    ("superwitch", "switc"),
+    ("icehound", "iceh"),
+    ("superbowler", "sbowl"),
+    ("superminer", "smine"),
+    ("superhogrider", "shog"),
+    ("superyeti", "syeti"),
+    // Spells
+    ("lightning", "lspell"),
+    ("healing", "hspell"),
+    ("rage", "rspell"),
+    ("jump", "jspell"),
+    ("freeze", "fspell"),
+    ("clone", "cspell"),
+    ("invisibility", "ispell"),
+    ("recall", "rcspell"),
+    ("revive", "rvspell"),
+    ("poison", "pspell"),
+    ("earthquake", "espell"),
+    ("haste", "haspell"),
+    ("skeleton", "skspell"),
+    ("bat", "btspell"),
+    ("overgrowth", "ogspell"),
+    // Sieges
+    ("wallwrecker", "wallw"),
+    ("battleblimp", "battleb"),
+    ("stoneslammer", "stones"),
+    ("siegebarracks", "siegeb"),
+    ("loglauncher", "logl"),
+    ("flameflinger", "flamef"),
+    ("battledrill", "battled"),
+    ("trooplauncher", "troopl"),
+];
+
+fn expand_name_keys(raw_name: &str) -> Vec<String> {
+    let key = raw_name.trim().to_ascii_lowercase().replace([' ', '-', '.'], "");
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let mut keys = vec![key.clone()];
+    for &(full, short) in NAME_ALIASES {
+        if key == full && !keys.iter().any(|k| k == short) {
+            keys.push(short.to_string());
+        } else if key == short && !keys.iter().any(|k| k == full) {
+            keys.push(full.to_string());
+        }
+    }
+    keys
+}
+
+/// Load templates across `dirs` matching configured names or aliases (`<Name>.png` or `<Name>_*.png`).
+fn load_category_templates(dirs: &[&str], names: &[String]) -> Vec<(String, Vec<Template>)> {
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for dir in dirs {
+        let dir_path = Path::new(dir);
+        if !dir_path.exists() {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(dir_path) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("png"))
+                == Some(true)
+            {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    files.push((stem.to_ascii_lowercase(), p));
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for raw_name in names {
+        let keys = expand_name_keys(raw_name);
+        if keys.is_empty() {
+            continue;
+        }
+        let mut tmpls = Vec::new();
+        for (stem, path) in &files {
+            let matched = keys
+                .iter()
+                .any(|k| stem == k || stem.starts_with(&format!("{k}_")));
+            if matched {
+                match Template::load(path) {
+                    Ok(t) => tmpls.push(t.with_scales(vec![1.0])),
+                    Err(e) => tracing::warn!("donate: gagal load {}: {}", path.display(), e),
+                }
+            }
+        }
+        if !tmpls.is_empty() {
+            out.push((raw_name.clone(), tmpls));
+        }
+    }
+    out
+}
+
+/// Check whether the unread red badge is visible on the chat tab while on MainScreen.
+pub fn check_chat_badge(screen: &Image, cfg: &CoCScreenConfig) -> Option<bool> {
+    let analyzer = ColorAnalyzer::new();
+    has_new_chat_badge(&analyzer, screen, cfg)
+}
+
+async fn dismiss_i_understand(bot: &mut Bot, roi: &DonateRoiConfig) -> Result<()> {
+    let Some(tmpl) = load_button_template("i_understand") else {
+        return Ok(());
+    };
+    let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if let Some(m) = matcher_exact().find_best_region(&screen, &tmpl, roi.i_understand_rect) {
+        let (cx, cy) = m.center();
+        tracing::info!("donate: klik 'I Understand' di ({}, {})", cx, cy);
+        tap(&*bot.emulator, cx, cy).await?;
+        crate::control::sleep_control(Duration::from_millis(600)).await?;
+    }
+    Ok(())
+}
+
+/// Ensure the left Clan Chat drawer is open. Returns `true` if ChatDrawer is active.
+pub async fn open_clan_chat(bot: &mut Bot) -> Result<bool> {
+    let cfg = bot.screen_cfg.clone();
+    let roi = bot.donate_roi.clone();
+    let analyzer = ColorAnalyzer::new();
+
+    let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    match detect_screen(&analyzer, &screen, &cfg) {
+        ScreenStep::ChatDrawer => {
+            dismiss_i_understand(bot, &roi).await?;
+            return Ok(true);
+        }
+        ScreenStep::MainScreen => {}
+        other => {
+            tracing::warn!(
+                "donate: tidak di MainScreen/ChatDrawer ({:?}), batal buka chat",
+                other
+            );
+            return Ok(false);
+        }
+    }
+
+    tap_rect_center(&*bot.emulator, cfg.chat_tab_open).await?;
+    for _ in 0..10 {
+        crate::control::sleep_control(Duration::from_millis(300)).await?;
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if detect_screen(&analyzer, &s, &cfg) == ScreenStep::ChatDrawer {
+            dismiss_i_understand(bot, &roi).await?;
+            return Ok(true);
+        }
+    }
+
+    tracing::warn!("donate: gagal membuka ChatDrawer setelah tap tab chat");
+    Ok(false)
+}
+
+/// Close Clan Chat drawer (and DonateWindow if still open) back to MainScreen.
+pub async fn close_clan_chat(bot: &mut Bot) -> Result<()> {
+    let cfg = bot.screen_cfg.clone();
+    let analyzer = ColorAnalyzer::new();
+    for _ in 0..4 {
+        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let step = detect_screen(&analyzer, &screen, &cfg);
+        match step {
+            ScreenStep::MainScreen => return Ok(()),
+            ScreenStep::DonateWindow => {
+                if !dismiss_screen_step(&*bot.emulator, step, &cfg).await? {
+                    let (fx, fy) = bot.donate_roi.fallback_donate_close_tap;
+                    tap(&*bot.emulator, fx, fy).await?;
+                }
+            }
+            ScreenStep::ChatDrawer | ScreenStep::GlobalChatDrawer => {
+                let _ = dismiss_screen_step(&*bot.emulator, step, &cfg).await?;
+            }
+            _ => return Ok(()),
+        }
+        crate::control::sleep_control(Duration::from_millis(350)).await?;
+    }
+    Ok(())
+}
+
+/// Run CC Request inside an already-open ChatDrawer. Returns `true` if a request was sent.
+pub async fn run_request_cc_in_open_chat(bot: &mut Bot) -> Result<bool> {
+    let roi = bot.donate_roi.clone();
+    let Some(req_tmpl) = load_button_template("request_btn") else {
+        tracing::warn!(
+            "request: template {}/request_btn.png belum ada, lewati request",
+            BUTTONS_DIR
+        );
+        return Ok(false);
+    };
+    let Some(send_tmpl) = load_button_template("send_request_btn") else {
+        tracing::warn!(
+            "request: template {}/send_request_btn.png belum ada, lewati request",
+            BUTTONS_DIR
+        );
+        return Ok(false);
+    };
+
+    let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let m = matcher_exact();
+
+    if let Some(made_tmpl) = load_button_template("request_made") {
+        if m.find_best_region(&screen, &made_tmpl, roi.request_btn_search_rect)
+            .is_some()
+        {
+            tracing::info!("request: Request CC masih cooldown / sudah dibuat");
+            return Ok(false);
+        }
+    }
+
+    let Some(req_match) = m.find_best_region(&screen, &req_tmpl, roi.request_btn_search_rect)
+    else {
+        tracing::info!(
+            "request: tombol Request tidak tersedia (cooldown/CC penuh/tidak dalam clan)"
+        );
+        return Ok(false);
+    };
+
+    let (rx, ry) = req_match.center();
+    tracing::info!("request: klik tombol Request di ({}, {})", rx, ry);
+    tap(&*bot.emulator, rx, ry).await?;
+
+    for _ in 0..10 {
+        crate::control::sleep_control(Duration::from_millis(250)).await?;
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if let Some(send_match) = m.find_best_region(&s, &send_tmpl, roi.send_request_btn_rect) {
+            let (sx, sy) = send_match.center();
+            tracing::info!("request: klik Send Request di ({}, {})", sx, sy);
+            tap(&*bot.emulator, sx, sy).await?;
+            crate::control::sleep_control(Duration::from_millis(500)).await?;
+            return Ok(true);
+        }
+    }
+
+    tracing::warn!("request: popup Send Request tidak muncul");
+    Ok(false)
+}
+
+/// Open chat, try requesting CC, then close chat.
+pub async fn run_request_cc(bot: &mut Bot) -> Result<bool> {
+    if !bot.config.donate.request_enabled {
+        return Ok(false);
+    }
+    if !open_clan_chat(bot).await? {
+        return Ok(false);
+    }
+    let res = run_request_cc_in_open_chat(bot).await;
+    let _ = close_clan_chat(bot).await;
+    res
+}
+
+fn region_luma_chroma(
+    img: &Image,
+    x0: i32,
+    y0: i32,
+    w: u32,
+    h: u32,
+    ignore_transparent: bool,
+) -> (f32, f32) {
+    let iw = img.width() as i32;
+    let ih = img.height() as i32;
+    let rx0 = x0.max(0);
+    let ry0 = y0.max(0);
+    let rx1 = (x0 + w as i32).min(iw);
+    let ry1 = (y0 + h as i32).min(ih);
+    let mut sum_luma = 0.0f64;
+    let mut sum_chroma = 0.0f64;
+    let mut count = 0u64;
+    for y in ry0..ry1 {
+        for x in rx0..rx1 {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            if ignore_transparent && p[3] < 128 {
+                continue;
+            }
+            let r = p[0] as f64;
+            let g = p[1] as f64;
+            let b = p[2] as f64;
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            sum_luma += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            sum_chroma += max_c - min_c;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return (0.0, 0.0);
+    }
+    (
+        (sum_luma / count as f64) as f32,
+        (sum_chroma / count as f64) as f32,
+    )
+}
+
+/// Reject greyed-out / dimmed slots in DonateWindow (since TemplateMatcher runs on grayscale luma).
+pub fn is_slot_active(screen: &Image, hit: &Match, tmpl: &Template) -> bool {
+    let (tmpl_luma, tmpl_chroma) = region_luma_chroma(
+        &tmpl.image,
+        0,
+        0,
+        tmpl.image.width(),
+        tmpl.image.height(),
+        true,
+    );
+    let (patch_luma, patch_chroma) =
+        region_luma_chroma(screen, hit.x, hit.y, hit.w, hit.h, false);
+    if patch_luma < tmpl_luma * 0.65 {
+        return false;
+    }
+    if tmpl_chroma >= 10.0 && patch_chroma < (tmpl_chroma * 0.45).max(6.0) {
+        return false;
+    }
+    true
+}
+
+fn find_first_category_match<'a>(
+    screen: &Image,
+    items: &'a [(String, Vec<Template>)],
+    scan_bounds: RectBounds,
+) -> Option<(&'a str, Match)> {
+    let m = matcher_exact();
+    for (name, tmpls) in items {
+        for tmpl in tmpls {
+            let mut hits = m.find_all_region(screen, tmpl, scan_bounds);
+            hits.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+            for hit in hits {
+                if is_slot_active(screen, &hit, tmpl) {
+                    return Some((name.as_str(), hit));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn rect_is_calibrated(r: Rect) -> bool {
+    r.2 > 0 && r.3 > 0
+}
+
+/// Convert an offset `(dx, dy, w, h)` relative to `anchor (wx, wy)` into clamped screen `Rect`.
+pub fn resolve_relative_rect(anchor: (i32, i32), offset: Rect, sw: i32, sh: i32) -> Option<Rect> {
+    if !rect_is_calibrated(offset) {
+        return None;
+    }
+    let x = (anchor.0 + offset.0).clamp(0, sw.saturating_sub(1));
+    let y = (anchor.1 + offset.1).clamp(0, sh.saturating_sub(1));
+    let max_w = (sw - x).max(0) as u32;
+    let max_h = (sh - y).max(0) as u32;
+    let w = offset.2.min(max_w);
+    let h = offset.3.min(max_h);
+    if w == 0 || h == 0 {
+        None
+    } else {
+        Some((x, y, w, h))
+    }
+}
+
+/// Tight bounding box around the matched anchor so we can verify in <1ms if DonateWindow is still open.
+fn anchor_presence_bounds(hit: &Match, sw: i32, sh: i32) -> RectBounds {
+    let pad = 12;
+    (
+        (hit.x - pad).max(0),
+        (hit.y - pad).max(0),
+        (hit.x + hit.w as i32 + pad).min(sw),
+        (hit.y + hit.h as i32 + pad).min(sh),
+    )
+}
+
+async fn wait_donate_window_anchor(
+    bot: &mut Bot,
+    roi: &DonateRoiConfig,
+    anchor_tmpl: &Template,
+) -> Result<Option<(Match, i32, i32)>> {
+    let m = matcher_exact();
+    for _ in 0..8 {
+        crate::control::sleep_control(Duration::from_millis(220)).await?;
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if let Some(hit) = m.find_best_region(&s, anchor_tmpl, roi.donate_window_anchor_rect) {
+            return Ok(Some((hit, s.width() as i32, s.height() as i32)));
+        }
+    }
+    Ok(None)
+}
+
+async fn close_donate_window_by_retap(
+    bot: &mut Bot,
+    cfg: &CoCScreenConfig,
+    roi: &DonateRoiConfig,
+    donate_btn_pos: (i32, i32),
+    anchor_tmpl: &Template,
+    anchor_bounds: RectBounds,
+) -> Result<()> {
+    tracing::debug!(
+        "donate: menutup DonateWindow dengan re-tap tombol Donate ({}, {})",
+        donate_btn_pos.0,
+        donate_btn_pos.1
+    );
+    tap(&*bot.emulator, donate_btn_pos.0, donate_btn_pos.1).await?;
+    crate::control::sleep_control(Duration::from_millis(350)).await?;
+
+    let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if matcher_exact()
+        .find_best_region(&s, anchor_tmpl, anchor_bounds)
+        .is_some()
+    {
+        if rect_is_calibrated(cfg.donate_window_close) {
+            tap_rect_center(&*bot.emulator, cfg.donate_window_close).await?;
+        } else {
+            tap(
+                &*bot.emulator,
+                roi.fallback_donate_close_tap.0,
+                roi.fallback_donate_close_tap.1,
+            )
+            .await?;
+        }
+        crate::control::sleep_control(Duration::from_millis(300)).await?;
+    }
+    Ok(())
+}
+
+async fn donate_scan_current_view(
+    bot: &mut Bot,
+    anchor_tmpl: &Template,
+    anchor_bounds: RectBounds,
+    items: &[(String, Vec<Template>)],
+    scan_rect: Option<Rect>,
+    clicks_so_far: &mut usize,
+    max_clicks: usize,
+) -> Result<bool> {
+    let Some(rect) = scan_rect else {
+        return Ok(false);
+    };
+    if items.is_empty() || !rect_is_calibrated(rect) {
+        return Ok(false);
+    }
+    let bounds = rect_bounds(rect);
+    let m = matcher_exact();
+
+    while *clicks_so_far < max_clicks {
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if m.find_best_region(&s, anchor_tmpl, anchor_bounds).is_none() {
+            tracing::debug!("donate: anchor DonateWindow hilang (CC sudah penuh / auto-closed)");
+            return Ok(true);
+        }
+        let Some((name, hit)) = find_first_category_match(&s, items, bounds) else {
+            break;
+        };
+        let (cx, cy) = hit.center();
+        tracing::info!(
+            "donate: klik {} di ({}, {}) conf={:.2}",
+            name,
+            cx,
+            cy,
+            hit.confidence
+        );
+        crate::control::check_control().await?;
+        bot.emulator.tap(cx, cy).await?;
+        *clicks_so_far += 1;
+        crate::control::sleep_control(Duration::from_millis(160)).await?;
+    }
+
+    Ok(false)
+}
+
+async fn swipe_category_horizontal(bot: &Bot, rect: Rect) {
+    let sx = rect.0 + (rect.2 as i32 * 85) / 100;
+    let ex = rect.0 + (rect.2 as i32 * 18) / 100;
+    let sy = rect.1 + (rect.3 as i32) / 2;
+    let _ = bot.emulator.swipe(sx, sy, ex, sy, 450).await;
+}
+
+/// Run CC Donate inside an already-open ChatDrawer. Returns number of requests donated.
+pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
+    let cfg = bot.screen_cfg.clone();
+    let roi = bot.donate_roi.clone();
+    let donate_cfg = bot.config.donate.clone();
+
+    let Some(donate_btn_tmpl) = load_button_template("donate_btn") else {
+        tracing::warn!(
+            "donate: template {}/donate_btn.png belum ada, lewati donate",
+            BUTTONS_DIR
+        );
+        return Ok(0);
+    };
+    let Some(anchor_tmpl) = load_button_template("donate_window_anchor") else {
+        tracing::warn!(
+            "donate: template {}/donate_window_anchor.png belum ada, lewati donate",
+            BUTTONS_DIR
+        );
+        return Ok(0);
+    };
+
+    if !rect_is_calibrated(cfg.donate_troop_offset_rect)
+        && !rect_is_calibrated(cfg.donate_spell_offset_rect)
+    {
+        tracing::warn!(
+            "donate: donate_troop_offset_rect & donate_spell_offset_rect masih (0,0,0,0) di screen.rs"
+        );
+        return Ok(0);
+    }
+
+    let troops = load_category_templates(&[TROOPS_DIR, SIEGES_DIR], &donate_cfg.donate_troops);
+    let sieges = load_category_templates(&[SIEGES_DIR, TROOPS_DIR], &donate_cfg.donate_sieges);
+    let spells = load_category_templates(&[SPELLS_DIR], &donate_cfg.donate_spells);
+    if troops.is_empty() && sieges.is_empty() && spells.is_empty() {
+        tracing::warn!(
+            "donate: belum ada template troop/siege/spell yang cocok di assets/templates/donate/"
+        );
+        return Ok(0);
+    }
+
+    let scroll_up_tmpl = load_button_template("scroll_up");
+    let scroll_down_tmpl = load_button_template("scroll_down");
+    let m = matcher_exact();
+
+    if let Some(ref up_tmpl) = scroll_up_tmpl {
+        for _ in 0..3 {
+            let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if let Some(hit) = m.find_best_region(&s, up_tmpl, roi.chat_scroll_up_rect) {
+                let (ux, uy) = hit.center();
+                tap(&*bot.emulator, ux, uy).await?;
+                crate::control::sleep_control(Duration::from_millis(400)).await?;
+            } else {
+                break;
+            }
+        }
+    }
+
+    let mut requests_served = 0usize;
+    let analyzer = ColorAnalyzer::new();
+
+    for page in 0..=donate_cfg.max_chat_scrolls {
+        let mut min_y = roi.donate_btn_search_rect.1;
+
+        for _ in 0..10 {
+            crate::control::check_control().await?;
+            let search_bounds = (
+                roi.donate_btn_search_rect.0,
+                min_y,
+                roi.donate_btn_search_rect.2,
+                roi.donate_btn_search_rect.3,
+            );
+            if search_bounds.3 <= search_bounds.1 {
+                break;
+            }
+
+            let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if detect_screen(&analyzer, &s, &cfg) != ScreenStep::ChatDrawer {
+                tracing::info!("donate: ChatDrawer tertutup, hentikan scan");
+                return Ok(requests_served);
+            }
+
+            let mut buttons = m.find_all_region(&s, &donate_btn_tmpl, search_bounds);
+            buttons.sort_by_key(|b| b.y);
+            let Some(btn) = buttons.into_iter().next() else {
+                break;
+            };
+            min_y = btn.y + btn.h as i32 + 12;
+
+            let (bx, by) = btn.center();
+            tracing::info!("donate: klik tombol Donate di ({}, {})", bx, by);
+            tap(&*bot.emulator, bx, by).await?;
+
+            let Some((anchor_hit, sw, sh)) =
+                wait_donate_window_anchor(bot, &roi, &anchor_tmpl).await?
+            else {
+                tracing::warn!("donate: donate_window_anchor tidak muncul, lanjut tombol berikutnya");
+                continue;
+            };
+
+            let anchor_pos = (anchor_hit.x, anchor_hit.y);
+            let anchor_bounds = anchor_presence_bounds(&anchor_hit, sw, sh);
+            let troop_rect = resolve_relative_rect(anchor_pos, cfg.donate_troop_offset_rect, sw, sh);
+            let spell_rect = resolve_relative_rect(anchor_pos, cfg.donate_spell_offset_rect, sw, sh);
+            tracing::info!(
+                "donate: anchor di ({}, {}) conf={:.2} -> troop_rect={:?}, spell_rect={:?}",
+                anchor_pos.0,
+                anchor_pos.1,
+                anchor_hit.confidence,
+                troop_rect,
+                spell_rect
+            );
+
+            let mut troop_clicks = 0usize;
+            let mut siege_clicks = 0usize;
+            let mut spell_clicks = 0usize;
+            let mut window_closed = false;
+
+            for hpage in 0..=2usize {
+                if troop_clicks < 15
+                    && donate_scan_current_view(
+                        bot,
+                        &anchor_tmpl,
+                        anchor_bounds,
+                        &troops,
+                        troop_rect,
+                        &mut troop_clicks,
+                        15,
+                    )
+                    .await?
+                {
+                    window_closed = true;
+                    break;
+                }
+
+                if siege_clicks < 2
+                    && donate_scan_current_view(
+                        bot,
+                        &anchor_tmpl,
+                        anchor_bounds,
+                        &sieges,
+                        troop_rect,
+                        &mut siege_clicks,
+                        2,
+                    )
+                    .await?
+                {
+                    window_closed = true;
+                    break;
+                }
+
+                if hpage <= 1
+                    && spell_clicks < 5
+                    && donate_scan_current_view(
+                        bot,
+                        &anchor_tmpl,
+                        anchor_bounds,
+                        &spells,
+                        spell_rect,
+                        &mut spell_clicks,
+                        5,
+                    )
+                    .await?
+                {
+                    window_closed = true;
+                    break;
+                }
+
+                // Cek cepat apakah window sudah auto-close sebelum swipe ke halaman kanan
+                let s_chk = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                if m.find_best_region(&s_chk, &anchor_tmpl, anchor_bounds).is_none() {
+                    window_closed = true;
+                    break;
+                }
+
+                if hpage < 2 {
+                    let mut swiped = false;
+                    if let Some(tr) = troop_rect {
+                        if (!troops.is_empty() && troop_clicks < 15)
+                            || (!sieges.is_empty() && siege_clicks < 2)
+                        {
+                            swipe_category_horizontal(bot, tr).await;
+                            swiped = true;
+                        }
+                    }
+                    if hpage == 0 {
+                        if let Some(sr) = spell_rect {
+                            if !spells.is_empty() && spell_clicks < 5 {
+                                swipe_category_horizontal(bot, sr).await;
+                                swiped = true;
+                            }
+                        }
+                    }
+                    if swiped {
+                        crate::control::sleep_control(Duration::from_millis(450)).await?;
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            let total_clicks = troop_clicks + siege_clicks + spell_clicks;
+            let closed3 = window_closed;
+
+            if total_clicks > 0 {
+                requests_served += 1;
+                tracing::info!("donate: terkirim {} klik pada request ini", total_clicks);
+            }
+
+            if !closed3 {
+                close_donate_window_by_retap(
+                    bot,
+                    &cfg,
+                    &roi,
+                    (bx, by),
+                    &anchor_tmpl,
+                    anchor_bounds,
+                )
+                .await?;
+            }
+        }
+
+        if page < donate_cfg.max_chat_scrolls {
+            let scrolled_by_btn = if let Some(ref down_tmpl) = scroll_down_tmpl {
+                let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                if let Some(hit) = m.find_best_region(&s, down_tmpl, roi.chat_scroll_down_rect) {
+                    let (dx, dy) = hit.center();
+                    tap(&*bot.emulator, dx, dy).await?;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if !scrolled_by_btn {
+                let (sx, sy, ex, ey, dur) = roi.chat_swipe_older;
+                let _ = bot.emulator.swipe(sx, sy, ex, ey, dur).await;
+            }
+            crate::control::sleep_control(Duration::from_millis(500)).await?;
+        }
+    }
+
+    Ok(requests_served)
+}
+
+/// Open chat, donate all pending requests, then close chat.
+pub async fn run_donate_cc(bot: &mut Bot) -> Result<usize> {
+    if !bot.config.donate.donate_enabled {
+        return Ok(0);
+    }
+    if !open_clan_chat(bot).await? {
+        return Ok(0);
+    }
+    let res = run_donate_cc_in_open_chat(bot).await;
+    let _ = close_clan_chat(bot).await;
+    res
+}
+
+/// Periodic hook called from `Bot::main_loop_iteration`:
+/// Checks request cooldown + chat badge (or donate interval), opens chat once if needed.
+pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
+    let donate_cfg = bot.config.donate.clone();
+    if !donate_cfg.request_enabled && !donate_cfg.donate_enabled {
+        return Ok(());
+    }
+
+    let request_due = donate_cfg.request_enabled
+        && bot
+            .last_request
+            .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.request_interval_secs))
+            .unwrap_or(true);
+
+    let donate_due = if !donate_cfg.donate_enabled {
+        false
+    } else if donate_cfg.donate_only_on_chat_badge {
+        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        match check_chat_badge(&screen, &bot.screen_cfg) {
+            Some(true) => {
+                tracing::info!("donate: badge merah chat baru terdeteksi di MainScreen");
+                true
+            }
+            Some(false) => {
+                tracing::debug!("donate: tidak ada badge chat baru di MainScreen, skip buka chat");
+                false
+            }
+            None => bot
+                .last_donate
+                .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.donate_interval_secs))
+                .unwrap_or(true),
+        }
+    } else {
+        bot.last_donate
+            .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.donate_interval_secs))
+            .unwrap_or(true)
+    };
+
+    if !request_due && !donate_due {
+        return Ok(());
+    }
+
+    if !open_clan_chat(bot).await? {
+        return Ok(());
+    }
+
+    if request_due {
+        let _ = run_request_cc_in_open_chat(bot).await?;
+        bot.last_request = Some(Instant::now());
+    }
+    if donate_due {
+        let _ = run_donate_cc_in_open_chat(bot).await?;
+        bot.last_donate = Some(Instant::now());
+    }
+
+    close_clan_chat(bot).await?;
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_expansion_handles_full_and_short_names() {
+        let arch = expand_name_keys("Archer");
+        assert!(arch.contains(&"archer".to_string()));
+        assert!(arch.contains(&"arch".to_string()));
+
+        let fspell = expand_name_keys("FSpell");
+        assert!(fspell.contains(&"fspell".to_string()));
+        assert!(fspell.contains(&"freeze".to_string()));
+
+        let ss = expand_name_keys("StoneSlammer");
+        assert!(ss.contains(&"stoneslammer".to_string()));
+        assert!(ss.contains(&"stones".to_string()));
+    }
+}

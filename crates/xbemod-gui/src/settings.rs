@@ -900,7 +900,28 @@ impl ConfigApp {
     }
 
     fn settings_donate(&mut self, ui: &mut egui::Ui) {
-        self.card_with_icon(ui, icons::SHIELD, "Request Troops", None, |s, ui| {
+        self.card_with_icon(ui, icons::SHIELD, "Request Clan Castle", None, |s, ui| {
+            ui.horizontal(|ui| {
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.donate.request_enabled,
+                    "Enable Request CC",
+                );
+                ui.add_space(12.0);
+                ui.add_enabled(
+                    s.config.donate.request_enabled,
+                    egui::DragValue::new(&mut s.config.donate.request_interval_secs)
+                        .range(30..=3600)
+                        .suffix("s interval"),
+                );
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Request text & composition editor will be added later; currently sends active CC request.")
+                    .small()
+                    .color(TEXT_SECONDARY),
+            );
+            ui.add_space(6.0);
             widgets::string_list_editor(
                 ui,
                 "donate_request",
@@ -911,38 +932,84 @@ impl ConfigApp {
             );
         });
 
-        self.card_with_icon(ui, icons::USER, "Donate Troops", None, |s, ui| {
-            widgets::string_list_editor(
-                ui,
-                "donate_troops",
-                &mut s.config.donate.donate_troops,
-                &mut s.list_drafts,
-                "Troop name",
-                &["Archer", "Barbarian", "Balloon", "Wizard"],
-            );
-        });
-
-        self.card_with_icon(ui, icons::CHECK, "Whitelist", None, |s, ui| {
-            widgets::string_list_editor(
-                ui,
-                "donate_whitelist",
-                &mut s.config.donate.whitelist,
-                &mut s.list_drafts,
-                "Player / Keyword",
-                &[],
-            );
-        });
-
-        self.card_with_icon(ui, icons::WARNING, "Blacklist", None, |s, ui| {
-            widgets::string_list_editor(
-                ui,
-                "donate_blacklist",
-                &mut s.config.donate.blacklist,
-                &mut s.list_drafts,
-                "Player / Keyword",
-                &[],
-            );
-        });
+        self.card_with_icon(
+            ui,
+            icons::USER,
+            "Donate Clan Castle (Quick Always)",
+            None,
+            |s, ui| {
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.donate.donate_enabled,
+                    "Enable Donate CC (always quick donate until full)",
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.donate.donate_only_on_chat_badge,
+                        "Only open chat when red badge detected",
+                    );
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Fallback:").color(TEXT_SECONDARY));
+                    ui.add(
+                        egui::DragValue::new(&mut s.config.donate.donate_interval_secs)
+                            .range(15..=600)
+                            .suffix("s"),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Scrolls:").color(TEXT_SECONDARY));
+                    ui.add(
+                        egui::DragValue::new(&mut s.config.donate.max_chat_scrolls)
+                            .range(0..=5),
+                    );
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Donate Troops Priority").color(TEXT_SECONDARY));
+                widgets::string_list_editor(
+                    ui,
+                    "donate_troops",
+                    &mut s.config.donate.donate_troops,
+                    &mut s.list_drafts,
+                    "Troop template stem",
+                    &[
+                        "Archer",
+                        "Barbarian",
+                        "Balloon",
+                        "Dragon",
+                        "ElectroDragon",
+                        "Yeti",
+                        "Wizard",
+                    ],
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Donate Spells Priority").color(TEXT_SECONDARY));
+                widgets::string_list_editor(
+                    ui,
+                    "donate_spells",
+                    &mut s.config.donate.donate_spells,
+                    &mut s.list_drafts,
+                    "Spell template stem",
+                    &["Rage", "Freeze", "Poison", "Lightning", "Healing"],
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("Donate Sieges Priority").color(TEXT_SECONDARY));
+                widgets::string_list_editor(
+                    ui,
+                    "donate_sieges",
+                    &mut s.config.donate.donate_sieges,
+                    &mut s.list_drafts,
+                    "Siege template stem",
+                    &[
+                        "StoneSlammer",
+                        "SiegeBarracks",
+                        "LogLauncher",
+                        "BattleBlimp",
+                        "WallWrecker",
+                    ],
+                );
+            },
+        );
     }
 
     fn settings_scheduler(&mut self, ui: &mut egui::Ui) {

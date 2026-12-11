@@ -118,10 +118,26 @@ pub struct CoCScreenConfig {
     /// Rect/coord to close/back out of the Supercell ID drawer.
     pub supercell_drawer_close: Rect,
 
+    /// Tap target on MainScreen to open the left chat drawer (silver chat tab).
+    pub chat_tab_open: Rect,
+    /// Unread red notification badge on the MainScreen chat tab (2 placeholder pixels).
+    pub chat_new_badge: [PixelPoint; 2],
+
     /// Left chat drawer open over the village.
     pub chat_drawer: [PixelPoint; 2],
     /// Rect to close the chat drawer (arrow/tab on right edge of drawer).
     pub chat_drawer_close: Rect,
+
+    /// Clan Castle Donate popup window (opened after tapping "Donate" in chat).
+    pub donate_window: [PixelPoint; 2],
+    /// Rect/coord to close/click-away the Donate popup window.
+    pub donate_window_close: Rect,
+    /// Offset rect `(dx, dy, w, h)` relative to `donate_window_anchor.png` top-left `(wx, wy)`
+    /// for scanning troop & siege icons inside DonateWindow.
+    pub donate_troop_offset_rect: Rect,
+    /// Offset rect `(dx, dy, w, h)` relative to `donate_window_anchor.png` top-left `(wx, wy)`
+    /// for scanning spell icons inside DonateWindow.
+    pub donate_spell_offset_rect: Rect,
 
     /// Left chat popup/bubble open over the village (no close X, click-away).
     pub left_chat_popup: [PixelPoint; 2],
@@ -301,11 +317,25 @@ impl Default for CoCScreenConfig {
             ],
             supercell_drawer_close: (1045, 35, 0, 0),
 
+            chat_tab_open: (45, 315, 25, 50),
+            chat_new_badge: [
+                PixelPoint::rgb(96, 356, 0xC9, 0x19, 0x36), // TODO: red badge center pixel on chat tab C91936
+                PixelPoint::rgb(96, 338, 0xFF, 0x66, 0x80), // TODO: 2nd red badge pixel on chat tab FF6680
+            ],
+
             chat_drawer: [
                 PixelPoint::rgb(460, 375, 0xEB, 0x8A, 0x3B), // chat close button
                 PixelPoint::rgb(5, 375, 0x42, 0x3B, 0x39),   // chat left border
             ],
             chat_drawer_close: (440, 310, 50, 80),
+
+            donate_window: [
+                PixelPoint::todo(0, 0), // TODO: DonateWindow header/border pixel 1
+                PixelPoint::todo(0, 0), // TODO: DonateWindow header/border pixel 2
+            ],
+            donate_window_close: (0, 0, 0, 0), // TODO: DonateWindow close / click-away rect
+            donate_troop_offset_rect: (-19, 78, 570, 195), // (dx, dy, w, h) relative to donate_window_anchor top-left
+            donate_spell_offset_rect: (-19, 323, 570, 85), // (dx, dy, w, h) relative to donate_window_anchor top-left
 
             left_chat_popup: [
                 PixelPoint::rgb(400, 438, 0xFF, 0xFF, 0xFF), // left chat popup white pixel 1
@@ -490,6 +520,8 @@ pub enum ScreenStep {
     LeftChatPopup,
     /// Left chat gacha/event popup open (dismiss via click-away).
     LeftChatPopupGatcha,
+    /// Clan Castle Donate popup window open over chat.
+    DonateWindow,
     /// Wider global/clan chat drawer open.
     GlobalChatDrawer,
     /// Left chat tab drawer open.
@@ -606,6 +638,8 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "shop_window", &cfg.shop_window, cfg.tolerance);
     log_stage(analyzer, img, "left_chat_popup", &cfg.left_chat_popup, cfg.tolerance);
     log_stage(analyzer, img, "left_chat_popup_gatcha", &cfg.left_chat_popup_gatcha, cfg.tolerance);
+    log_stage(analyzer, img, "donate_window", &cfg.donate_window, cfg.tolerance);
+    log_stage(analyzer, img, "chat_new_badge", &cfg.chat_new_badge, cfg.tolerance);
     log_stage(analyzer, img, "globalchat_drawer", &cfg.globalchat_drawer, cfg.tolerance);
     log_stage(analyzer, img, "chat_drawer", &cfg.chat_drawer, cfg.tolerance);
     log_stage(analyzer, img, "battle_card_choice", &cfg.battle_card_choice, cfg.tolerance);
@@ -698,6 +732,8 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::LeftChatPopup
     } else if is_left_chat_popup_gatcha(analyzer, img, cfg) {
         ScreenStep::LeftChatPopupGatcha
+    } else if is_donate_window(analyzer, img, cfg) {
+        ScreenStep::DonateWindow
     } else if is_globalchat_drawer(analyzer, img, cfg) {
         ScreenStep::GlobalChatDrawer
     } else if is_chat_drawer(analyzer, img, cfg) {
@@ -758,6 +794,7 @@ pub fn matching_screens(
     if is_shop_window(analyzer, img, cfg) { hits.push(ScreenStep::ShopWindow); }
     if is_left_chat_popup(analyzer, img, cfg) { hits.push(ScreenStep::LeftChatPopup); }
     if is_left_chat_popup_gatcha(analyzer, img, cfg) { hits.push(ScreenStep::LeftChatPopupGatcha); }
+    if is_donate_window(analyzer, img, cfg) { hits.push(ScreenStep::DonateWindow); }
     if is_globalchat_drawer(analyzer, img, cfg) { hits.push(ScreenStep::GlobalChatDrawer); }
     if is_chat_drawer(analyzer, img, cfg) { hits.push(ScreenStep::ChatDrawer); }
     if is_battle_card_choice(analyzer, img, cfg) { hits.push(ScreenStep::BattleCardChoice); }
@@ -862,6 +899,26 @@ pub fn is_settings_modal(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenC
 /// Supercell ID account list drawer.
 pub fn is_supercell_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.supercell_drawer, cfg.tolerance)
+}
+
+/// Clan Castle Donate popup window open.
+pub fn is_donate_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    all_match(analyzer, img, &cfg.donate_window, cfg.tolerance)
+}
+
+/// Check whether the unread red badge is visible on the chat tab (MainScreen).
+///
+/// Returns `None` if `cfg.chat_new_badge` is uncalibrated (`PixelPoint::todo`),
+/// `Some(true)` if all calibrated pixels match, or `Some(false)` otherwise.
+pub fn has_new_chat_badge(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> Option<bool> {
+    if !cfg.chat_new_badge.iter().any(|p| p.is_calibrated()) {
+        return None;
+    }
+    Some(all_match(analyzer, img, &cfg.chat_new_badge, cfg.tolerance))
 }
 
 /// Left chat drawer open.
@@ -1173,6 +1230,9 @@ pub async fn dismiss_screen_step(
                 cfg.left_chat_popup_gatcha_close,
             )
             .await
+        }
+        ScreenStep::DonateWindow => {
+            tap_if_calibrated(emulator, "Donate window", cfg.donate_window_close).await
         }
         ScreenStep::GlobalChatDrawer => {
             tap_if_calibrated(emulator, "Global chat drawer", cfg.globalchat_drawer_close).await
@@ -1553,6 +1613,29 @@ mod tests {
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.chat_drawer), &cfg),
             ScreenStep::ChatDrawer
+        );
+
+        // Uncalibrated badge returns None; calibrated badge returns Some(true/false).
+        let mut uncal_cfg = cfg.clone();
+        uncal_cfg.chat_new_badge = [PixelPoint::todo(0, 0), PixelPoint::todo(0, 0)];
+        assert_eq!(has_new_chat_badge(&analyzer, &img_with(&uncal_cfg.main), &uncal_cfg), None);
+        let mut badge_cfg = cfg.clone();
+        badge_cfg.chat_new_badge = [
+            PixelPoint::rgb(92, 355, 0xC9, 0x19, 0x36), //C91936
+            PixelPoint::todo(0, 0),
+        ];
+        badge_cfg.donate_window = [
+            PixelPoint::rgb(540, 120, 0x86, 0x79, 0x73),
+            PixelPoint::todo(0, 0),
+        ];
+        assert_eq!(has_new_chat_badge(&analyzer, &img_with(&cfg.main), &badge_cfg), Some(false));
+        assert_eq!(
+            has_new_chat_badge(&analyzer, &img_with(&badge_cfg.chat_new_badge), &badge_cfg),
+            Some(true)
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&badge_cfg.donate_window), &badge_cfg),
+            ScreenStep::DonateWindow
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.left_chat_popup), &cfg),

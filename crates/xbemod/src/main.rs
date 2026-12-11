@@ -169,6 +169,9 @@ enum Commands {
     /// Scan the bottom attack bar on AttackPage (saves debug overlay).
     #[command(name = "test-attack-bar")]
     TestAttackBar,
+    /// One-shot test for Clan Chat Request & Donate.
+    #[command(name = "test-donate")]
+    TestDonate(commands::TestDonateArgs),
 }
 
 /// Hanya membuat Tokio runtime untuk subcommand async agar GUI & perintah sync
@@ -347,6 +350,12 @@ fn main() -> Result<()> {
             cli.profile,
             cli.profiles_dir,
             cli.instance,
+        )),
+        Commands::TestDonate(args) => block_on_async(commands::test_donate_cmd(
+            cli.profile,
+            cli.profiles_dir,
+            cli.instance,
+            args,
         )),
     }
 }
@@ -748,7 +757,7 @@ fn run_gui(profile_name: String, profiles_dir: PathBuf) -> Result<()> {
     let profile = Profile::load(profiles_dir.join(&profile_name))?;
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1000.0, 700.0])
+            .with_inner_size([1150.0, 900.0])
             .with_min_inner_size([800.0, 600.0]),
         ..Default::default()
     };
