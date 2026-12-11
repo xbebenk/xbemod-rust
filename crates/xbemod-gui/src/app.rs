@@ -1719,6 +1719,47 @@ impl ConfigApp {
                                     Err(e) => format!("error: {}", e),
                                 };
                             }
+
+                            if ui
+                                .button(format!("{}  Test Village Report", icons::HOUSE))
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Village Report (OCR + glyphs)...");
+                                let res = match s.make_action_bot_with(true, false) {
+                                    Ok(mut b) => s.rt.block_on(async {
+                                        let ocr = b.auto_upgrade_ocr.borrow();
+                                        let rep = xbemod_core::village::report::run_village_report(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &ocr,
+                                            &xbemod_core::village::report::VillageConfig::default(),
+                                            &b.screen_cfg,
+                                            None,
+                                            true,
+                                        )
+                                        .await?;
+                                        Ok::<String, anyhow::Error>(format!(
+                                            "VillageReport -> G:{} E:{} D:{} Gem:{} Builders:{}/{} (ok={}) | saved Logs/village_crops/ (+glyphs)",
+                                            rep.gold,
+                                            rep.elixir,
+                                            rep.dark,
+                                            rep.gems,
+                                            rep.free_builders,
+                                            rep.total_builders,
+                                            rep.ok
+                                        ))
+                                    }),
+                                    Err(e) => Err(e),
+                                };
+                                s.vision_screen_status = match res {
+                                    Ok(msg) => {
+                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                        msg
+                                    }
+                                    Err(e) => format!("error: {}", e),
+                                };
+                            }
                         });
                     });
 
