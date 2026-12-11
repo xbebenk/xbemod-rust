@@ -939,13 +939,24 @@ Audit langsung dari source + `cargo check/test --workspace` (69 test lulus, 0 ga
   `xbemod-vision/build.rs`.
 - Koordinat switch-account `(885,363)` dan `(725,178)` masih perlu verifikasi/kalibrasi.
 
-### Next (updated 2026-12-09)
-- Kalibrasi/verifikasi koordinat switch-account pada layar nyata.
-- Lengkapi atau hapus template auto-upgrade yang hilang agar startup tanpa warning.
-- Wire `switch_accounts` + interval dari config; sambungkan collect/upgrade ke loop penuh.
-- Implementasi attack/search/donate/CC/scheduler (CSV/SmartFarm) memakai `village_size` + army.
-- Putuskan implementasi atau penghapusan `xbemod-ipc`.
+### 2026-12-11 — Attack/EBO/Report, Donate CC, Scenery Audit, ProblemKind, Halt-Attack & Multi-Attack Cycle (DONE)
+
+**Milestone ter-merge ke `main` (`6d569ad`)**
+- **Attack, OCR & Report** (`6eb2888` .. `5801177`): `attack/search.rs`, `attack/smart_farm.rs`, `attack/bar.rs`, `attack/report.rs` (`Attack Report` tab + `Logs/attack_report.txt` & `Logs/attack_log.csv`), dynamic diamond, EBO (`EndBattleConfig` + `coc-damage`), smart spells, `StarBonusPage`, `ConfirmSurrenderWindow`, `ReturnHomeLose`, CLI `test-loot-ocr` & `test-attack-bar`.
+- **Clan Chat Request & Donate** (`50d090f` .. `d2dc326`): `donate/mod.rs` & `donate/roi.rs`, `chat_new_badge`, `RequestWindow`, tombol `scroll_up`/`scroll_down`, proteksi grey-button, CLI `test-donate`, Vision Tester per-card status + tombol tes donate, header pill terpadu.
+- **Scenery Calibration & Audit** (`a086aeb`, `d2dc326`): `resolve_stone_ref_1080`, `audit_scenery_templates`, `check_scenery_calibration`, `MS` terkalibrasi (7/58 `calibrated_1080 = true`), CLI `list-sceneries` & `findstone --all`.
+- **ProblemKind Crop Classifier, Halt-Attack & Multi-Attack Cycle** (`17534a3`, `6d569ad`):
+  - `ProblemKind` (`Update` stop bot tanpa klik Play Store, `AnotherDevice` cooldown 5m lalu `problem_ok`, lainnya tap `problem_ok`, `Unknown` dump crop ke `Logs/problem_crops/`).
+  - `HaltAttackWhen` / `HaltAttackAction` (`SkipAttack`, `ExcludeFromSwitch`, `StopBot`) + `skip_collect_when_full` via `main_storage_full` (`has_dark` guard) & Vision Tester `Test Main Storage`.
+  - `attacks_per_cycle` (`1..=10`) dalam alur terstruktur: `FirstCheck` -> Chat (`has_badge` prioritas `donate -> request`, normal `request -> donate`) -> `attack_loop` -> `collect` & post-attack hooks (`daily_bonus`, `achievements`, `clan_capital_gold`) -> unified `check_autoupgrade` -> `builderbase_routine` -> `switch_or_halt_at_end`.
+
+### Next (updated 2026-12-11)
+- Uji live lengkap `Request & Donate`, `Halt Attack (Storage Full)`, `attacks_per_cycle`, dan `ProblemKind` (`another_device.png`).
+- Kalibrasi & uji live `ReturnHome` loot (`gain_gold`, `gain_elixir`, `gain_dark`, `win_bonus_*`).
+- Kalibrasi scenery tersisa (51/58) dan bereskan hint lama (`stoneTD-89-203`, `treeSM-62-123`).
+- Lengkapi aset attack (`coc-troopcount` `0,3,5,7,9`, `StoneS`, `smartfarm/`, `spells/`) & audit CSV attack.
+- Wire interval di `Bot::new` dari `BotConfig`, lengkapi hook post-attack/BB, dan bereskan warning missing `auto_upgrade` templates.
 
 ---
 
-*Plan finalized on 2026-12-03 with user decisions incorporated. Status audited 2026-12-09.*
+*Plan finalized on 2026-12-03 with user decisions incorporated. Status updated 2026-12-11.*
