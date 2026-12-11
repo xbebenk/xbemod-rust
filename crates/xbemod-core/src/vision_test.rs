@@ -281,7 +281,7 @@ pub async fn test_donate_window(
 
     let mut btn_count = 0usize;
     let donate_btn_path = Path::new("assets/templates/donate/buttons/donate_btn.png");
-    if donate_btn_path.exists() {
+    if xbemod_vision::assets::exists(donate_btn_path) {
         if let Ok(t) = Template::load(donate_btn_path) {
             let t = t.with_scales(vec![1.0]);
             for m in matcher.find_all_region(&screen, &t, donate_roi.donate_btn_search_rect) {
@@ -301,7 +301,7 @@ pub async fn test_donate_window(
 
     let req_btn_path = Path::new("assets/templates/donate/buttons/request_btn.png");
     let mut req_hit = false;
-    if req_btn_path.exists() {
+    if xbemod_vision::assets::exists(req_btn_path) {
         if let Ok(t) = Template::load(req_btn_path) {
             let t = t.with_scales(vec![1.0]);
             if let Some(m) =
@@ -322,7 +322,7 @@ pub async fn test_donate_window(
     }
 
     let anchor_path = Path::new("assets/templates/donate/buttons/donate_window_anchor.png");
-    if !anchor_path.exists() {
+    if !xbemod_vision::assets::exists(anchor_path) {
         let _ = overlay.save(dbg_dir.join("donate_window_overlay.png"));
         return Ok(format!(
             "donate_btn={} req_btn={} | anchor template belum ada ({}) -> saved donate_window_raw.png & overlay",
@@ -430,7 +430,7 @@ fn inspect_button_in_rect(
         roi_color,
         2,
     );
-    if !tmpl_path.exists() {
+    if !xbemod_vision::assets::exists(tmpl_path) {
         return format!("{}:NO_TMPL", name);
     }
     let Ok(tmpl) = Template::load(tmpl_path) else {
@@ -536,7 +536,7 @@ pub async fn test_chat_scroll_buttons(
     );
     let mut donate_hits = Vec::new();
     let donate_btn_path = Path::new("assets/templates/donate/buttons/donate_btn.png");
-    if donate_btn_path.exists() {
+    if xbemod_vision::assets::exists(donate_btn_path) {
         if let Ok(t) = Template::load(donate_btn_path) {
             let t = t.with_scales(vec![1.0]);
             let m85 = TemplateMatcher {
@@ -670,7 +670,7 @@ pub async fn test_donate_button(
     );
 
     let btn_path = Path::new("assets/templates/donate/buttons/donate_btn.png");
-    if !btn_path.exists() {
+    if !xbemod_vision::assets::exists(btn_path) {
         let _ = overlay.save(dbg_dir.join("donate_btn_overlay.png"));
         return Ok(format!(
             "Screen={:?} | donate_btn:NO_TMPL ({}) | saved Logs/donate_crops/donate_btn_overlay.png",

@@ -5,6 +5,7 @@
 
 //#![warn(missing_docs)]
 
+pub mod assets;
 pub mod capture;
 pub mod color;
 pub mod ocr;

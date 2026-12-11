@@ -88,7 +88,7 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
     let mut targets: Vec<(String, i32, i32, f32)> = Vec::new();
     for (name, file) in types {
         let path = dir.join(file);
-        if !path.exists() {
+        if !xbemod_vision::assets::exists(&path) {
             tracing::warn!("collect: template {} tidak ada", path.display());
             continue;
         }

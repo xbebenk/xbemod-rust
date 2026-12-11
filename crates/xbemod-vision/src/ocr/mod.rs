@@ -157,23 +157,16 @@ impl SymbolOcr {
 
     /// Load every font subdirectory inside `base_dir` (e.g. `assets/ocr_symbols`).
     pub fn load_fonts_dir(&mut self, base_dir: &std::path::Path) -> Result<usize> {
-        if !base_dir.is_dir() {
+        if !crate::assets::is_dir(base_dir) {
             return Err(XbeModError::NotFound(format!(
                 "ocr_symbols directory not found: {}",
                 base_dir.display()
             )));
         }
         let mut count = 0usize;
-        for entry in std::fs::read_dir(base_dir).map_err(XbeModError::Io)? {
-            let entry = entry.map_err(XbeModError::Io)?;
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                self.load_font(name, &path)?;
-                count += 1;
-            }
+        for (name, path) in crate::assets::list_subdirs(base_dir)? {
+            self.load_font(&name, &path)?;
+            count += 1;
         }
         Ok(count)
     }
@@ -183,7 +176,7 @@ impl SymbolOcr {
         name: &str,
         dir: &std::path::Path,
     ) -> Result<()> {
-        if !dir.is_dir() {
+        if !crate::assets::is_dir(dir) {
             return Err(XbeModError::NotFound(format!(
                 "font directory not found: {}",
                 dir.display()
@@ -194,19 +187,13 @@ impl SymbolOcr {
         let mut widths = Vec::new();
         let mut heights = Vec::new();
 
-        for entry in std::fs::read_dir(dir)
-            .map_err(|e| XbeModError::Io(e))?
-        {
-            let entry = entry.map_err(|e| XbeModError::Io(e))?;
-            let path = entry.path();
+        for path in crate::assets::list_files(dir)? {
             if path.extension().and_then(|e| e.to_str()) != Some("png") {
                 continue;
             }
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             let ch = parse_symbol_char(stem);
-            let img = image::open(&path)
-                .map_err(|e| XbeModError::Image(format!("failed to load {}: {}", path.display(), e)))?
-                .to_rgba8();
+            let img = crate::assets::load_image(&path)?;
             // Tight-crop to the glyph bounding box (bright pixels on dark bg).
             let img = tight_crop_bright(&img);
             let (w, h) = img.dimensions();

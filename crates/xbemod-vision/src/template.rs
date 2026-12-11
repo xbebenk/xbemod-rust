@@ -40,11 +40,9 @@ pub struct Template {
 }
 
 impl Template {
-    /// Load a template from a PNG file path.
+    /// Load a template from a PNG file path (disk override -> embedded fallback).
     pub fn load(path: &std::path::Path) -> Result<Self> {
-        let img = image::open(path)
-            .map_err(|e| XbeModError::Image(format!("failed to load template {}: {}", path.display(), e)))?
-            .to_rgba8();
+        let img = crate::assets::load_image(path)?;
         Ok(Self::from_image(img))
     }
 

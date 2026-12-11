@@ -90,17 +90,38 @@ pub fn estimate_script_duration_ms(script: &str) -> u64 {
         .sum()
 }
 
-/// Push the minitouch binary to the device and chmod 755.
-pub async fn push_binary(adb: &Path, serial: &str, local_bin: &Path) -> Result<()> {
-    if !local_bin.exists() {
+static EMBEDDED_MINITOUCH: &[u8] = include_bytes!("../../../tools/minitouch/minitouch");
+
+fn resolve_local_minitouch_bin(local_bin: &Path) -> Result<PathBuf> {
+    if local_bin.exists() {
+        return Ok(local_bin.to_path_buf());
+    }
+    let is_default = local_bin == Path::new(DEFAULT_LOCAL_MINITOUCH)
+        || local_bin.file_name().and_then(|s| s.to_str()) == Some("minitouch");
+    if !is_default {
         return Err(anyhow!(
             "minitouch binary not found at '{}' (switch input_mode to 'legacy_adb' in profile config if minitouch is unavailable)",
             local_bin.display()
         ));
     }
-    tracing::info!("minitouch: pushing {} -> {}", local_bin.display(), MINITOUCH_REMOTE_PATH);
+    let dir = std::env::temp_dir().join("xbemod_minitouch");
+    std::fs::create_dir_all(&dir)?;
+    let out_path = dir.join("minitouch");
+    let need_write = std::fs::metadata(&out_path)
+        .map(|m| m.len() != EMBEDDED_MINITOUCH.len() as u64)
+        .unwrap_or(true);
+    if need_write {
+        std::fs::write(&out_path, EMBEDDED_MINITOUCH)?;
+    }
+    Ok(out_path)
+}
+
+/// Push the minitouch binary to the device and chmod 755.
+pub async fn push_binary(adb: &Path, serial: &str, local_bin: &Path) -> Result<()> {
+    let actual_bin = resolve_local_minitouch_bin(local_bin)?;
+    tracing::info!("minitouch: pushing {} -> {}", actual_bin.display(), MINITOUCH_REMOTE_PATH);
     let push = crate::adb_command(adb)
-        .args(["-s", serial, "push", &local_bin.to_string_lossy(), MINITOUCH_REMOTE_PATH])
+        .args(["-s", serial, "push", &actual_bin.to_string_lossy(), MINITOUCH_REMOTE_PATH])
         .output()
         .await
         .map_err(|e| anyhow!("adb push minitouch failed: {}", e))?;

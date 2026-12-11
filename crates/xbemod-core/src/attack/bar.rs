@@ -24,7 +24,7 @@ impl AttackBarAssets {
     /// Missing directory or files log a warning and do not panic.
     pub fn load(dir: &Path) -> Self {
         let mut out = Self::default();
-        if !dir.is_dir() {
+        if !xbemod_vision::assets::is_dir(dir) {
             tracing::warn!(
                 "attack_bar: folder template {} belum ada (buat & isi PNG unit untuk scan bar)",
                 dir.display()
@@ -32,7 +32,7 @@ impl AttackBarAssets {
             return out;
         }
 
-        let entries = match std::fs::read_dir(dir) {
+        let entries = match xbemod_vision::assets::list_files(dir) {
             Ok(e) => e,
             Err(e) => {
                 tracing::warn!("attack_bar: gagal baca {}: {}", dir.display(), e);
@@ -40,8 +40,7 @@ impl AttackBarAssets {
             }
         };
 
-        for entry in entries.flatten() {
-            let path = entry.path();
+        for path in entries {
             if path.extension().and_then(|e| e.to_str()) != Some("png") {
                 continue;
             }
