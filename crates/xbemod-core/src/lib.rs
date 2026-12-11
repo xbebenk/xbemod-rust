@@ -16,7 +16,11 @@ pub mod vision_test;
 
 pub use attack::{AccountLootTotals, AttackReportEntry, SessionLootReport};
 pub use bot::{Bot, BotTelemetry, GameState, RunState};
-pub use screen::{detect_screen, dismiss_screen_step, inspect_screen, wait_main_screen, CoCScreenConfig, MainKind, ScreenStep};
+pub use screen::{
+    classify_problem_kind, crop_problem_image, detect_screen, dismiss_screen_step,
+    dismiss_screen_step_with_image, inspect_screen, wait_main_screen, CoCScreenConfig, MainKind,
+    ProblemClassification, ProblemKind, ScreenStep,
+};
 pub use state::BotState;
 
 #[cfg(test)]

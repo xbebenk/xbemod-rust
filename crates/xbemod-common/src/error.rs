@@ -41,6 +41,9 @@ pub enum XbeModError {
     #[error("bot stopped")]
     Stopped,
 
+    #[error("game update required; bot halted")]
+    UpdateRequired,
+
     #[error("unknown error: {0}")]
     Unknown(String),
 }

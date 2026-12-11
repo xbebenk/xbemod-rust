@@ -6,14 +6,16 @@ use crate::auto_upgrade::runner::run_auto_upgrade;
 use crate::screen::{wait_main_screen, CoCScreenConfig};
 use crate::state::BotState;
 use crate::village::collect_resources;
-use crate::village::report::{run_village_report, VillageConfig};
+use crate::village::report::{
+    detect_main_storage_full, run_village_report, should_halt_attack, VillageConfig,
+};
 use crate::village::view::converge_view;
 use anyhow::Result;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use xbemod_common::{BotConfig, Profile};
+use xbemod_common::{BotConfig, HaltAttackAction, HaltAttackWhen, Profile};
 use xbemod_emulator::EmulatorControl;
 use xbemod_vision::{ScreenCapture, SymbolOcr, TemplateMatcher};
 
@@ -345,7 +347,10 @@ impl Bot {
         let err = match first {
             Ok(()) => return Ok(()),
             Err(e) => {
-                if crate::control::is_stopped_xbemod_error(&e) || self.run_state() == RunState::Stopped {
+                if crate::control::is_stopped_xbemod_error(&e)
+                    || matches!(e, xbemod_common::XbeModError::UpdateRequired)
+                    || self.run_state() == RunState::Stopped
+                {
                     return Err(e.into());
                 }
                 e
@@ -378,6 +383,7 @@ impl Bot {
                     Ok(()) => return Ok(()),
                     Err(e2) => {
                         if crate::control::is_stopped_xbemod_error(&e2)
+                            || matches!(e2, xbemod_common::XbeModError::UpdateRequired)
                             || self.run_state() == RunState::Stopped
                         {
                             return Err(e2.into());
@@ -412,6 +418,404 @@ impl Bot {
         )
         .await?;
         Ok(())
+    }
+
+    async fn read_village_report(&mut self) -> Result<crate::village::report::VillageReport> {
+        let ocr = self.auto_upgrade_ocr.borrow();
+        run_village_report(
+            &*self.emulator,
+            &mut *self.capture,
+            &self.screenshot_path,
+            &ocr,
+            &VillageConfig::default(),
+            &self.screen_cfg,
+            None,
+            false,
+        )
+        .await
+        .map_err(anyhow::Error::from)
+    }
+
+    async fn run_upgrade_phase(&mut self) -> Result<bool> {
+        self.set_telemetry_step("Village report & auto-upgrade");
+        let report = self.read_village_report().await?;
+        if self.check_abort().is_some() {
+            return Ok(false);
+        }
+
+        let mut ran_upgrade = false;
+        if !self.auto_upgrade_config.enabled {
+            tracing::info!("Skip auto-upgrade: nonaktif di konfigurasi");
+        } else if !report.ok {
+            tracing::warn!(
+                "Skip auto-upgrade: village report gagal membaca total builder (ok=false)"
+            );
+        } else if report.free_builders == 0 && !self.auto_upgrade_config.use_builder_potion {
+            tracing::info!(
+                "Skip auto-upgrade: builders 0/{} (use_builder_potion=false)",
+                report.total_builders
+            );
+        } else {
+            if report.free_builders == 0 {
+                tracing::info!(
+                    "Builders 0/{}, masuk auto-upgrade untuk cek Builder Potion/Apprentice",
+                    report.total_builders
+                );
+            }
+            run_auto_upgrade(self).await?;
+            ran_upgrade = true;
+        }
+        if report.ok {
+            self.last_upgrade_check = Some(Instant::now());
+        }
+        Ok(ran_upgrade)
+    }
+
+    async fn check_storage_halted(&mut self) -> Result<(bool, crate::village::report::MainStorageStatus)> {
+        let halt_when = self.config.search.halt_attack_when;
+        if halt_when == HaltAttackWhen::Disabled {
+            return Ok((false, crate::village::report::MainStorageStatus::default()));
+        }
+        let vcfg = VillageConfig::default();
+        let frame = crate::screen::capture_screen(
+            &*self.emulator,
+            &mut *self.capture,
+            &self.screenshot_path,
+        )
+        .await?;
+        let status = detect_main_storage_full(&frame, &vcfg, &self.screen_cfg);
+        Ok((should_halt_attack(&status, halt_when), status))
+    }
+
+    /// FirstCheck routine: MainScreen -> Converge -> VillageReport + TH ->
+    /// (if halted & builder ready -> Auto-Upgrade -> VillageReport & check halt -> Converge zoom).
+    async fn first_check_routine(&mut self) -> Result<(bool, bool, Option<bool>)> {
+        self.set_telemetry_step("FirstCheck: MainScreen & converge");
+        self.recover_main_screen(Duration::from_secs(120)).await?;
+        if let Some(cont) = self.check_abort() {
+            return Ok((false, false, Some(cont)));
+        }
+
+        if let Some(cont) = self.ensure_converged().await? {
+            return Ok((false, false, Some(cont)));
+        }
+
+        self.set_telemetry_step("FirstCheck: VillageReport & TH");
+        let report = self.read_village_report().await?;
+        if let Some(cont) = self.check_abort() {
+            return Ok((false, false, Some(cont)));
+        }
+        tracing::info!(
+            "FirstCheck: TH{} | builders {}/{} (report_ok={})",
+            self.auto_upgrade_config.town_hall_level,
+            report.free_builders,
+            report.total_builders,
+            report.ok
+        );
+
+        let halt_when = self.config.search.halt_attack_when;
+        let (mut halted, status) = self.check_storage_halted().await?;
+        let mut upgraded = false;
+
+        let can_try_upgrade = self.auto_upgrade_config.enabled
+            && report.ok
+            && (report.free_builders > 0 || self.auto_upgrade_config.use_builder_potion);
+
+        if halted && can_try_upgrade {
+            tracing::info!(
+                "FirstCheck: halt_attack={:?} aktif (G={} E={} D={}) & builder tersedia -> Auto-Upgrade dulu",
+                halt_when,
+                status.gold_full,
+                status.elixir_full,
+                status.dark_full
+            );
+            self.set_telemetry_step("FirstCheck: Auto-Upgrade");
+            run_auto_upgrade(self).await?;
+            upgraded = true;
+            if report.ok {
+                self.last_upgrade_check = Some(Instant::now());
+            }
+            if let Some(cont) = self.check_abort() {
+                return Ok((halted, upgraded, Some(cont)));
+            }
+
+            self.recover_main_screen(Duration::from_secs(60)).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok((halted, upgraded, Some(cont)));
+            }
+
+            // Habis upgrade village kadang auto-zoom -> wajib re-converge sebelum cek ulang.
+            self.needs_converge = true;
+            self.village_diamond = None;
+            if let Some(cont) = self.ensure_converged().await? {
+                return Ok((halted, upgraded, Some(cont)));
+            }
+
+            let post_report = self.read_village_report().await?;
+            tracing::info!(
+                "FirstCheck post-upgrade: builders {}/{} (ok={})",
+                post_report.free_builders,
+                post_report.total_builders,
+                post_report.ok
+            );
+            let (still_halted, _) = self.check_storage_halted().await?;
+            halted = still_halted;
+            if !halted {
+                tracing::info!("FirstCheck: resource berkurang setelah Auto-Upgrade; lanjut normal!");
+            }
+        }
+
+        if halted {
+            tracing::warn!(
+                "FirstCheck: storage tetap penuh ({:?}); flag halted=true (action={:?})",
+                halt_when,
+                self.config.search.halt_attack_action
+            );
+        }
+
+        Ok((halted, upgraded, None))
+    }
+
+    /// Attack loop: up to `attacks_per_cycle` (1..=10) iterations of Search -> Attack -> Request/Donate.
+    /// Returns `(did_attack, mid_halted, abort_signal)`.
+    async fn attack_loop(&mut self) -> Result<(bool, bool, Option<bool>)> {
+        let max_attacks = self.config.search.attacks_per_cycle.clamp(1, 10);
+        let mut did_attack = false;
+        let mut mid_halted = false;
+
+        for idx in 0..max_attacks {
+            if let Some(cont) = self.check_abort() {
+                return Ok((did_attack, mid_halted, Some(cont)));
+            }
+
+            if idx > 0 {
+                let (halted_now, _) = self.check_storage_halted().await?;
+                if halted_now {
+                    tracing::warn!(
+                        "attack_loop: storage penuh setelah attack #{}/{}; hentikan sisa attack pada cycle ini.",
+                        idx,
+                        max_attacks
+                    );
+                    mid_halted = true;
+                    break;
+                }
+            }
+
+            self.set_telemetry_step(&format!("Attack {}/{}", idx + 1, max_attacks));
+            let Some(summary) = crate::attack::run_attack_cycle(self).await? else {
+                tracing::info!(
+                    "attack_loop: attack {}/{} selesai tanpa battle (no troops / batal); akhiri attack loop.",
+                    idx + 1,
+                    max_attacks
+                );
+                break;
+            };
+
+            did_attack = true;
+            let active_acc = self.switch_accounts.get(self.account_cursor).copied();
+            let entry = self.attack_report.record_attack(active_acc, &summary);
+            let elapsed_secs = self.session_started.elapsed().as_secs();
+            crate::attack::report::log_and_persist_attack_report(
+                &entry,
+                &self.attack_report,
+                elapsed_secs,
+            );
+            if let Ok(mut t) = self.telemetry.lock() {
+                t.attack_report = self.attack_report.clone();
+                t.session_elapsed_secs = elapsed_secs;
+            }
+
+            self.last_attack = Some(Instant::now());
+            self.needs_converge = true;
+            self.village_diamond = None;
+            if let Some(cont) = self.check_abort() {
+                return Ok((did_attack, mid_halted, Some(cont)));
+            }
+
+            self.recover_main_screen(Duration::from_secs(60)).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok((did_attack, mid_halted, Some(cont)));
+            }
+
+            if self.config.donate.request_enabled || self.config.donate.donate_enabled {
+                self.set_telemetry_step(&format!(
+                    "Chat Request/Donate (post-attack {}/{})",
+                    idx + 1,
+                    max_attacks
+                ));
+                crate::donate::maybe_run_chat_routine(self).await?;
+                if let Some(cont) = self.check_abort() {
+                    return Ok((did_attack, mid_halted, Some(cont)));
+                }
+            }
+        }
+
+        Ok((did_attack, mid_halted, None))
+    }
+
+    async fn check_daily_bonus(&mut self) -> Result<()> {
+        tracing::debug!("check_daily_bonus: belum diimplementasikan (skip)");
+        Ok(())
+    }
+
+    async fn check_achievements(&mut self) -> Result<()> {
+        tracing::debug!("check_achievements: belum diimplementasikan (skip)");
+        Ok(())
+    }
+
+    async fn collect_clan_capital_gold(&mut self) -> Result<()> {
+        tracing::debug!("collect_clan_capital_gold: belum diimplementasikan (skip)");
+        Ok(())
+    }
+
+    async fn builderbase_routine(&mut self) -> Result<()> {
+        tracing::debug!("builderbase_routine: belum diimplementasikan (skip)");
+        Ok(())
+    }
+
+    async fn switch_or_halt_at_end(&mut self, halted: bool) -> Result<Option<bool>> {
+        let mut excluded_current_account = false;
+        let mut excluded_account_id: Option<u32> = None;
+
+        if halted {
+            let halt_when = self.config.search.halt_attack_when;
+            match self.config.search.halt_attack_action {
+                HaltAttackAction::SkipAttack => {}
+                HaltAttackAction::StopBot => {
+                    if self.switch_accounts.len() <= 1 {
+                        tracing::warn!(
+                            "Halt Attack ({:?}): storage penuh pada mode single-account; menghentikan bot di akhir loop.",
+                            halt_when
+                        );
+                        if let Ok(mut ctrl) = self.control.lock() {
+                            *ctrl = RunState::Stopped;
+                        }
+                        return Ok(Some(false));
+                    }
+                    tracing::warn!(
+                        "Halt Attack ({:?}): multi-account aktif, StopBot dialihkan ke rotasi normal.",
+                        halt_when
+                    );
+                }
+                HaltAttackAction::ExcludeFromSwitch => {
+                    if self.switch_accounts.len() > 1 {
+                        let removed = self.switch_accounts.remove(self.account_cursor);
+                        if self.account_cursor >= self.switch_accounts.len() {
+                            self.account_cursor = 0;
+                        }
+                        excluded_current_account = true;
+                        excluded_account_id = Some(removed);
+                        if let Ok(mut t) = self.telemetry.lock() {
+                            t.account_total = self.switch_accounts.len();
+                        }
+                        tracing::warn!(
+                            "Halt Attack ({:?}): slot #{} dikeluarkan dari rotasi switch (sisa {} akun).",
+                            halt_when,
+                            removed,
+                            self.switch_accounts.len()
+                        );
+                    } else if self.switch_accounts.len() == 1 {
+                        let removed = self.switch_accounts.remove(0);
+                        tracing::warn!(
+                            "Halt Attack ({:?}): slot #{} (akun terakhir) storage penuh; menghentikan bot.",
+                            halt_when,
+                            removed
+                        );
+                        if let Ok(mut ctrl) = self.control.lock() {
+                            *ctrl = RunState::Stopped;
+                        }
+                        return Ok(Some(false));
+                    }
+                }
+            }
+        }
+
+        if excluded_current_account {
+            let next_cursor = self.account_cursor % self.switch_accounts.len();
+            let next_account = self.switch_accounts[next_cursor];
+            let prev = excluded_account_id.unwrap_or(next_account);
+            self.set_telemetry_step(&format!("Switching to slot #{}", next_account));
+            tracing::info!(
+                "Rotasi akun (slot #{} dikeluarkan) -> slot #{} ({}/{})",
+                prev,
+                next_account,
+                next_cursor + 1,
+                self.switch_accounts.len()
+            );
+            crate::village::switch_account(self, next_account).await?;
+
+            self.account_cursor = next_cursor;
+            let next_state = self
+                .account_timers
+                .get(&next_account)
+                .cloned()
+                .unwrap_or_default();
+            self.last_attack = next_state.last_attack;
+            self.last_collect = next_state.last_collect;
+            self.last_upgrade_check = next_state.last_upgrade_check;
+            self.last_request = next_state.last_request;
+            self.last_donate = next_state.last_donate;
+            *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
+
+            self.needs_converge = true;
+            self.village_diamond = None;
+            self.just_switched_account = true;
+
+            if let Some(cont) = self.check_abort() {
+                return Ok(Some(cont));
+            }
+        } else if self.switch_accounts.len() > 1 {
+            let current_account = self.switch_accounts[self.account_cursor];
+            let next_cursor = (self.account_cursor + 1) % self.switch_accounts.len();
+            let next_account = self.switch_accounts[next_cursor];
+
+            self.account_timers.insert(
+                current_account,
+                AccountState {
+                    last_attack: self.last_attack,
+                    last_collect: self.last_collect,
+                    last_upgrade_check: self.last_upgrade_check,
+                    last_request: self.last_request,
+                    last_donate: self.last_donate,
+                    upgrade_session: self.auto_upgrade_session.borrow().clone(),
+                },
+            );
+
+            self.set_telemetry_step(&format!("Switching to slot #{}", next_account));
+            tracing::info!(
+                "Rotasi akun: slot #{} ({}/{}) -> slot #{} ({}/{})",
+                current_account,
+                self.account_cursor + 1,
+                self.switch_accounts.len(),
+                next_account,
+                next_cursor + 1,
+                self.switch_accounts.len()
+            );
+            crate::village::switch_account(self, next_account).await?;
+
+            self.account_cursor = next_cursor;
+            let next_state = self
+                .account_timers
+                .get(&next_account)
+                .cloned()
+                .unwrap_or_default();
+            self.last_attack = next_state.last_attack;
+            self.last_collect = next_state.last_collect;
+            self.last_upgrade_check = next_state.last_upgrade_check;
+            self.last_request = next_state.last_request;
+            self.last_donate = next_state.last_donate;
+            *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
+
+            self.needs_converge = true;
+            self.village_diamond = None;
+            self.just_switched_account = true;
+
+            if let Some(cont) = self.check_abort() {
+                return Ok(Some(cont));
+            }
+        }
+
+        Ok(None)
     }
 
     /// Enter the main bot loop. Runs until stopped.
@@ -463,6 +867,19 @@ impl Bot {
                 Err(e) => {
                     if crate::control::is_stopped_error(&e) || self.run_state() == RunState::Stopped {
                         tracing::info!("Bot stopped cleanly during active routine.");
+                        break;
+                    }
+                    let is_update_required = e.chain().any(|cause| {
+                        matches!(
+                            cause.downcast_ref::<xbemod_common::XbeModError>(),
+                            Some(xbemod_common::XbeModError::UpdateRequired)
+                        )
+                    });
+                    if is_update_required {
+                        tracing::error!("Game membutuhkan update; menghentikan bot.");
+                        if let Ok(mut ctrl) = self.control.lock() {
+                            *ctrl = RunState::Stopped;
+                        }
                         break;
                     }
                     tracing::error!("Error in main loop iteration: {e:#}");
@@ -562,55 +979,61 @@ impl Bot {
 
         self.maybe_refresh_preview().await;
 
-        // 2.6. Pastikan kamera sudah zoomout & ter-center (ukur village) sebelum attack/routine
-        if let Some(cont) = self.ensure_converged().await? {
+        // 3. FirstCheck routine (MainScreen -> Converge -> VillageReport + TH -> Upgrade-if-halted + Re-converge)
+        let (mut halted, upgraded_in_first_check, abort_cont) =
+            self.first_check_routine().await?;
+        if let Some(cont) = abort_cont {
             return Ok(cont);
         }
 
-        // 3. Attack / Search dulu (bila search.enabled) supaya loot langsung bisa dipakai upgrade
-        let should_attack = self.config.search.enabled
-            && self
-                .last_attack
-                .map(|t| t.elapsed() >= self.attack_interval)
-                .unwrap_or(true);
-        if should_attack {
-            self.set_telemetry_step("Searching & attacking");
-            if let Some(summary) = crate::attack::run_attack_cycle(self).await? {
-                let active_acc = self.switch_accounts.get(self.account_cursor).copied();
-                let entry = self.attack_report.record_attack(active_acc, &summary);
-                let elapsed_secs = self.session_started.elapsed().as_secs();
-                crate::attack::report::log_and_persist_attack_report(
-                    &entry,
-                    &self.attack_report,
-                    elapsed_secs,
-                );
-                if let Ok(mut t) = self.telemetry.lock() {
-                    t.attack_report = self.attack_report.clone();
-                    t.session_elapsed_secs = elapsed_secs;
+        let mut did_attack = false;
+        if !halted {
+            // 4. Clan Chat awal (RequestCC <-> DonateCC dalam 1x buka chat)
+            if self.config.donate.request_enabled || self.config.donate.donate_enabled {
+                self.set_telemetry_step("Checking Clan Chat (Request/Donate)");
+                crate::donate::maybe_run_chat_routine(self).await?;
+                if let Some(cont) = self.check_abort() {
+                    return Ok(cont);
                 }
             }
-            self.last_attack = Some(Instant::now());
-            self.needs_converge = true;
-            self.village_diamond = None;
-            if let Some(cont) = self.check_abort() {
-                return Ok(cont);
+
+            // 5. Attack loop (1..=10x per cycle: Search -> Attack -> Request/Donate)
+            let due_attack = self.config.search.enabled
+                && self
+                    .last_attack
+                    .map(|t| t.elapsed() >= self.attack_interval)
+                    .unwrap_or(true);
+            if due_attack {
+                let (attacked, mid_halted, atk_abort) = self.attack_loop().await?;
+                did_attack = attacked;
+                if mid_halted {
+                    halted = true;
+                }
+                if let Some(cont) = atk_abort {
+                    return Ok(cont);
+                }
             }
-            self.recover_main_screen(Duration::from_secs(60)).await?;
-            if let Some(cont) = self.check_abort() {
-                return Ok(cont);
-            }
+        } else {
+            tracing::info!(
+                "FirstCheck: halted=true (action={:?}); skip chat/attack pada cycle ini.",
+                self.config.search.halt_attack_action
+            );
         }
 
-        // 4. Collect resources (re-converge jika kamera di-reset setelah attack)
-        let should_collect = self
-            .last_collect
-            .map(|t| t.elapsed() >= self.collect_interval)
-            .unwrap_or(true);
+        // 6. Collect resources (skip jika halted & skip_collect_when_full aktif)
+        let skip_collect_full = halted && self.config.search.skip_collect_when_full;
+        if skip_collect_full {
+            tracing::info!("Skip Collect Resources: storage penuh (skip_collect_when_full=true).");
+        }
+        let should_collect = !skip_collect_full
+            && self
+                .last_collect
+                .map(|t| t.elapsed() >= self.collect_interval)
+                .unwrap_or(true);
         if should_collect {
             if let Some(cont) = self.ensure_converged().await? {
                 return Ok(cont);
             }
-
             self.set_telemetry_step("Collecting resources");
             collect_resources(self).await?;
             if let Some(cont) = self.check_abort() {
@@ -619,130 +1042,30 @@ impl Bot {
             self.last_collect = Some(Instant::now());
         }
 
-        // 4.5. Clan Chat Request & Donate (badge detector + request cooldown)
-        if self.config.donate.request_enabled || self.config.donate.donate_enabled {
-            self.set_telemetry_step("Checking Clan Chat (Request/Donate)");
-            crate::donate::maybe_run_chat_routine(self).await?;
-            if let Some(cont) = self.check_abort() {
-                return Ok(cont);
-            }
-        }
+        // 7. Post-attack village checks (Daily Bonus, Achievements, Clan Capital Gold)
+        self.check_daily_bonus().await?;
+        self.check_achievements().await?;
+        self.collect_clan_capital_gold().await?;
 
-        // 4.5. Clan Chat Request & Donate (badge detector + request cooldown)
-        if self.config.donate.request_enabled || self.config.donate.donate_enabled {
-            self.set_telemetry_step("Checking Clan Chat (Request/Donate)");
-            crate::donate::maybe_run_chat_routine(self).await?;
-            if let Some(cont) = self.check_abort() {
-                return Ok(cont);
-            }
-        }
-
-        // 5. Village report & Auto-Upgrade (berdasarkan cooldown)
-        let should_upgrade = self
+        // 8. Check Auto-Upgrade terpadu (jalan jika baru selesai attack atau cooldown upgrade due, dan belum ditolak FirstCheck)
+        let upgrade_due = self
             .last_upgrade_check
             .map(|t| t.elapsed() >= self.upgrade_interval)
             .unwrap_or(true);
-        if should_upgrade {
-            self.set_telemetry_step("Village report & auto-upgrade");
-            let report = {
-                let ocr = self.auto_upgrade_ocr.borrow();
-                run_village_report(
-                    &*self.emulator,
-                    &mut *self.capture,
-                    &self.screenshot_path,
-                    &ocr,
-                    &VillageConfig::default(),
-                    &self.screen_cfg,
-                    None,
-                    false,
-                )
-                .await?
-            };
+        if self.auto_upgrade_config.enabled && (did_attack || (!upgraded_in_first_check && upgrade_due))
+        {
+            let _ = self.run_upgrade_phase().await?;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
-            }
-
-            if !self.auto_upgrade_config.enabled {
-                tracing::info!("Skip auto-upgrade: nonaktif di konfigurasi");
-            } else if !report.ok {
-                tracing::warn!(
-                    "Skip auto-upgrade: village report gagal membaca total builder (ok=false)"
-                );
-            } else if report.free_builders == 0 && !self.auto_upgrade_config.use_builder_potion {
-                tracing::info!(
-                    "Skip auto-upgrade: builders 0/{} (use_builder_potion=false)",
-                    report.total_builders
-                );
-            } else {
-                if report.free_builders == 0 {
-                    tracing::info!(
-                        "Builders 0/{}, masuk auto-upgrade untuk cek Builder Potion/Apprentice",
-                        report.total_builders
-                    );
-                }
-                run_auto_upgrade(self).await?;
-            }
-            if let Some(cont) = self.check_abort() {
-                return Ok(cont);
-            }
-            if report.ok {
-                self.last_upgrade_check = Some(Instant::now());
             }
         }
 
-        // 6. Switch ke akun berikutnya (jika mode multi-account aktif)
-        if self.switch_accounts.len() > 1 {
-            let current_account = self.switch_accounts[self.account_cursor];
-            let next_cursor = (self.account_cursor + 1) % self.switch_accounts.len();
-            let next_account = self.switch_accounts[next_cursor];
+        // 9. Builder Base routine
+        self.builderbase_routine().await?;
 
-            // Simpan timer & session akun saat ini
-            self.account_timers.insert(
-                current_account,
-                AccountState {
-                    last_attack: self.last_attack,
-                    last_collect: self.last_collect,
-                    last_upgrade_check: self.last_upgrade_check,
-                    last_request: self.last_request,
-                    last_donate: self.last_donate,
-                    upgrade_session: self.auto_upgrade_session.borrow().clone(),
-                },
-            );
-
-            self.set_telemetry_step(&format!("Switching to slot #{}", next_account));
-            tracing::info!(
-                "Rotasi akun: slot #{} ({}/{}) -> slot #{} ({}/{})",
-                current_account,
-                self.account_cursor + 1,
-                self.switch_accounts.len(),
-                next_account,
-                next_cursor + 1,
-                self.switch_accounts.len()
-            );
-            crate::village::switch_account(self, next_account).await?;
-
-            // Pindah cursor & muat state akun tujuan
-            self.account_cursor = next_cursor;
-            let next_state = self
-                .account_timers
-                .get(&next_account)
-                .cloned()
-                .unwrap_or_default();
-            self.last_attack = next_state.last_attack;
-            self.last_collect = next_state.last_collect;
-            self.last_upgrade_check = next_state.last_upgrade_check;
-            self.last_request = next_state.last_request;
-            self.last_donate = next_state.last_donate;
-            *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
-
-            // Wajib reset kamera & diamond untuk desa akun baru
-            self.needs_converge = true;
-            self.village_diamond = None;
-            self.just_switched_account = true;
-
-            if let Some(cont) = self.check_abort() {
-                return Ok(cont);
-            }
+        // 10. Switch account / eksekusi flag halted di ujung loop
+        if let Some(cont) = self.switch_or_halt_at_end(halted).await? {
+            return Ok(cont);
         }
 
         if self.switch_accounts.len() <= 1 {

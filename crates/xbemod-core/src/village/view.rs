@@ -1,7 +1,7 @@
 //! Village view convergence: zoom-out + center base using stone & village size.
 
 use crate::helpers::click::random_center_drag;
-use crate::screen::{detect_screen, dismiss_screen_step, ScreenStep};
+use crate::screen::{detect_screen, dismiss_screen_step_with_image, ScreenStep};
 use crate::village::objects::StoneResult;
 use crate::village::scenery::{diamond_center, get_scenery_ref, resolve_stone_ref_1080};
 use crate::village::size::get_village_size;
@@ -85,7 +85,9 @@ pub async fn converge_view(
                 step,
                 popup_retries
             );
-            let acted = dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
+            let acted =
+                dismiss_screen_step_with_image(&*bot.emulator, step, Some(&img), &bot.screen_cfg)
+                    .await?;
             let wait_ms = if acted { 900 } else { 700 };
             crate::control::sleep_control(std::time::Duration::from_millis(wait_ms)).await?;
         };

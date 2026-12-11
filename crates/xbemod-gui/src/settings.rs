@@ -823,6 +823,15 @@ impl ConfigApp {
                     &mut s.config.search.next_button_search,
                     "Click Next continuously while searching",
                 );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Attacks per cycle:");
+                    ui.add(
+                        egui::DragValue::new(&mut s.config.search.attacks_per_cycle)
+                            .range(1..=10)
+                            .suffix("x"),
+                    );
+                });
             },
         );
 
@@ -895,6 +904,86 @@ impl ConfigApp {
                             .suffix("k"),
                     );
                 });
+            },
+        );
+
+        self.card_with_icon(
+            ui,
+            icons::SHIELD,
+            "Halt Attack (Storage Full)",
+            Some("Stop/skip attacking when own home-village resource bars are full"),
+            |s, ui| {
+                use xbemod_common::{HaltAttackAction, HaltAttackWhen};
+
+                let when_label = |w: HaltAttackWhen| match w {
+                    HaltAttackWhen::Disabled => "Disabled (Never halt)",
+                    HaltAttackWhen::GoldFull => "Gold Full",
+                    HaltAttackWhen::ElixirFull => "Elixir Full",
+                    HaltAttackWhen::DarkFull => "Dark Elixir Full",
+                    HaltAttackWhen::GoldAndElixirFull => "Gold & Elixir Full",
+                    HaltAttackWhen::AllFull => "All Storage Full",
+                    HaltAttackWhen::AnyFull => "Any Storage Full",
+                };
+                egui::ComboBox::new("halt_attack_when", "Halt Attack If")
+                    .selected_text(when_label(s.config.search.halt_attack_when))
+                    .show_ui(ui, |ui| {
+                        for opt in [
+                            HaltAttackWhen::Disabled,
+                            HaltAttackWhen::GoldFull,
+                            HaltAttackWhen::ElixirFull,
+                            HaltAttackWhen::DarkFull,
+                            HaltAttackWhen::GoldAndElixirFull,
+                            HaltAttackWhen::AllFull,
+                            HaltAttackWhen::AnyFull,
+                        ] {
+                            ui.selectable_value(
+                                &mut s.config.search.halt_attack_when,
+                                opt,
+                                when_label(opt),
+                            );
+                        }
+                    });
+
+                ui.add_space(6.0);
+                let active = s.config.search.halt_attack_when != HaltAttackWhen::Disabled;
+                let action_label = |a: HaltAttackAction| match a {
+                    HaltAttackAction::SkipAttack => "Skip Attack (continue other tasks)",
+                    HaltAttackAction::ExcludeFromSwitch => {
+                        "Exclude Account from Switch (multi-account)"
+                    }
+                    HaltAttackAction::StopBot => "Stop Bot (single-account only)",
+                };
+                ui.add_enabled_ui(active, |ui| {
+                    egui::ComboBox::new("halt_attack_action", "When Full Action")
+                        .selected_text(action_label(s.config.search.halt_attack_action))
+                        .show_ui(ui, |ui| {
+                            for act in [
+                                HaltAttackAction::SkipAttack,
+                                HaltAttackAction::ExcludeFromSwitch,
+                                HaltAttackAction::StopBot,
+                            ] {
+                                ui.selectable_value(
+                                    &mut s.config.search.halt_attack_action,
+                                    act,
+                                    action_label(act),
+                                );
+                            }
+                        });
+                    ui.add_space(6.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.search.skip_collect_when_full,
+                        "Skip Collect Resources when storage is full",
+                    );
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "If Auto-Upgrade is enabled, upgrades run first before halting. Calibrate bars via Vision Tester -> Test Main Storage.",
+                    )
+                    .small()
+                    .color(TEXT_SECONDARY),
+                );
             },
         );
     }
