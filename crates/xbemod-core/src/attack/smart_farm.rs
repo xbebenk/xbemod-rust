@@ -445,7 +445,7 @@ async fn dismiss_battle_card_if_present(bot: &mut Bot) -> Result<bool> {
             dismiss_screen_step(&*bot.emulator, ScreenStep::BattleCardChoice, &bot.screen_cfg)
                 .await?;
         if acted {
-            sleep_control(Duration::from_millis(1200)).await?;
+            sleep_control(Duration::from_millis(2500)).await?;
         }
         return Ok(acted);
     }
@@ -781,11 +781,17 @@ pub(crate) async fn monitor_battle_with_spells(
                     || bot.attack_roi.win_bonus_gold.2 > 0
                     || bot.attack_roi.win_bonus_elixir.2 > 0;
                 if any_rh_roi {
+                    tracing::info!("ReturnHome terdeteksi ({:?}), tunggu 5.6s untuk baca loot...", step);
                     sleep_control(Duration::from_millis(5600)).await?;
                     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
                     let dbg = bot.config.advanced.debug_images;
                     let ocr = bot.auto_upgrade_ocr.borrow();
                     let rh = read_return_home_loot(&settled, &ocr, &bot.attack_roi, step == ScreenStep::ReturnHome, dbg);
+                    tracing::info!(
+                        "ReturnHome OCR: gain={}/{}/{} bonus={}/{}/{}",
+                        rh.gain.gold, rh.gain.elixir, rh.gain.dark,
+                        rh.bonus.gold, rh.bonus.elixir, rh.bonus.dark
+                    );
                     gain_loot = rh.gain;
                     bonus_loot = rh.bonus;
                 }
@@ -801,7 +807,7 @@ pub(crate) async fn monitor_battle_with_spells(
             ScreenStep::BattleCardChoice => {
                 tracing::info!("Battle monitor: popup 3-kartu event terdeteksi, memilih kartu...");
                 if dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await? {
-                    sleep_control(Duration::from_millis(1200)).await?;
+                    sleep_control(Duration::from_millis(2500)).await?;
                     last_loot_change = Instant::now();
                     last_pct_change = Instant::now();
                     continue;
@@ -836,31 +842,76 @@ pub(crate) async fn monitor_battle_with_spells(
                     final_loot = cur_loot;
                 }
 
+                let mut loot_changed = false;
                 match last_loot {
                     Some(prev) if prev == cur_tuple => {}
-                    _ => {
+                    Some(_) => {
+                        last_loot = Some(cur_tuple);
+                        last_loot_change = Instant::now();
+                        loot_changed = true;
+                    }
+                    None => {
                         last_loot = Some(cur_tuple);
                         last_loot_change = Instant::now();
                     }
                 }
 
+                let mut pct_changed = false;
                 if let Some(p) = cur_pct {
-                    if last_pct != Some(p) {
-                        last_pct = Some(p);
-                        last_pct_change = Instant::now();
+                    match last_pct {
+                        Some(prev) if prev == p => {}
+                        Some(_) => {
+                            last_pct = Some(p);
+                            last_pct_change = Instant::now();
+                            pct_changed = true;
+                        }
+                        None => {
+                            last_pct = Some(p);
+                            last_pct_change = Instant::now();
+                        }
                     }
                 }
 
-                tracing::debug!(
-                    "Battle monitor ({}s): [G] {} [E] {} [D] {} pct={:?} stars={} unit={}",
-                    elapsed.as_secs(),
+                let loot_rem = ebo.stop_on_no_loot_change.then(|| {
+                    ebo.no_loot_change_secs
+                        .max(3)
+                        .saturating_sub(last_loot_change.elapsed().as_secs())
+                });
+                let pct_rem = (ebo.stop_on_pct_no_change && cur_pct.is_some()).then(|| {
+                    ebo.pct_no_change_secs
+                        .max(3)
+                        .saturating_sub(last_pct_change.elapsed().as_secs())
+                });
+                let exit_str = match (loot_rem, pct_rem) {
+                    (Some(a), Some(b)) => format!("Exit in {}s", a.min(b)),
+                    (Some(a), None) | (None, Some(a)) => format!("Exit in {}s", a),
+                    (None, None) => format!(
+                        "Exit in {}s",
+                        max_battle.as_secs().saturating_sub(elapsed.as_secs())
+                    ),
+                };
+                let pct_str = cur_pct
+                    .map(|p| format!("{}%", p))
+                    .unwrap_or_else(|| "-".to_string());
+                tracing::info!(
+                    "EBO ({}): [G] {} [E] {} [DE] {} [%] {} [★] {} (unit={})",
+                    exit_str,
                     cur_loot.gold,
                     cur_loot.elixir,
                     cur_loot.dark,
-                    cur_pct,
+                    pct_str,
                     stars,
                     rem_units
                 );
+                if loot_changed || pct_changed {
+                    let what = match (loot_changed, pct_changed) {
+                        (true, true) => "Loot & Damage%",
+                        (true, false) => "Loot",
+                        (false, true) => "Damage%",
+                        _ => "",
+                    };
+                    tracing::info!("{} change detected, waiting...", what);
+                }
 
                 if ebo.stop_when_loot_zero && zero_loot_ticks >= 2 {
                     tracing::info!("Battle EBO: sisa loot musuh 0/0/0 -> End Battle");
@@ -1097,7 +1148,7 @@ pub async fn run_smart_farm(
         )
         .await?
         {
-            sleep_control(Duration::from_millis(1200)).await?;
+            sleep_control(Duration::from_millis(2500)).await?;
             leftover_img =
                 capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         }
