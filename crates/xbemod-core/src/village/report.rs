@@ -111,6 +111,29 @@ fn crop(img: &Image, r: Region, invert: bool) -> ImageBuf {
     out
 }
 
+/// Keep only neutral bright-white HUD text pixels on pure black background
+/// so bright yellow/gold progress bars (high R/G, low B) never merge with digits.
+fn isolate_white_hud_text(img: &ImageBuf) -> ImageBuf {
+    let (w, h) = img.dimensions();
+    let mut out = ImageBuf::from_pixel(w, h, Rgba([0, 0, 0, 255]));
+    for (px, py, p) in img.enumerate_pixels() {
+        let (r, g, b) = (p[0], p[1], p[2]);
+        if r >= 210 && g >= 210 && b >= 200 {
+            out.put_pixel(px, py, *p);
+        }
+    }
+    out
+}
+
+fn crop_for_ocr(img: &Image, r: Region, invert: bool) -> ImageBuf {
+    let cropped = crop(img, r, invert);
+    if invert {
+        cropped
+    } else {
+        isolate_white_hud_text(&cropped)
+    }
+}
+
 fn digits(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_digit()).collect()
 }
@@ -126,7 +149,7 @@ fn read_number_chars(
     font: &str,
     invert: bool,
 ) -> (u64, Vec<(char, i32, u32)>) {
-    let cropped = crop(img, r, invert);
+    let cropped = crop_for_ocr(img, r, invert);
     match ocr.recognize(&cropped, font) {
         Ok(res) => {
             tracing::info!("ocr[{:?} {}] raw={:?} conf={:.2}", r, font, res.text, res.confidence);
@@ -140,8 +163,14 @@ fn read_number_chars(
     }
 }
 
-fn read_builders(ocr: &SymbolOcr, img: &Image, r: Region, font: &str, invert: bool) -> (u32, u32) {
-    let cropped = crop(img, r, invert);
+fn read_builders_chars(
+    ocr: &SymbolOcr,
+    img: &Image,
+    r: Region,
+    font: &str,
+    invert: bool,
+) -> ((u32, u32), Vec<(char, i32, u32)>) {
+    let cropped = crop_for_ocr(img, r, invert);
     match ocr.recognize(&cropped, font) {
         Ok(res) => {
             let raw = res.text.trim();
@@ -152,19 +181,38 @@ fn read_builders(ocr: &SymbolOcr, img: &Image, r: Region, font: &str, invert: bo
                 raw,
                 res.confidence
             );
+            let boxes = res.char_results.iter().map(|c| (c.ch, c.bbox.0, c.bbox.2)).collect();
             if let Some(pos) = raw.find('#') {
                 let a: u32 = digits(&raw[..pos]).parse().unwrap_or(0);
                 let b: u32 = digits(&raw[pos + 1..]).parse().unwrap_or(0);
-                (a, b)
+                ((a, b), boxes)
             } else {
-                (0, 0)
+                ((0, 0), boxes)
             }
         }
         Err(e) => {
             tracing::warn!("ocr[{:?} {}] error: {}", r, font, e);
-            (0, 0)
+            ((0, 0), Vec::new())
         }
     }
+}
+
+fn save_field_debug(
+    img: &Image,
+    dbg: &Path,
+    stem: &str,
+    r: Region,
+    invert: bool,
+    boxes: &[(char, i32, u32)],
+) {
+    let cropped = crop_for_ocr(img, r, invert);
+    let _ = xbemod_vision::ocr::extract_glyph_crops(&cropped, &dbg.join("glyphs"), stem, 230);
+    let mut ov = crop(img, r, false);
+    let h = ov.height();
+    for (_ch, x, w) in boxes {
+        crate::helpers::pixels::draw_rect(&mut ov, *x, 0, *w, h, (255, 0, 0, 255), 1);
+    }
+    let _ = ov.save(dbg.join(format!("{}_overlay.png", stem)));
 }
 
 /// Capture the main screen and build a [`VillageReport`].
@@ -227,39 +275,65 @@ pub async fn run_village_report(
 
     let want = |f: &str| only.map(|o| o.eq_ignore_ascii_case(f) || o.eq_ignore_ascii_case("all")).unwrap_or(true);
 
-    let mut gold_boxes: Vec<(char, i32, u32)> = Vec::new();
     let gold = if want("gold") {
-        let (v, b) = read_number_chars(ocr, &img, cfg.gold, &cfg.font_resources, cfg.invert);
-        gold_boxes = b;
+        let (v, boxes) = read_number_chars(ocr, &img, cfg.gold, &cfg.font_resources, cfg.invert);
+        if ocr_debug {
+            save_field_debug(&img, &dbg, "gold", cfg.gold, cfg.invert, &boxes);
+        }
         v
     } else {
         0
     };
 
-    // Overlay recognized char boxes on the original (non-inverted) gold crop.
-    if want("gold") {
-        let mut ov = crop(&img, cfg.gold, false);
-        let h = ov.height();
-        for (_ch, x, w) in &gold_boxes {
-            crate::helpers::pixels::draw_rect(&mut ov, *x, 0, *w, h, (255, 0, 0, 255), 1);
+    let elixir = if want("elixir") {
+        let (v, boxes) = read_number_chars(ocr, &img, cfg.elixir, &cfg.font_resources, cfg.invert);
+        if ocr_debug {
+            save_field_debug(&img, &dbg, "elixir", cfg.elixir, cfg.invert, &boxes);
         }
-        let _ = ov.save(dbg.join("gold_overlay.png"));
-    }
-
-    let elixir = if want("elixir") { read_number(ocr, &img, cfg.elixir, &cfg.font_resources, cfg.invert) } else { 0 };
-    let (dark, gems) = if has_dark {
-        (
-            if want("dark") { read_number(ocr, &img, cfg.dark, &cfg.font_resources, cfg.invert) } else { 0 },
-            if want("gems") { read_number(ocr, &img, cfg.gems_with_dark, &cfg.font_resources, cfg.invert) } else { 0 },
-        )
+        v
     } else {
-        (
-            0,
-            if want("gems") { read_number(ocr, &img, cfg.gems_no_dark, &cfg.font_resources, cfg.invert) } else { 0 },
-        )
+        0
     };
+
+    let (dark, gems) = if has_dark {
+        let d = if want("dark") {
+            let (v, boxes) = read_number_chars(ocr, &img, cfg.dark, &cfg.font_resources, cfg.invert);
+            if ocr_debug {
+                save_field_debug(&img, &dbg, "dark", cfg.dark, cfg.invert, &boxes);
+            }
+            v
+        } else {
+            0
+        };
+        let g = if want("gems") {
+            let (v, boxes) = read_number_chars(ocr, &img, cfg.gems_with_dark, &cfg.font_resources, cfg.invert);
+            if ocr_debug {
+                save_field_debug(&img, &dbg, "gems", cfg.gems_with_dark, cfg.invert, &boxes);
+            }
+            v
+        } else {
+            0
+        };
+        (d, g)
+    } else {
+        let g = if want("gems") {
+            let (v, boxes) = read_number_chars(ocr, &img, cfg.gems_no_dark, &cfg.font_resources, cfg.invert);
+            if ocr_debug {
+                save_field_debug(&img, &dbg, "gems", cfg.gems_no_dark, cfg.invert, &boxes);
+            }
+            v
+        } else {
+            0
+        };
+        (0, g)
+    };
+
     let (free_builders, total_builders) = if want("builders") {
-        read_builders(ocr, &img, cfg.builders, &cfg.font_builders, cfg.invert)
+        let ((free, total), boxes) = read_builders_chars(ocr, &img, cfg.builders, &cfg.font_builders, cfg.invert);
+        if ocr_debug {
+            save_field_debug(&img, &dbg, "builders", cfg.builders, cfg.invert, &boxes);
+        }
+        (free, total)
     } else {
         (0, 0)
     };
@@ -305,7 +379,7 @@ pub fn read_main_elixir_from_image(
     if !ocr.fonts.contains_key(&cfg.font_resources) {
         return None;
     }
-    let cropped = crop(img, cfg.elixir, cfg.invert);
+    let cropped = crop_for_ocr(img, cfg.elixir, cfg.invert);
     let res = ocr.recognize(&cropped, &cfg.font_resources).ok()?;
     let d = digits(&res.text);
     if d.is_empty() {
