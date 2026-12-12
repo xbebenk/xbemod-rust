@@ -1943,6 +1943,71 @@ impl ConfigApp {
                             s.add_log(lvl, &format!("VisionTester [Find Tree]: {}", msg.0));
                             s.vision_status = msg.0;
                         }
+                        ui.separator();
+                        if ui.button(format!("{}  Zoom Out", icons::MAGNIFYING_GLASS)).clicked() {
+                            s.add_log("INFO", "VisionTester: running Zoom Out (coarse)...");
+                            let msg = match s.make_action_bot() {
+                                Ok(b) => s
+                                    .rt
+                                    .block_on(async { b.emulator.zoom_out(false).await })
+                                    .map(|_| "zoom_out(coarse): ok".to_string())
+                                    .unwrap_or_else(|e| format!("zoom_out error: {}", e)),
+                                Err(e) => format!("error: {}", e),
+                            };
+                            s.add_log("INFO", &format!("VisionTester [Zoom Out]: {}", msg));
+                            s.vision_status = msg;
+                        }
+                        if ui.button("Zoom Out (Fine)").clicked() {
+                            s.add_log("INFO", "VisionTester: running Zoom Out (fine)...");
+                            let msg = match s.make_action_bot() {
+                                Ok(b) => s
+                                    .rt
+                                    .block_on(async { b.emulator.zoom_out(true).await })
+                                    .map(|_| "zoom_out(fine): ok".to_string())
+                                    .unwrap_or_else(|e| format!("zoom_out(fine) error: {}", e)),
+                                Err(e) => format!("error: {}", e),
+                            };
+                            s.add_log("INFO", &format!("VisionTester [Zoom Out Fine]: {}", msg));
+                            s.vision_status = msg;
+                        }
+                        if ui.button(format!("{}  Test Converge", icons::CROSSHAIR)).clicked() {
+                            s.add_log("INFO", "VisionTester: running Test Converge (6, tol=25, zoom=0.9..1.2)...");
+                            let msg = match s.make_action_bot() {
+                                Ok(mut b) => {
+                                    *b.control.lock().unwrap() = RunState::Running;
+                                    s.rt.block_on(async {
+                                        let res = xbemod_core::village::view::converge_view(
+                                            &mut b, 6, 25, 0.9, 1.2, false,
+                                        )
+                                        .await?;
+                                        Ok::<(String, String), anyhow::Error>((
+                                            res.scenery.clone(),
+                                            format!(
+                                                "converge -> ok={} scenery={} zoom={:.3} centered={} delta=({},{}) iters={} reason={}",
+                                                res.success,
+                                                res.scenery,
+                                                res.zoom,
+                                                res.centered,
+                                                res.delta.0,
+                                                res.delta.1,
+                                                res.iterations,
+                                                res.reason
+                                            ),
+                                        ))
+                                    })
+                                    .map(|(code, txt)| {
+                                        if !code.is_empty() {
+                                            s.vision_scenery = code;
+                                        }
+                                        txt
+                                    })
+                                    .unwrap_or_else(|e| format!("converge error: {}", e))
+                                }
+                                Err(e) => format!("error: {}", e),
+                            };
+                            s.add_log("INFO", &format!("VisionTester [Test Converge]: {}", msg));
+                            s.vision_status = msg;
+                        }
                     });
                     });
                     if !s.vision_status.is_empty() {

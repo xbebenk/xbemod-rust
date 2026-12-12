@@ -669,11 +669,27 @@ impl ConfigApp {
                         ui.end_row();
 
                         ui.label(RichText::new("Package Name").color(TEXT_SECONDARY));
-                        let pkg_w = ui.available_width().clamp(100.0, 200.0);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut s.config.general.package_name)
-                                .desired_width(pkg_w),
-                        );
+                        let pkg_label = match s.config.general.package_name.as_str() {
+                            "" | "com.supercell.clashofclans" => "Clash of Clans",
+                            "cc.clashofmagic.s1" => "Clash of Magic S1",
+                            other => other,
+                        };
+                        egui::ComboBox::from_id_source("general_package_name")
+                            .selected_text(pkg_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut s.config.general.package_name,
+                                    "com.supercell.clashofclans".to_string(),
+                                    "Clash of Clans (com.supercell.clashofclans)",
+                                );
+                                ui.selectable_value(
+                                    &mut s.config.general.package_name,
+                                    "cc.clashofmagic.s1".to_string(),
+                                    "Clash of Magic S1 (cc.clashofmagic.s1)",
+                                );
+                            })
+                            .response
+                            .on_hover_text(&s.config.general.package_name);
                         ui.end_row();
                     });
             },

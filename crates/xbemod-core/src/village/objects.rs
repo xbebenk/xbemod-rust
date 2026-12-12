@@ -386,10 +386,18 @@ pub fn audit_scenery_templates() -> SceneryAuditReport {
         let trees = tree_hints.get(r.code);
 
         if stones.map_or(true, |v| v.is_empty()) {
-            errors.push(format!("[{}] ({}) file stone tidak ditemukan", r.code, r.name));
+            if r.calibrated_1080 {
+                errors.push(format!("[{}] ({}) file stone tidak ditemukan", r.code, r.name));
+            } else {
+                warnings.push(format!("[{}] ({}) placeholder belum dikalibrasi (stone belum ada)", r.code, r.name));
+            }
         }
         if trees.map_or(true, |v| v.is_empty()) {
-            errors.push(format!("[{}] ({}) file tree tidak ditemukan", r.code, r.name));
+            if r.calibrated_1080 {
+                errors.push(format!("[{}] ({}) file tree tidak ditemukan", r.code, r.name));
+            } else {
+                warnings.push(format!("[{}] ({}) placeholder belum dikalibrasi (tree belum ada)", r.code, r.name));
+            }
         }
 
         if r.calibrated_1080 {
