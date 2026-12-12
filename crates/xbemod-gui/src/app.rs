@@ -165,6 +165,7 @@ pub struct ConfigApp {
     pub new_profile_name: String,
     pub config_status: String,
     pub config_status_err: bool,
+    pub adb_shell_status: String,
     pub(crate) list_drafts: HashMap<String, String>,
     pub(crate) bot_telemetry: Option<Arc<Mutex<BotTelemetry>>>,
     preview_texture: Option<egui::TextureHandle>,
@@ -309,6 +310,7 @@ impl ConfigApp {
             new_profile_name: String::new(),
             config_status: String::new(),
             config_status_err: false,
+            adb_shell_status: String::new(),
             list_drafts: HashMap::new(),
             bot_telemetry: None,
             preview_texture: None,
@@ -2295,6 +2297,28 @@ impl ConfigApp {
                                 let msg = s.vision_donate_status.clone();
                                 s.add_log("INFO", &format!("VisionTester: {}", msg));
                             }
+
+                            if ui.button(format!("{}  Test Donate Cards", icons::SCAN)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Donate Cards...");
+                                s.vision_donate_status = match s.make_action_bot() {
+                                    Ok(mut b) => s
+                                        .rt
+                                        .block_on(async {
+                                            xbemod_core::vision_test::test_donate_cards(
+                                                &*b.emulator,
+                                                &mut *b.capture,
+                                                &b.screenshot_path,
+                                                &b.screen_cfg,
+                                                &b.donate_roi,
+                                            )
+                                            .await
+                                        })
+                                        .unwrap_or_else(|e| format!("error: {}", e)),
+                                    Err(e) => format!("error: {}", e),
+                                };
+                                let msg = s.vision_donate_status.clone();
+                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                            }
                         });
                     });
                     if !s.vision_donate_status.is_empty() {
@@ -2558,6 +2582,110 @@ impl ConfigApp {
             self.add_log("INFO", msg);
             self.emu.status = msg.to_string();
             self.set_config_status(badge, false);
+        }
+    }
+
+    pub(crate) fn open_adb_shell(&mut self) {
+        let adb_path: PathBuf = if let Some(paths) = self.emu_paths() {
+            paths.adb
+        } else {
+            let custom = self.config.general.adb_path.trim();
+            if !custom.is_empty() && std::path::Path::new(custom).exists() {
+                PathBuf::from(custom)
+            } else {
+                let msg = "ADB executable tidak ditemukan - cek General -> Install Dir / ADB Path.".to_string();
+                self.add_log("ERROR", &msg);
+                self.adb_shell_status = msg;
+                return;
+            }
+        };
+
+        let mut serial = self
+            .bot_telemetry
+            .as_ref()
+            .and_then(|arc| arc.lock().ok())
+            .map(|t| t.adb_serial.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+
+        if serial.is_empty() {
+            if let (Some(paths), Some(idx)) = (self.emu_paths(), self.emu_index()) {
+                if let Ok(s) = self.rt.block_on(detect_settings(&paths, idx)) {
+                    if !s.adb_serial.is_empty() {
+                        serial = s.adb_serial.clone();
+                        self.idle_adb_serial = serial.clone();
+                    }
+                    self.emu.detected = Some(s);
+                }
+            }
+        }
+
+        if serial.is_empty() {
+            serial = self
+                .emu
+                .detected
+                .as_ref()
+                .map(|d| d.adb_serial.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    if self.idle_adb_serial.is_empty() {
+                        None
+                    } else {
+                        Some(self.idle_adb_serial.clone())
+                    }
+                })
+                .unwrap_or_default();
+        }
+
+        let port = xbemod_emulator::adb_server_port();
+
+        #[cfg(windows)]
+        let spawn_res = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+            let mut cmd = std::process::Command::new("cmd.exe");
+            cmd.creation_flags(CREATE_NEW_CONSOLE)
+                .env("ANDROID_ADB_SERVER_PORT", &port)
+                .env("XBEMOD_ADB", &adb_path);
+            if serial.is_empty() {
+                cmd.raw_arg(format!(
+                    "/K title xbeMod ADB Shell - port {} && \"%XBEMOD_ADB%\" devices",
+                    port
+                ));
+            } else {
+                cmd.env("XBEMOD_SERIAL", &serial);
+                cmd.raw_arg(format!(
+                    "/K title xbeMod ADB Shell - {} @ port {} & \"%XBEMOD_ADB%\" disconnect %XBEMOD_SERIAL% >nul 2>&1 & (\"%XBEMOD_ADB%\" connect %XBEMOD_SERIAL% && \"%XBEMOD_ADB%\" -s %XBEMOD_SERIAL% wait-for-device && \"%XBEMOD_ADB%\" -s %XBEMOD_SERIAL% shell) || \"%XBEMOD_ADB%\" devices",
+                    serial, port
+                ));
+            }
+            cmd.spawn()
+        };
+
+        #[cfg(not(windows))]
+        let spawn_res: std::io::Result<std::process::Child> = Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Open ADB Shell hanya didukung di Windows",
+        ));
+
+        match spawn_res {
+            Ok(_) => {
+                let msg = if serial.is_empty() {
+                    format!(
+                        "ADB console dibuka (serial belum terdeteksi - menjalankan adb devices di port {}).",
+                        port
+                    )
+                } else {
+                    format!("ADB shell dibuka untuk {} (port {}).", serial, port)
+                };
+                self.add_log("INFO", &msg);
+                self.adb_shell_status = msg;
+            }
+            Err(e) => {
+                let msg = format!("Gagal membuka ADB shell: {}", e);
+                self.add_log("ERROR", &msg);
+                self.adb_shell_status = msg;
+            }
         }
     }
 
@@ -3224,6 +3352,7 @@ mod tests {
             new_profile_name: String::new(),
             config_status: String::new(),
             config_status_err: false,
+            adb_shell_status: String::new(),
             list_drafts: HashMap::new(),
             bot_telemetry: None,
             preview_texture: None,
