@@ -391,6 +391,15 @@ async fn wait_donate_window_anchor(
     Ok(None)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DonateCat {
+    Troop,
+    Siege,
+    Spell,
+}
+
+/// Cek apakah DonateWindow masih terbuka; jika sudah auto-close mengembalikan `Ok(true)`
+/// tanpa tap tombol Donate lagi (mencegah salah klik kartu yang naik dari bawah).
 async fn close_donate_window_by_retap(
     bot: &mut Bot,
     cfg: &CoCScreenConfig,
@@ -398,7 +407,17 @@ async fn close_donate_window_by_retap(
     donate_btn_pos: (i32, i32),
     anchor_tmpl: &Template,
     anchor_bounds: RectBounds,
-) -> Result<()> {
+) -> Result<bool> {
+    crate::control::sleep_control(Duration::from_millis(250)).await?;
+    let s_pre = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if matcher_exact()
+        .find_best_region(&s_pre, anchor_tmpl, anchor_bounds)
+        .is_none()
+    {
+        tracing::debug!("donate: DonateWindow sudah auto-close sebelum re-tap");
+        return Ok(true);
+    }
+
     tracing::debug!(
         "donate: menutup DonateWindow dengan re-tap tombol Donate ({}, {})",
         donate_btn_pos.0,
@@ -424,7 +443,7 @@ async fn close_donate_window_by_retap(
         }
         crate::control::sleep_control(Duration::from_millis(300)).await?;
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn donate_scan_current_view(
@@ -433,7 +452,7 @@ async fn donate_scan_current_view(
     anchor_bounds: RectBounds,
     items: &[(String, Vec<Template>)],
     scan_rect: Option<Rect>,
-    is_spell_cat: bool,
+    cat: DonateCat,
     plan: &mut card::DonatePlan,
 ) -> Result<bool> {
     let Some(rect) = scan_rect else {
@@ -442,14 +461,15 @@ async fn donate_scan_current_view(
     if items.is_empty() || !rect_is_calibrated(rect) {
         return Ok(false);
     }
+    let is_spell_cat = cat == DonateCat::Spell;
     let bounds = rect_bounds(rect);
     let m = matcher_exact();
 
     loop {
-        let cat_ok = if is_spell_cat {
-            plan.has_remaining_spell()
-        } else {
-            plan.has_remaining_troop_or_siege()
+        let cat_ok = match cat {
+            DonateCat::Troop => plan.need_troops && plan.troop_max_clicks > 0,
+            DonateCat::Siege => plan.need_siege && plan.siege_max_clicks > 0,
+            DonateCat::Spell => plan.need_spells && plan.spell_max_clicks > 0,
         };
         if !cat_ok || plan.all_requested_done() {
             break;
@@ -498,9 +518,10 @@ async fn donate_scan_current_view(
             .and_then(|v| *v)
             .is_some();
 
+        const CHUNK_TAPS: usize = 3;
         let (cx, cy) = hit.center();
         for burst_idx in 0..budget {
-            let need_screen_check = burst_idx > 0 && (!has_exact || burst_idx % 5 == 0);
+            let need_screen_check = burst_idx > 0 && (!has_exact || burst_idx % CHUNK_TAPS == 0);
             if need_screen_check {
                 let s_chk = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
                 if m.find_best_region(&s_chk, anchor_tmpl, anchor_bounds).is_none() {
@@ -525,14 +546,14 @@ async fn donate_scan_current_view(
             bot.emulator.tap(cx, cy).await?;
             plan.record_click(name, is_spell_cat);
             let is_last = burst_idx + 1 >= budget;
-            let delay_ms = if has_exact && !is_last && (burst_idx + 1) % 5 != 0 {
-                50
-            } else if has_exact {
-                110
+            if has_exact {
+                if !is_last {
+                    let delay_ms = if (burst_idx + 1) % CHUNK_TAPS == 0 { 450 } else { 100 };
+                    crate::control::sleep_control(Duration::from_millis(delay_ms)).await?;
+                }
             } else {
-                80
-            };
-            crate::control::sleep_control(Duration::from_millis(delay_ms)).await?;
+                crate::control::sleep_control(Duration::from_millis(100)).await?;
+            }
             if plan.all_requested_done() {
                 return Ok(false);
             }
@@ -672,6 +693,10 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                 plan.all_requested_known
             );
 
+            if card_info.clipped_top {
+                tracing::info!("donate: kartu di y={} terpotong header atas, lewati agar tidak salah donate", btn.center().1);
+                continue;
+            }
             if !plan.need_troops && !plan.need_spells && !plan.need_siege {
                 tracing::info!("donate: semua kapasitas kartu sudah penuh, lewati tombol ini");
                 continue;
@@ -705,14 +730,14 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
             let max_hpage = if plan.has_requested_cards { 0usize } else if plan.need_siege { 4usize } else { 2usize };
 
             for hpage in 0..=max_hpage {
-                if plan.has_remaining_troop_or_siege() {
+                if plan.need_troops && plan.troop_max_clicks > 0 && !troops.is_empty() {
                     if donate_scan_current_view(
                         bot,
                         &anchor_tmpl,
                         anchor_bounds,
                         &troops,
                         troop_rect,
-                        false,
+                        DonateCat::Troop,
                         &mut plan,
                     )
                     .await?
@@ -733,7 +758,7 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                         anchor_bounds,
                         &sieges,
                         troop_rect,
-                        false,
+                        DonateCat::Siege,
                         &mut plan,
                     )
                     .await?
@@ -747,14 +772,14 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                     break;
                 }
 
-                if hpage <= 1 && plan.has_remaining_spell() {
+                if hpage <= 1 && plan.has_remaining_spell() && !spells.is_empty() {
                     if donate_scan_current_view(
                         bot,
                         &anchor_tmpl,
                         anchor_bounds,
                         &spells,
                         spell_rect,
-                        true,
+                        DonateCat::Spell,
                         &mut plan,
                     )
                     .await?
@@ -802,18 +827,13 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
             }
 
             let total_clicks = plan.total_clicks;
-
             if total_clicks > 0 {
                 requests_served += 1;
                 tracing::info!("donate: terkirim {} klik pada request ini", total_clicks);
-                // Jika request penuh & hilang dari chat, kartu bawahnya bergeser naik -> jangan lompati prev_min_y
-                if window_closed {
-                    min_y = prev_min_y;
-                }
             }
 
             if !window_closed {
-                close_donate_window_by_retap(
+                window_closed = close_donate_window_by_retap(
                     bot,
                     &cfg,
                     &roi,
@@ -822,6 +842,11 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                     anchor_bounds,
                 )
                 .await?;
+            }
+
+            // Jika window auto-close (request penuh / hilang), kartu di bawah bergeser naik -> scan ulang dari prev_min_y
+            if window_closed {
+                min_y = prev_min_y;
             }
         }
 
@@ -936,7 +961,16 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
     } else {
         None
     };
-    let has_badge = badge_state == Some(true);
+    let badge_cooldown = bot
+        .last_donate_empty
+        .map(|t| t.elapsed() < Duration::from_secs(60))
+        .unwrap_or(false);
+    let raw_badge = badge_state == Some(true);
+    if raw_badge && badge_cooldown && !request_due {
+        tracing::debug!("donate: badge merah aktif tapi cooldown empty-donate 60s belum habis, skip");
+        return Ok(());
+    }
+    let has_badge = raw_badge && !badge_cooldown;
     if has_badge {
         tracing::info!(
             "donate: badge merah chat baru terdeteksi di MainScreen -> prioritas donatecc dulu"
@@ -953,8 +987,9 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
 
     if has_badge {
         // Badge merah terdeteksi -> Donate dulu, lalu sekalian Request bila due.
-        let _ = run_donate_cc_in_open_chat(bot).await?;
+        let served = run_donate_cc_in_open_chat(bot).await?;
         bot.last_donate = Some(Instant::now());
+        bot.last_donate_empty = if served == 0 { Some(Instant::now()) } else { None };
         if request_due {
             let _ = run_request_cc_in_open_chat(bot).await?;
             bot.last_request = Some(Instant::now());
@@ -964,8 +999,9 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
         let _ = run_request_cc_in_open_chat(bot).await?;
         bot.last_request = Some(Instant::now());
         if donate_allowed {
-            let _ = run_donate_cc_in_open_chat(bot).await?;
+            let served = run_donate_cc_in_open_chat(bot).await?;
             bot.last_donate = Some(Instant::now());
+            bot.last_donate_empty = if served == 0 { Some(Instant::now()) } else { None };
         }
     }
 
