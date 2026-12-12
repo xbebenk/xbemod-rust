@@ -923,3 +923,59 @@ pub async fn test_donate_cards(
         card_summaries.join(" ; ")
     ))
 }
+
+/// Vision Tester: jalankan full loop Auto-Upgrade (`wait_main_screen` -> `run_auto_upgrade`)
+/// memakai konfigurasi profil aktif, dengan opsi `dry_run` (`test_mode = true`).
+pub async fn test_auto_upgrade_full(bot: &mut crate::Bot, dry_run: bool) -> Result<String> {
+    let was_enabled = bot.auto_upgrade_config.enabled;
+    bot.auto_upgrade_config.enabled = true;
+    bot.auto_upgrade_config.test_mode = dry_run;
+    if !was_enabled {
+        tracing::info!(
+            "VisionTester: Auto-Upgrade di config sedang OFF, diaktifkan khusus untuk test ini"
+        );
+    }
+    tracing::info!(
+        "VisionTester: Auto-Upgrade full loop START (dry_run={}, th={}, potion={})",
+        dry_run,
+        bot.auto_upgrade_config.town_hall_level,
+        bot.auto_upgrade_config.use_builder_potion
+    );
+
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        if !bot.package.is_empty() {
+            let _ = bot.emulator.ensure_app_running(&bot.package).await?;
+        }
+        crate::screen::wait_main_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &bot.screen_cfg,
+            std::time::Duration::from_secs(30),
+        )
+        .await?;
+        crate::auto_upgrade::runner::run_auto_upgrade(bot).await
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(()) => {
+            let found = bot.auto_upgrade_session.borrow().found_new_upgrade;
+            let rep = bot.last_village_report.clone().unwrap_or_default();
+            Ok(format!(
+                "Auto-Upgrade {} selesai | found_new_upgrade={} | G:{} E:{} D:{} Builders:{}/{}",
+                if dry_run { "(DRY-RUN)" } else { "(LIVE)" },
+                found,
+                rep.gold,
+                rep.elixir,
+                rep.dark,
+                rep.free_builders,
+                rep.total_builders
+            ))
+        }
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Auto-Upgrade test dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
