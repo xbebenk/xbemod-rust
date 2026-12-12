@@ -156,13 +156,16 @@ fn scan_donate_dir_matches(
         .collect();
     paths.sort();
 
+    let Some(cache) = TemplateMatcher::prepare_region_cache(screen, bounds) else {
+        return Vec::new();
+    };
     let mut hits = Vec::new();
     for p in paths {
         let Ok(tmpl) = Template::load(&p) else {
             continue;
         };
         let tmpl = tmpl.with_scales(vec![1.0]);
-        for m in matcher.find_all_region(screen, &tmpl, bounds) {
+        for m in matcher.find_all_cached(&cache, &tmpl) {
             let stem = p
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -248,6 +251,7 @@ pub async fn test_donate_window(
     screenshot_path: &Path,
     screen_cfg: &crate::screen::CoCScreenConfig,
     donate_roi: &crate::donate::roi::DonateRoiConfig,
+    min_confidence: f32,
 ) -> Result<String> {
     if !screenshot_path.as_os_str().is_empty() {
         emulator.take_screenshot(screenshot_path).await?;
@@ -262,7 +266,7 @@ pub async fn test_donate_window(
 
     let mut overlay = screen.clone();
     let matcher = TemplateMatcher {
-        min_confidence: 0.85,
+        min_confidence: min_confidence.clamp(0.0, 1.0),
         scales: vec![1.0],
         ..Default::default()
     };
@@ -441,6 +445,7 @@ fn inspect_button_in_rect(
     rect: crate::helpers::image_search::RectBounds,
     roi_color: (u8, u8, u8, u8),
     check_active: bool,
+    min_confidence: f32,
 ) -> String {
     crate::helpers::pixels::draw_rect(
         overlay,
@@ -472,7 +477,7 @@ fn inspect_button_in_rect(
     match probe.find_best_region(screen, &tmpl, rect) {
         Some(m) => {
             let (cx, cy) = m.center();
-            let conf_ok = m.confidence >= 0.85;
+            let conf_ok = m.confidence >= min_confidence.clamp(0.0, 1.0);
             let active = !check_active || crate::donate::is_slot_active(screen, &m, &tmpl);
             let ((_, pc), (_, tc)) = crate::donate::slot_luma_chroma(screen, &m, &tmpl);
             let hit_col = if !conf_ok {
@@ -513,6 +518,7 @@ pub async fn test_chat_scroll_buttons(
     screenshot_path: &Path,
     screen_cfg: &crate::screen::CoCScreenConfig,
     donate_roi: &crate::donate::roi::DonateRoiConfig,
+    min_confidence: f32,
 ) -> Result<String> {
     if !screenshot_path.as_os_str().is_empty() {
         emulator.take_screenshot(screenshot_path).await?;
@@ -534,6 +540,7 @@ pub async fn test_chat_scroll_buttons(
         donate_roi.chat_scroll_up_rect,
         (0, 220, 255, 255),
         true,
+        min_confidence,
     );
     let down_res = inspect_button_in_rect(
         &screen,
@@ -543,6 +550,7 @@ pub async fn test_chat_scroll_buttons(
         donate_roi.chat_scroll_down_rect,
         (255, 80, 220, 255),
         true,
+        min_confidence,
     );
 
     let (dx0, dy0, dx1, dy1) = donate_roi.donate_btn_search_rect;
@@ -561,7 +569,7 @@ pub async fn test_chat_scroll_buttons(
         if let Ok(t) = Template::load(donate_btn_path) {
             let t = t.with_scales(vec![1.0]);
             let m85 = TemplateMatcher {
-                min_confidence: 0.85,
+                min_confidence: min_confidence.clamp(0.0, 1.0),
                 scales: vec![1.0],
                 ..Default::default()
             };
@@ -600,6 +608,7 @@ pub async fn test_request_button(
     screenshot_path: &Path,
     screen_cfg: &crate::screen::CoCScreenConfig,
     donate_roi: &crate::donate::roi::DonateRoiConfig,
+    min_confidence: f32,
 ) -> Result<String> {
     if !screenshot_path.as_os_str().is_empty() {
         emulator.take_screenshot(screenshot_path).await?;
@@ -621,6 +630,7 @@ pub async fn test_request_button(
         donate_roi.request_btn_search_rect,
         (0, 220, 255, 255),
         true,
+        min_confidence,
     );
     let made_res = inspect_button_in_rect(
         &screen,
@@ -630,6 +640,7 @@ pub async fn test_request_button(
         donate_roi.request_btn_search_rect,
         (255, 160, 0, 255),
         false,
+        min_confidence,
     );
     let send_res = inspect_button_in_rect(
         &screen,
@@ -639,6 +650,7 @@ pub async fn test_request_button(
         donate_roi.send_request_btn_rect,
         (80, 255, 120, 255),
         true,
+        min_confidence,
     );
     let (cx, cy, cw, ch) = donate_roi.send_request_click_rect;
     crate::helpers::pixels::draw_rect(&mut overlay, cx, cy, cw, ch, (255, 255, 255, 255), 2);
@@ -650,6 +662,7 @@ pub async fn test_request_button(
         donate_roi.i_understand_rect,
         (255, 220, 0, 255),
         false,
+        min_confidence,
     );
 
     let _ = overlay.save(dbg_dir.join("request_btn_overlay.png"));
@@ -666,6 +679,7 @@ pub async fn test_donate_button(
     screenshot_path: &Path,
     screen_cfg: &crate::screen::CoCScreenConfig,
     donate_roi: &crate::donate::roi::DonateRoiConfig,
+    min_confidence: f32,
 ) -> Result<String> {
     if !screenshot_path.as_os_str().is_empty() {
         emulator.take_screenshot(screenshot_path).await?;
@@ -702,7 +716,7 @@ pub async fn test_donate_button(
 
     let tmpl = Template::load(btn_path)?.with_scales(vec![1.0]);
     let m85 = TemplateMatcher {
-        min_confidence: 0.85,
+        min_confidence: min_confidence.clamp(0.0, 1.0),
         scales: vec![1.0],
         ..Default::default()
     };
@@ -769,6 +783,7 @@ pub async fn test_donate_cards(
     screenshot_path: &Path,
     screen_cfg: &crate::screen::CoCScreenConfig,
     donate_roi: &crate::donate::roi::DonateRoiConfig,
+    min_confidence: f32,
 ) -> Result<String> {
     if !screenshot_path.as_os_str().is_empty() {
         emulator.take_screenshot(screenshot_path).await?;
@@ -796,7 +811,7 @@ pub async fn test_donate_cards(
 
     let tmpl = Template::load(btn_path)?.with_scales(vec![1.0]);
     let m85 = TemplateMatcher {
-        min_confidence: 0.85,
+        min_confidence: min_confidence.clamp(0.0, 1.0),
         scales: vec![1.0],
         ..Default::default()
     };

@@ -487,7 +487,6 @@ impl Default for SchedulerConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AdvancedConfig {
-    pub ocr_confidence: f32,
     pub template_confidence: f32,
     pub debug_images: bool,
     pub headless: bool,
@@ -497,7 +496,6 @@ pub struct AdvancedConfig {
 impl Default for AdvancedConfig {
     fn default() -> Self {
         Self {
-            ocr_confidence: 0.85,
             template_confidence: 0.85,
             debug_images: false,
             headless: false,
@@ -539,9 +537,6 @@ pub fn validate_config(config: &BotConfig) -> anyhow::Result<()> {
             "upgrade.stay_at_th_level must be between 0 and 17 (got {})",
             config.upgrade.stay_at_th_level
         );
-    }
-    if config.advanced.ocr_confidence < 0.0 || config.advanced.ocr_confidence > 1.0 {
-        anyhow::bail!("ocr_confidence must be between 0.0 and 1.0");
     }
     if config.advanced.template_confidence < 0.0 || config.advanced.template_confidence > 1.0 {
         anyhow::bail!("template_confidence must be between 0.0 and 1.0");

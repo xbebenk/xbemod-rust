@@ -2635,6 +2635,7 @@ impl ConfigApp {
                                             &b.screenshot_path,
                                             &b.screen_cfg,
                                             &b.donate_roi,
+                                            b.config.advanced.template_confidence,
                                         )
                                         .await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
@@ -2656,6 +2657,7 @@ impl ConfigApp {
                                             &b.screenshot_path,
                                             &b.screen_cfg,
                                             &b.donate_roi,
+                                            b.config.advanced.template_confidence,
                                         )
                                         .await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
@@ -2677,6 +2679,7 @@ impl ConfigApp {
                                             &b.screenshot_path,
                                             &b.screen_cfg,
                                             &b.donate_roi,
+                                            b.config.advanced.template_confidence,
                                         )
                                         .await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
@@ -2698,6 +2701,7 @@ impl ConfigApp {
                                             &b.screenshot_path,
                                             &b.screen_cfg,
                                             &b.donate_roi,
+                                            b.config.advanced.template_confidence,
                                         )
                                         .await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
@@ -2719,6 +2723,7 @@ impl ConfigApp {
                                             &b.screenshot_path,
                                             &b.screen_cfg,
                                             &b.donate_roi,
+                                            b.config.advanced.template_confidence,
                                         )
                                         .await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
