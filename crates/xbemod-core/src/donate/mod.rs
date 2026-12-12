@@ -30,12 +30,17 @@ const SIEGES_DIR: &str = "assets/templates/donate/sieges";
 
 const MATCH_CONFIDENCE: f32 = 0.85;
 
-fn matcher_exact() -> TemplateMatcher {
+fn matcher_with_conf(min_confidence: f32) -> TemplateMatcher {
     TemplateMatcher {
         scales: vec![1.0],
-        min_confidence: MATCH_CONFIDENCE,
+        min_confidence: min_confidence.clamp(0.0, 1.0),
         ..Default::default()
     }
+}
+
+#[allow(dead_code)]
+fn matcher_exact() -> TemplateMatcher {
+    matcher_with_conf(MATCH_CONFIDENCE)
 }
 
 fn load_button_template(name: &str) -> Option<Template> {
@@ -98,7 +103,8 @@ async fn dismiss_i_understand(bot: &mut Bot, roi: &DonateRoiConfig) -> Result<()
         return Ok(());
     };
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    if let Some(m) = matcher_exact().find_best_region(&screen, &tmpl, roi.i_understand_rect) {
+    let m = matcher_with_conf(bot.config.advanced.template_confidence);
+    if let Some(m) = m.find_best_region(&screen, &tmpl, roi.i_understand_rect) {
         let (cx, cy) = m.center();
         tracing::info!("donate: klik 'I Understand' di ({}, {})", cx, cy);
         tap(&*bot.emulator, cx, cy).await?;
@@ -187,7 +193,7 @@ pub async fn run_request_cc_in_open_chat(bot: &mut Bot) -> Result<bool> {
     };
 
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    let m = matcher_exact();
+    let m = matcher_with_conf(bot.config.advanced.template_confidence);
 
     if let Some(made_tmpl) = load_button_template("request_made") {
         if m.find_best_region(&screen, &made_tmpl, roi.request_btn_search_rect)
@@ -380,7 +386,7 @@ async fn wait_donate_window_anchor(
     roi: &DonateRoiConfig,
     anchor_tmpl: &Template,
 ) -> Result<Option<(Match, i32, i32)>> {
-    let m = matcher_exact();
+    let m = matcher_with_conf(bot.config.advanced.template_confidence);
     for _ in 0..8 {
         crate::control::sleep_control(Duration::from_millis(220)).await?;
         let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
@@ -409,11 +415,9 @@ async fn close_donate_window_by_retap(
     anchor_bounds: RectBounds,
 ) -> Result<bool> {
     crate::control::sleep_control(Duration::from_millis(250)).await?;
+    let m = matcher_with_conf(bot.config.advanced.template_confidence);
     let s_pre = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    if matcher_exact()
-        .find_best_region(&s_pre, anchor_tmpl, anchor_bounds)
-        .is_none()
-    {
+    if m.find_best_region(&s_pre, anchor_tmpl, anchor_bounds).is_none() {
         tracing::debug!("donate: DonateWindow sudah auto-close sebelum re-tap");
         return Ok(true);
     }
@@ -427,9 +431,7 @@ async fn close_donate_window_by_retap(
     crate::control::sleep_control(Duration::from_millis(350)).await?;
 
     let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    if matcher_exact()
-        .find_best_region(&s, anchor_tmpl, anchor_bounds)
-        .is_some()
+    if m.find_best_region(&s, anchor_tmpl, anchor_bounds).is_some()
     {
         if rect_is_calibrated(cfg.donate_window_close) {
             tap_rect_center(&*bot.emulator, cfg.donate_window_close).await?;
@@ -463,7 +465,7 @@ async fn donate_scan_current_view(
     }
     let is_spell_cat = cat == DonateCat::Spell;
     let bounds = rect_bounds(rect);
-    let m = matcher_exact();
+    let m = matcher_with_conf(bot.config.advanced.template_confidence);
 
     loop {
         let cat_ok = match cat {
@@ -611,7 +613,7 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
     let card_tset = card::CardTemplateSet::load();
     let scroll_up_tmpl = load_button_template("scroll_up");
     let scroll_down_tmpl = load_button_template("scroll_down");
-    let m = matcher_exact();
+    let m = matcher_with_conf(bot.config.advanced.template_confidence);
 
     // Klik panah scroll_up (!) sampai hilang sebelum scan tombol Donate.
     if let Some(ref up_tmpl) = scroll_up_tmpl {
@@ -727,6 +729,8 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
             );
 
             let mut window_closed = false;
+            // CoC otomatis memajukan semua troop/siege/spell yang diminta ke halaman 0 DonateWindow,
+            // dan unit lain di luar request memang tidak boleh di-donate -> cukup scan halaman 0 (0usize).
             let max_hpage = if plan.has_requested_cards { 0usize } else if plan.need_siege { 4usize } else { 2usize };
 
             for hpage in 0..=max_hpage {

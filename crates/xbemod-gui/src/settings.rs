@@ -1569,15 +1569,9 @@ impl ConfigApp {
             ui,
             icons::EYE,
             "Vision & Confidence",
-            Some("Matching thresholds"),
+            Some("Template matching threshold (Donate & Vision Tester)"),
             |s, ui| {
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut s.config.advanced.ocr_confidence)
-                            .range(0.0..=1.0)
-                            .speed(0.01)
-                            .prefix("OCR Confidence: "),
-                    );
                     ui.add(
                         egui::DragValue::new(&mut s.config.advanced.template_confidence)
                             .range(0.0..=1.0)
