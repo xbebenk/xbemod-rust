@@ -28,6 +28,7 @@ struct AccountState {
     last_upgrade_check: Option<Instant>,
     last_request: Option<Instant>,
     last_donate: Option<Instant>,
+    last_donate_empty: Option<Instant>,
     upgrade_session: crate::auto_upgrade::models::UpgradeSession,
     village_report: Option<crate::village::report::VillageReport>,
 }
@@ -104,6 +105,7 @@ pub struct Bot {
     pub last_upgrade_check: Option<Instant>,
     pub last_request: Option<Instant>,
     pub last_donate: Option<Instant>,
+    pub last_donate_empty: Option<Instant>,
     pub cycle_interval: Duration,
     pub attack_interval: Duration,
     pub collect_interval: Duration,
@@ -275,6 +277,7 @@ impl Bot {
             last_upgrade_check: None,
             last_request: None,
             last_donate: None,
+            last_donate_empty: None,
             cycle_interval: Duration::from_secs(30),
             attack_interval: Duration::ZERO,
             collect_interval: Duration::from_secs(600),
@@ -780,6 +783,7 @@ impl Bot {
             self.last_upgrade_check = next_state.last_upgrade_check;
             self.last_request = next_state.last_request;
             self.last_donate = next_state.last_donate;
+            self.last_donate_empty = next_state.last_donate_empty;
             *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
             self.last_village_report = next_state.village_report;
             if let Ok(mut t) = self.telemetry.lock() {
@@ -806,6 +810,7 @@ impl Bot {
                     last_upgrade_check: self.last_upgrade_check,
                     last_request: self.last_request,
                     last_donate: self.last_donate,
+                    last_donate_empty: self.last_donate_empty,
                     upgrade_session: self.auto_upgrade_session.borrow().clone(),
                     village_report: self.last_village_report.clone(),
                 },
@@ -834,6 +839,7 @@ impl Bot {
             self.last_upgrade_check = next_state.last_upgrade_check;
             self.last_request = next_state.last_request;
             self.last_donate = next_state.last_donate;
+            self.last_donate_empty = next_state.last_donate_empty;
             *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
             self.last_village_report = next_state.village_report;
             if let Ok(mut t) = self.telemetry.lock() {

@@ -11,9 +11,28 @@ const SPELLS_DIR: &str = "assets/templates/donate/spells";
 const SIEGES_DIR: &str = "assets/templates/donate/sieges";
 const REQUESTED_DIR: &str = "assets/templates/donate/requested";
 
-const SIEGE_NAMES: &[&str] = &[
-    "BattleB", "FlameF", "LogL", "SiegeB", "StoneS", "TroopL", "WallW",
+pub const KNOWN_DONATE_TROOPS: &[&str] = &[
+    "AppWard", "Arch", "BabyD", "Ball", "Barb", "Bowl", "Drag", "Druid", "EDrag", "ETitan",
+    "Furn", "Giant", "Gobl", "Gole", "Heal", "Hogs", "Hunt", "IceG", "Lava", "Mine", "Mini",
+    "Pekk", "RBall", "RDrag", "RootR", "SArch", "SBabyD", "SBarb", "SBowl", "SDrag", "SGiant",
+    "SGobl", "SHogs", "Slava", "Smine", "SMini", "SValk", "SWall", "SWitc", "SWiza", "Valk",
+    "Wall", "Witc", "Wiza", "Yeti",
 ];
+
+pub const KNOWN_DONATE_SPELLS: &[&str] = &[
+    "BSpell", "CSpell", "EQSpell", "FSpell", "HaSpell", "HSpell", "ISpell", "JSpell", "LSpell",
+    "OSpell", "PSpell", "RevSpell", "RSpell", "SkSpell", "TotSpell",
+];
+
+pub const KNOWN_DONATE_SIEGES: &[&str] = &[
+    "BattleB", "BattleD", "FlameF", "LogL", "SiegeB", "StoneS", "TroopL", "WallW",
+];
+
+pub const KNOWN_EVENT_TROOPS: &[&str] = &[
+    "Duke", "IceWizard", "RuinWitch", "SQBarch", "SQGiwiz", "SQMini", "SQWall",
+];
+
+const SIEGE_NAMES: &[&str] = KNOWN_DONATE_SIEGES;
 
 pub fn is_siege_stem(stem: &str) -> bool {
     SIEGE_NAMES.iter().any(|s| s.eq_ignore_ascii_case(stem))
@@ -57,6 +76,8 @@ pub struct DonateCardInfo {
     pub siege: Option<CapacityProgress>,
     pub req_band: Rect,
     pub requested: Vec<RequestedUnit>,
+    /// `true` jika tombol Donate terlalu dekat atas chat (`btn_cy < 175`) sehingga tile `Requested:` berisiko terpotong.
+    pub clipped_top: bool,
 }
 
 /// Rencana aksi di dalam `DonateWindow` hasil pembacaan kartu chat.
@@ -88,7 +109,7 @@ impl DonatePlan {
             need_siege: true,
             troop_max_clicks: 30,
             spell_max_clicks: 5,
-            siege_max_clicks: 2,
+            siege_max_clicks: 1,
             total_clicks: 0,
             has_requested_cards: false,
             all_requested_known: false,
@@ -99,6 +120,15 @@ impl DonatePlan {
         let Some(card) = info else {
             return plan;
         };
+        if card.clipped_top {
+            plan.need_troops = false;
+            plan.need_spells = false;
+            plan.need_siege = false;
+            plan.troop_max_clicks = 0;
+            plan.spell_max_clicks = 0;
+            plan.siege_max_clicks = 0;
+            return plan;
+        }
 
         if let Some(t) = card.troops {
             if t.is_full() {
@@ -121,7 +151,7 @@ impl DonatePlan {
                 plan.need_siege = false;
                 plan.siege_max_clicks = 0;
             } else {
-                plan.siege_max_clicks = (sg.remaining() as usize).clamp(1, 3);
+                plan.siege_max_clicks = 1;
             }
         }
 
@@ -616,10 +646,11 @@ pub fn inspect_donate_card(
     }
 
     // Requested tiles band directly above the progress bars (6 slots * 61px starting x=43).
-    // Jika y < 70, bagian atas kartu masih ketutup header "Online: x/x" -> skip baca tile setengah terpotong.
+    // Jika y < 70, bagian atas kartu masih ketutup header "Online: x/x" -> tandai clipped_top agar tidak salah donate bebas.
+    let clipped_top = btn_cy < 175;
     let req_y0 = btn_cy - 109;
     let req_band: Rect = (43, req_y0.max(0), 366, 64);
-    let tile_rects = if btn_cy >= 175 {
+    let tile_rects = if !clipped_top {
         find_requested_tiles(screen, req_band)
     } else {
         Vec::new()
@@ -690,7 +721,116 @@ pub fn inspect_donate_card(
         siege,
         req_band,
         requested,
+        clipped_top,
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DonateAuditReport {
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+fn resolve_donate_subdir(sub: &str) -> std::path::PathBuf {
+    let local = Path::new("assets").join("templates").join("donate").join(sub);
+    if xbemod_vision::assets::is_dir(&local) {
+        local
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("templates")
+            .join("donate")
+            .join(sub)
+    }
+}
+
+fn stems_in_dir(sub: &str) -> Vec<String> {
+    let dir = resolve_donate_subdir(sub);
+    let Ok(entries) = xbemod_vision::assets::list_files(&dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = entries
+        .into_iter()
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("png"))
+                == Some(true)
+        })
+        .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()))
+        .collect();
+    out.sort();
+    out
+}
+
+fn in_list(list: &[&str], stem: &str) -> bool {
+    list.iter().any(|s| s.eq_ignore_ascii_case(stem))
+}
+
+/// Audit folder `assets/templates/donate/{troops,spells,sieges,requested,events}`
+/// terhadap daftar unit resmi di kode.
+pub fn audit_donate_templates() -> DonateAuditReport {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    let troop_stems = stems_in_dir("troops");
+    let spell_stems = stems_in_dir("spells");
+    let siege_stems = stems_in_dir("sieges");
+    let req_stems = stems_in_dir("requested");
+    let event_stems = stems_in_dir("events");
+
+    for s in &troop_stems {
+        if !in_list(KNOWN_DONATE_TROOPS, s) {
+            errors.push(format!("donate/troops/{}.png bukan troop donate terdaftar (cek spells/sieges/events)", s));
+        }
+    }
+    for s in &spell_stems {
+        if !in_list(KNOWN_DONATE_SPELLS, s) {
+            errors.push(format!("donate/spells/{}.png bukan spell terdaftar", s));
+        }
+    }
+    for s in &siege_stems {
+        if !in_list(KNOWN_DONATE_SIEGES, s) {
+            errors.push(format!("donate/sieges/{}.png bukan siege terdaftar", s));
+        }
+    }
+    for s in &event_stems {
+        if !in_list(KNOWN_EVENT_TROOPS, s) {
+            errors.push(format!("donate/events/{}.png bukan event troop terdaftar", s));
+        }
+    }
+    for s in &req_stems {
+        let valid = in_list(KNOWN_DONATE_TROOPS, s)
+            || in_list(KNOWN_DONATE_SPELLS, s)
+            || in_list(KNOWN_DONATE_SIEGES, s)
+            || in_list(KNOWN_EVENT_TROOPS, s);
+        if !valid {
+            errors.push(format!("donate/requested/{}.png tidak cocok dengan daftar unit mana pun", s));
+        }
+    }
+
+    for &k in KNOWN_DONATE_TROOPS {
+        if !troop_stems.iter().any(|s| s.eq_ignore_ascii_case(k)) {
+            warnings.push(format!("donate/troops/{}.png belum ada", k));
+        }
+        if !req_stems.iter().any(|s| s.eq_ignore_ascii_case(k)) {
+            warnings.push(format!("donate/requested/{}.png belum ada", k));
+        }
+    }
+    for &k in KNOWN_DONATE_SPELLS {
+        if !spell_stems.iter().any(|s| s.eq_ignore_ascii_case(k)) {
+            warnings.push(format!("donate/spells/{}.png belum ada", k));
+        }
+    }
+    for &k in KNOWN_DONATE_SIEGES {
+        if !siege_stems.iter().any(|s| s.eq_ignore_ascii_case(k)) {
+            warnings.push(format!("donate/sieges/{}.png belum ada", k));
+        }
+    }
+
+    DonateAuditReport { errors, warnings }
 }
 
 #[cfg(test)]
@@ -766,5 +906,15 @@ mod tests {
             plan.record_click("Giant", false);
         }
         assert!(plan.all_requested_done());
+    }
+
+    #[test]
+    fn donate_templates_no_misplaced_or_unknown_files() {
+        let rep = audit_donate_templates();
+        assert!(
+            rep.errors.is_empty(),
+            "Donate template audit errors:\n{}", 
+            rep.errors.join("\n")
+        );
     }
 }
