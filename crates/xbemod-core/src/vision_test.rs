@@ -1044,6 +1044,97 @@ async fn converge_before_own_th_test(bot: &mut crate::Bot) -> Result<()> {
     Ok(())
 }
 
+/// Vision Tester: jalankan full loop Donate (`open_clan_chat` -> opsional Request CC ->
+/// `run_donate_cc_in_open_chat` -> `close_clan_chat`), bisa dihentikan via `bot.control`.
+pub async fn test_donate_full(bot: &mut crate::Bot, include_request: bool) -> Result<String> {
+    tracing::info!(
+        "VisionTester: Donate full loop START (include_request={}, conf={:.2})",
+        include_request,
+        bot.config.advanced.template_confidence
+    );
+
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        if !bot.package.is_empty() {
+            let _ = bot.emulator.ensure_app_running(&bot.package).await?;
+        }
+
+        if !bot.screenshot_path.as_os_str().is_empty() {
+            bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+        }
+        let mut screen = bot.capture.capture(None).await?;
+        let analyzer = xbemod_vision::ColorAnalyzer::new();
+        let mut step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+        if !matches!(
+            step,
+            crate::screen::ScreenStep::MainScreen | crate::screen::ScreenStep::ChatDrawer
+        ) {
+            crate::screen::wait_main_screen(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.screen_cfg,
+                std::time::Duration::from_secs(30),
+            )
+            .await?;
+            if !bot.screenshot_path.as_os_str().is_empty() {
+                bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+            }
+            screen = bot.capture.capture(None).await?;
+            step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+        }
+
+        let badge = if step == crate::screen::ScreenStep::MainScreen {
+            crate::donate::check_chat_badge(&screen, &bot.screen_cfg)
+        } else {
+            None
+        };
+        let elixir = if step == crate::screen::ScreenStep::MainScreen {
+            let vcfg = crate::village::report::VillageConfig::default();
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            crate::village::report::read_main_elixir_from_image(
+                &screen,
+                &ocr,
+                &vcfg,
+                &bot.screen_cfg,
+            )
+        } else {
+            None
+        };
+        tracing::info!(
+            "VisionTester [Donate Full]: start step={:?}, badge={:?}, elixir={:?}",
+            step,
+            badge,
+            elixir
+        );
+
+        if !crate::donate::open_clan_chat(bot).await? {
+            return Ok("Donate Full Loop: gagal membuka ChatDrawer (pastikan MainScreen Normal & clan tersedia)".to_string());
+        }
+
+        let req_sent = if include_request {
+            crate::donate::run_request_cc_in_open_chat(bot).await?
+        } else {
+            false
+        };
+        let served = crate::donate::run_donate_cc_in_open_chat(bot).await?;
+        crate::donate::close_clan_chat(bot).await?;
+
+        Ok(format!(
+            "Donate Full Loop selesai | served={} request(s) | req_sent={} | badge={:?} | elixir={:?}",
+            served, req_sent, badge, elixir
+        ))
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(summary) => Ok(summary),
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Donate full loop dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Vision Tester: deteksi own-TH level dari MainScreen Normal (simpan overlay ke Logs/village_crops/own_th_overlay.png).
 pub async fn test_detect_own_th(
     bot: &mut crate::Bot,

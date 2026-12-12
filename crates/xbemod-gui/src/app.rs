@@ -246,6 +246,7 @@ pub struct ConfigApp {
     pub vision_attack_status: String,
     pub vision_upgrade_status: String,
     pub vision_upgrade_dry_run: bool,
+    pub vision_donate_include_request: bool,
     pub vision_donate_status: String,
     pub vision_scenery: String,
     pub vision_all_sceneries: bool,
@@ -403,6 +404,7 @@ impl ConfigApp {
             vision_attack_status: String::new(),
             vision_upgrade_status: String::new(),
             vision_upgrade_dry_run: false,
+            vision_donate_include_request: false,
             vision_donate_status: String::new(),
             vision_scenery: String::new(),
             vision_all_sceneries: true,
@@ -2781,6 +2783,25 @@ impl ConfigApp {
                                     },
                                 );
                             }
+
+                            if widgets::cta_button(
+                                ui,
+                                icons::SHIELD,
+                                "Test Donate (Full Loop)",
+                                ACCENT,
+                            )
+                            .on_hover_text(
+                                "Jalankan full loop Donate (open_clan_chat -> opsional Request -> run_donate_cc_in_open_chat -> close_clan_chat)",
+                            )
+                            .clicked()
+                            {
+                                s.start_test_donate_full();
+                            }
+
+                            ui.checkbox(
+                                &mut s.vision_donate_include_request,
+                                "Include Request CC",
+                            );
                         });
                     });
                     if !s.vision_donate_status.is_empty() {
@@ -3358,6 +3379,123 @@ impl ConfigApp {
         });
     }
 
+    fn start_test_donate_full(&mut self) {
+        if self.running {
+            return;
+        }
+        let profile = match self.build_runtime_profile() {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = format!("Cannot start Donate test: {}", e);
+                self.add_log("ERROR", &msg);
+                self.vision_donate_status = msg.clone();
+                self.set_config_status(msg, true);
+                return;
+            }
+        };
+        let sess_cfg = self.session_config_from_gui();
+        let sess_key = VisionSessionKey::from_cfg(&sess_cfg);
+        let cached_ep = self.matching_vision_cache(&sess_cfg);
+        let include_request = self.vision_donate_include_request;
+
+        let control = Arc::new(Mutex::new(RunState::Running));
+        let telemetry = Arc::new(Mutex::new(BotTelemetry::default()));
+        self.bot_control = Some(control.clone());
+        self.bot_telemetry = Some(telemetry.clone());
+        self.paused = false;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.emu.rx = Some(rx);
+        self.emu.pending = true;
+        let mode_lbl = if include_request { "Req+Donate" } else { "Donate" };
+        self.emu.status = format!("Donate test ({}) starting...", mode_lbl);
+        self.vision_donate_status = format!("Running Donate full loop ({})...", mode_lbl);
+        self.set_config_status(format!("Donate Full Loop ({})", mode_lbl), false);
+        self.running = true;
+        self.stopping = false;
+
+        let tx_prog = tx.clone();
+        std::thread::spawn(move || {
+            let msg = (|| -> anyhow::Result<String> {
+                let rt = tokio::runtime::Runtime::new()?;
+                rt.block_on(async move {
+                    async fn wait_until_stopped(ctrl: Arc<Mutex<RunState>>) {
+                        loop {
+                            let stopped = ctrl
+                                .lock()
+                                .map(|g| *g == RunState::Stopped)
+                                .unwrap_or(true);
+                            if stopped {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        }
+                    }
+
+                    let (session, new_ep) = match cached_ep {
+                        Some(ep) => (build_cached_session(&ep, &sess_cfg), None),
+                        None => {
+                            let s = tokio::select! {
+                                res = connect_mumu_session_with_progress(&sess_cfg, |step| {
+                                    let _ = tx_prog.send(format!("PROGRESS:{}", step));
+                                }) => res?,
+                                _ = wait_until_stopped(Arc::clone(&control)) => {
+                                    return Ok("Bot stopped.".to_string());
+                                }
+                            };
+                            let ep = CachedEmulatorEndpoint::from_session(&s, &sess_cfg).ok();
+                            (s, ep)
+                        }
+                    };
+
+                    if control
+                        .lock()
+                        .map(|g| *g == RunState::Stopped)
+                        .unwrap_or(true)
+                    {
+                        return Ok("Bot stopped.".to_string());
+                    }
+
+                    let _ = tx_prog.send(format!(
+                        "PROGRESS:Donate full loop ({}) running...",
+                        mode_lbl
+                    ));
+                    let mut bot = Bot::new(profile, session.emulator, session.capture);
+                    bot.control = Arc::clone(&control);
+                    bot.telemetry = telemetry;
+                    bot.package = session.package;
+                    bot.screenshot_path = session.screenshot_path;
+                    bot.screen_cfg = CoCScreenConfig::default();
+                    init_bot_assets(&mut bot)?;
+
+                    let ctrl_grace = Arc::clone(&control);
+                    let res = tokio::select! {
+                        res = xbemod_core::vision_test::test_donate_full(&mut bot, include_request) => Some(res),
+                        _ = async move {
+                            wait_until_stopped(ctrl_grace).await;
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        } => {
+                            tracing::warn!(
+                                "Donate full loop test tidak selesai dalam 2s setelah Stop; tugas dibatalkan."
+                            );
+                            None
+                        }
+                    };
+                    let _ = (sess_key, new_ep);
+                    match res {
+                        Some(Ok(summary)) => Ok(format!("VISION_DONATE:{}", summary)),
+                        Some(Err(e)) => Err(e),
+                        None => Ok("Bot stopped.".to_string()),
+                    }
+                })
+            })();
+            let _ = tx.send(match msg {
+                Ok(s) => s,
+                Err(e) => format!("Error: {}", e),
+            });
+        });
+    }
+
     fn start_bot(&mut self) {
         if self.running {
             return;
@@ -3574,9 +3712,28 @@ impl ConfigApp {
                         self.emu.pending = false;
                         keep = false;
                         break;
+                    } else if let Some(summary) = msg.strip_prefix("VISION_DONATE:") {
+                        self.running = false;
+                        self.stopping = false;
+                        self.paused = false;
+                        self.bot_control = None;
+                        self.bot_telemetry = None;
+                        self.preview_seq = 0;
+                        self.vision_donate_status = summary.to_string();
+                        self.add_log("INFO", &format!("VisionTester: {}", summary));
+                        self.set_config_status(summary.to_string(), false);
+                        self.emu.status = summary.to_string();
+                        self.emu.pending = false;
+                        keep = false;
+                        break;
                     } else {
-                        if self.active_tab == 3 && (msg == "Bot stopped." || msg.starts_with("Error")) {
-                            self.vision_upgrade_status = msg.clone();
+                        if msg == "Bot stopped." || msg.starts_with("Error") {
+                            if self.vision_upgrade_status.starts_with("Running Auto-Upgrade") {
+                                self.vision_upgrade_status = msg.clone();
+                            }
+                            if self.vision_donate_status.starts_with("Running Donate") {
+                                self.vision_donate_status = msg.clone();
+                            }
                         }
                         if msg == "Bot stopped." || msg.starts_with("Error") {
                             if let Some(arc) = &self.bot_telemetry {
@@ -4008,6 +4165,7 @@ mod tests {
             vision_attack_status: String::new(),
             vision_upgrade_status: String::new(),
             vision_upgrade_dry_run: false,
+            vision_donate_include_request: false,
             vision_donate_status: String::new(),
             vision_scenery: String::new(),
             vision_all_sceneries: true,
