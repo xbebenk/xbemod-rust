@@ -515,71 +515,27 @@ pub fn parse_qty_str(raw: &str) -> Option<u32> {
     if v == 0 { None } else { Some(v) }
 }
 
-fn find_requested_tiles(screen: &Image, req_band: Rect) -> Vec<Rect> {
-    let Some((band, crop)) = crop_clamped(screen, req_band) else {
-        return Vec::new();
-    };
-    let (w, h) = crop.dimensions();
-    if w < 61 || h < 45 {
-        return Vec::new();
+fn mean_abs_rgb_diff(screen: &Image, x0: i32, y0: i32, tmpl: &Template) -> f32 {
+    let (tw, th) = tmpl.image.dimensions();
+    if tw == 0 || th == 0 || x0 < 0 || y0 < 0 {
+        return f32::MAX;
     }
-
-    const TILE_W: u32 = 61;
-    let top_hi = 9.min(h);
-    let bot_lo = h.saturating_sub(9);
-
-    let mut tiles = Vec::new();
-    for i in 0..6u32 {
-        let rel_x0 = i * TILE_W;
-        let rel_x1 = rel_x0 + TILE_W;
-        if rel_x1 > w {
-            break;
-        }
-        let mut border_cols = 0u32;
-        for x in rel_x0..rel_x1 {
-            let has_top = (0..top_hi).any(|y| {
-                let p = crop.get_pixel(x, y).0;
-                p[0].max(p[1]).max(p[2]) >= 145
-            });
-            let has_bot = (bot_lo..h).any(|y| {
-                let p = crop.get_pixel(x, y).0;
-                p[2] >= 135 && (p[2] as i32 - p[0] as i32) >= 15
-            });
-            if has_top && has_bot {
-                border_cols += 1;
-            }
-        }
-        if border_cols < 25 {
-            break;
-        }
-        tiles.push((band.0 + rel_x0 as i32, band.1, TILE_W, band.3));
+    let (sw, sh) = screen.dimensions();
+    if (x0 as u32) + tw > sw || (y0 as u32) + th > sh {
+        return f32::MAX;
     }
-    tiles
-}
-
-fn match_tile_portrait(
-    tile_img: &ImageBuf,
-    templates: &CardTemplateSet,
-) -> Option<(String, &'static str, f32, f32)> {
-    if templates.requested_templates.is_empty() {
-        return None;
-    }
-    let (tw, th) = tile_img.dimensions();
-    let cache = TemplateMatcher::prepare_region_cache(tile_img, (0, 0, tw as i32, th as i32))?;
-    let exact = TemplateMatcher {
-        scales: vec![1.0],
-        min_confidence: 0.80,
-        ..Default::default()
-    };
-    let mut best: Option<(String, &'static str, f32, f32)> = None;
-    for (name, tmpl) in &templates.requested_templates {
-        if let Some(m) = exact.find_best_cached(&cache, tmpl) {
-            if best.as_ref().map_or(true, |b| m.confidence > b.2) {
-                best = Some((name.clone(), templates.category_for(name), m.confidence, 1.0));
-            }
+    let mut sum = 0u64;
+    let count = (tw as u64) * (th as u64) * 3;
+    for dy in 0..th {
+        for dx in 0..tw {
+            let sp = screen.get_pixel(x0 as u32 + dx, y0 as u32 + dy).0;
+            let tp = tmpl.image.get_pixel(dx, dy).0;
+            sum += (sp[0] as i32 - tp[0] as i32).unsigned_abs() as u64
+                + (sp[1] as i32 - tp[1] as i32).unsigned_abs() as u64
+                + (sp[2] as i32 - tp[2] as i32).unsigned_abs() as u64;
         }
     }
-    best
+    sum as f32 / count as f32
 }
 
 /// Inspect a single Donate request card anchored at `btn` (`donate_btn` match).
@@ -645,71 +601,142 @@ pub fn inspect_donate_card(
         }
     }
 
-    // Requested tiles band directly above the progress bars (6 slots * 61px starting x=43).
-    // Jika y < 70, bagian atas kartu masih ketutup header "Online: x/x" -> tandai clipped_top agar tidak salah donate bebas.
+    // Scan per slot (43 + slot * 61) pakai find_best_cached + validasi RGB nyata (anti false-positive kotak kosong).
+    // Jika btn_cy < 175, bagian atas kartu ketutup header "Online: x/x" -> tandai clipped_top agar tidak salah donate bebas.
     let clipped_top = btn_cy < 175;
     let req_y0 = btn_cy - 109;
     let req_band: Rect = (43, req_y0.max(0), 366, 64);
-    let tile_rects = if !clipped_top {
-        find_requested_tiles(screen, req_band)
-    } else {
-        Vec::new()
-    };
-    let mut requested = Vec::with_capacity(tile_rects.len());
+    let mut requested = Vec::new();
 
-    for (t_idx, tile_rect) in tile_rects.into_iter().enumerate() {
-        let qty_rect: Rect = (
-            tile_rect.0 + 4,
-            tile_rect.1 + 4,
-            34.min(tile_rect.2),
-            15.min(tile_rect.3),
-        );
+    if !clipped_top {
+        if let Some(tset) = templates {
+            if !tset.requested_templates.is_empty() {
+                const TILE_W: i32 = 61;
+                const MIN_CONF: f32 = 0.88;
+                const MAX_RGB_DIFF: f32 = 28.0;
 
-        let mut raw_qty_ocr = String::new();
-        let mut count = None;
-        if let Some((_, q_crop)) = crop_clamped(screen, qty_rect) {
-            let white_q = isolate_white_text(&q_crop, 236, 15);
-            if let Some(dir) = glyph_dump_dir {
-                let _ = xbemod_vision::ocr::extract_glyph_crops(
-                    &white_q,
-                    dir,
-                    &format!("{}_t{}_qty", card_tag, t_idx),
-                    230,
-                );
-            }
-            if let Some(ocr_engine) = ocr {
-                if ocr_engine.fonts.contains_key(COC_DONATE_FONT) {
-                    if let Ok(res) = ocr_engine.recognize(&white_q, COC_DONATE_FONT) {
-                        raw_qty_ocr = res.text;
-                        count = parse_qty_str(&raw_qty_ocr);
+                let (sw, sh) = screen.dimensions();
+                let ry0 = req_band.1.max(0);
+                let ry1 = (req_band.1 + req_band.3 as i32).min(sh as i32);
+                let probe = TemplateMatcher {
+                    scales: vec![1.0],
+                    min_confidence: 0.70,
+                    ..Default::default()
+                };
+                let mut slot_logs = Vec::new();
+
+                for slot_idx in 0..6usize {
+                    let slot_x = req_band.0 + (slot_idx as i32) * TILE_W;
+                    let sx0 = slot_x.max(0);
+                    let sx1 = (slot_x + TILE_W).min(sw as i32);
+                    if sx1 <= sx0 || ry1 <= ry0 {
+                        continue;
                     }
+                    let Some(cache) =
+                        TemplateMatcher::prepare_region_cache(screen, (sx0, ry0, sx1, ry1))
+                    else {
+                        continue;
+                    };
+
+                    let mut best_raw: Option<(String, f32, f32)> = None;
+                    let mut best_valid: Option<(String, &'static str, f32, f32)> = None;
+
+                    for (name, tmpl) in &tset.requested_templates {
+                        if let Some(m) = probe.find_best_cached(&cache, tmpl) {
+                            let rgb_diff = mean_abs_rgb_diff(screen, m.x, m.y, tmpl);
+                            if best_raw.as_ref().map_or(true, |b| m.confidence > b.1) {
+                                best_raw = Some((name.clone(), m.confidence, rgb_diff));
+                            }
+                            if m.confidence >= MIN_CONF
+                                && rgb_diff <= MAX_RGB_DIFF
+                                && best_valid.as_ref().map_or(true, |b| m.confidence > b.2)
+                            {
+                                best_valid = Some((
+                                    name.clone(),
+                                    tset.category_for(name),
+                                    m.confidence,
+                                    rgb_diff,
+                                ));
+                            }
+                        }
+                    }
+
+                    let Some((name, category, match_confidence, rgb_diff)) = best_valid else {
+                        if let Some((rn, rc, rd)) = best_raw {
+                            slot_logs.push(format!(
+                                "s{}:SKIP({} ncc={:.2} rgb_diff={:.1})",
+                                slot_idx, rn, rc, rd
+                            ));
+                        } else {
+                            slot_logs.push(format!("s{}:EMPTY", slot_idx));
+                        }
+                        continue;
+                    };
+                    slot_logs.push(format!(
+                        "s{}:{}({:.2},rgb={:.1})",
+                        slot_idx, name, match_confidence, rgb_diff
+                    ));
+
+                    let tile_rect: Rect = (slot_x, req_band.1, TILE_W as u32, req_band.3);
+                    let qty_rect: Rect = (
+                        slot_x + 2,
+                        (btn_cy - 105).max(0),
+                        38,
+                        20,
+                    );
+
+                    let mut raw_qty_ocr = String::new();
+                    let mut count = None;
+                    if let Some((_, q_crop)) = crop_clamped(screen, qty_rect) {
+                        let white_q = isolate_white_text(&q_crop, 236, 15);
+                        if let Some(dir) = glyph_dump_dir {
+                            let _ = xbemod_vision::ocr::extract_glyph_crops(
+                                &white_q,
+                                dir,
+                                &format!("{}_t{}_qty", card_tag, slot_idx),
+                                230,
+                            );
+                        }
+                        if let Some(ocr_engine) = ocr {
+                            if ocr_engine.fonts.contains_key(COC_DONATE_FONT) {
+                                if let Ok(res) = ocr_engine.recognize(&white_q, COC_DONATE_FONT) {
+                                    raw_qty_ocr = res.text;
+                                    count = parse_qty_str(&raw_qty_ocr);
+                                }
+                            }
+                            if count.is_none() {
+                                tracing::warn!(
+                                    "donate: gagal baca angka qty untuk '{}' di slot {} (raw={:?}), fallback anggap 1",
+                                    name,
+                                    slot_idx,
+                                    raw_qty_ocr
+                                );
+                                count = Some(1);
+                            }
+                        }
+                    }
+
+                    requested.push(RequestedUnit {
+                        name,
+                        category,
+                        count,
+                        raw_qty_ocr,
+                        tile_rect,
+                        qty_rect,
+                        match_confidence,
+                        match_scale: 1.0,
+                    });
+                }
+
+                if glyph_dump_dir.is_some() {
+                    tracing::info!(
+                        "donate_card[{}]: {}",
+                        card_tag,
+                        slot_logs.join(" | ")
+                    );
                 }
             }
         }
-
-        let (name, category, match_confidence, match_scale) = if let Some(tset) = templates {
-            if let Some((_, tile_img)) = crop_clamped(screen, tile_rect) {
-                match match_tile_portrait(&tile_img, tset) {
-                    Some((n, c, conf, sc)) => (n, c, conf, sc),
-                    None => ("?".to_string(), "unknown", 0.0, 1.0),
-                }
-            } else {
-                ("?".to_string(), "unknown", 0.0, 1.0)
-            }
-        } else {
-            ("?".to_string(), "unknown", 0.0, 1.0)
-        };
-
-        requested.push(RequestedUnit {
-            name,
-            category,
-            count,
-            raw_qty_ocr,
-            tile_rect,
-            qty_rect,
-            match_confidence,
-            match_scale,
-        });
     }
 
     DonateCardInfo {
