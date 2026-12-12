@@ -62,10 +62,15 @@ pub struct CoCScreenConfig {
     pub loading: [PixelPoint; 2],
     /// Main screen: cyan profile button, silver chat tab.
     pub main: [PixelPoint; 2],
-    /// Main-screen discriminator: normal village color at (1060,60).
+    /// Main-screen discriminator: optional pixel override for normal village.
     pub main_mode: PixelPoint,
-    /// Main-screen discriminator: builder base color at (1060,60).
+    /// Main-screen discriminator: optional pixel override for builder base.
     pub builder_mode: PixelPoint,
+    /// ROI `(x, y, w, h)` in top-right resource bar covering Shield icon (Row 4 & Row 5)
+    /// used with `assets/templates/screen/shield*.png` for Normal vs Builder detection.
+    pub main_shield_rect: Rect,
+    /// Minimum template-matching confidence for `shield*.png` (default 0.80).
+    pub main_shield_confidence: f32,
 
     /// "Welcome Back" window: red title bar, white window bar.
     pub welcome: [PixelPoint; 2],
@@ -270,8 +275,10 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(31, 20, 0x1F, 0xDC, 0xFE),  // check cyan di profile button
                 PixelPoint::rgb(60, 340, 0xF7, 0xEF, 0xD0), // check silver di chat tab
             ],
-            main_mode: PixelPoint::rgb(1060, 60, 0xB8, 0x30, 0xD1), // purple normal village
-            builder_mode: PixelPoint::rgb(1060, 60, 0xA7, 0x44, 0xF5), // purple builder base
+            main_mode: PixelPoint::todo(1060, 60),
+            builder_mode: PixelPoint::todo(1060, 60),
+            main_shield_rect: (980, 140, 100, 96),
+            main_shield_confidence: 0.80,
 
             welcome: [
                 PixelPoint::rgb(812, 162, 0xC3, 0x37, 0x26), // check red window title
@@ -616,6 +623,7 @@ enum ProblemAction {
     WaitedCooldown(Duration),
 }
 
+pub const SCREEN_TEMPLATES_DIR: &str = "assets/templates/screen";
 pub const PROBLEM_TEMPLATES_DIR: &str = "assets/templates/problem";
 pub const PROBLEM_CROPS_DIR: &str = "Logs/problem_crops";
 
@@ -959,6 +967,17 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
 
 /// Determine which main screen is showing (normal village vs builder base).
 pub fn detect_main_kind(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> MainKind {
+    detect_main_kind_in_dir(analyzer, img, cfg, Path::new(SCREEN_TEMPLATES_DIR))
+}
+
+/// Determine which main screen is showing using `shield*.png` templates in `templates_dir`
+/// (falling back to calibrated `main_mode` / `builder_mode` pixel overrides when set).
+pub fn detect_main_kind_in_dir(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    templates_dir: &Path,
+) -> MainKind {
     if cfg.main_mode.is_calibrated()
         && analyzer.color_at(
             img,
@@ -968,8 +987,9 @@ pub fn detect_main_kind(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCo
             cfg.tolerance,
         )
     {
-        MainKind::Normal
-    } else if cfg.builder_mode.is_calibrated()
+        return MainKind::Normal;
+    }
+    if cfg.builder_mode.is_calibrated()
         && analyzer.color_at(
             img,
             cfg.builder_mode.x,
@@ -978,10 +998,157 @@ pub fn detect_main_kind(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCo
             cfg.tolerance,
         )
     {
-        MainKind::Builder
-    } else {
-        MainKind::Unknown
+        return MainKind::Builder;
     }
+
+    let (rx, ry, rw, rh) = cfg.main_shield_rect;
+    if rw > 0 && rh > 0 {
+        if let Ok(entries) = xbemod_vision::assets::list_files(templates_dir) {
+            let mut files: Vec<std::path::PathBuf> = entries
+                .into_iter()
+                .filter(|p| {
+                    let is_png = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("png"))
+                        .unwrap_or(false);
+                    let is_shield = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase().starts_with("shield"))
+                        .unwrap_or(false);
+                    is_png && is_shield
+                })
+                .collect();
+            files.sort();
+
+            if !files.is_empty() {
+                if let Some(crop) = crop_problem_image(img, cfg.main_shield_rect) {
+                    let cw = crop.width() as usize;
+                    let ch = crop.height() as usize;
+                    let crop_raw = crop.as_raw();
+                    let mut loaded_any = false;
+                    let mut best: Option<(String, i32, i32, f32)> = None;
+
+                    for path in files {
+                        let Ok(tmpl) = Template::load(&path) else {
+                            continue;
+                        };
+                        let (tw, th) = tmpl.image.dimensions();
+                        let nw = tw as usize;
+                        let nh = th as usize;
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("shield")
+                            .to_string();
+                        if nw == 0 || nh == 0 || nw > cw || nh > ch {
+                            tracing::debug!(
+                                "detect_main_kind shield[{}]: ukuran {}x{} melebihi ROI {}x{}, skip",
+                                name, nw, nh, cw, ch
+                            );
+                            continue;
+                        }
+                        loaded_any = true;
+
+                        let n_raw = tmpl.image.as_raw();
+                        let area_c = (nw * nh * 3) as f64;
+                        let mut sum_n = 0u64;
+                        for px in n_raw.chunks_exact(4) {
+                            sum_n += px[0] as u64 + px[1] as u64 + px[2] as u64;
+                        }
+                        let n_mean = (sum_n as f64 / area_c) as f32;
+                        let mut n_vec = Vec::with_capacity(nw * nh * 3);
+                        let mut n_norm_sq = 0.0f64;
+                        for px in n_raw.chunks_exact(4) {
+                            let r = px[0] as f32 - n_mean;
+                            let g = px[1] as f32 - n_mean;
+                            let b = px[2] as f32 - n_mean;
+                            n_vec.push(r);
+                            n_vec.push(g);
+                            n_vec.push(b);
+                            n_norm_sq += (r as f64) * (r as f64)
+                                + (g as f64) * (g as f64)
+                                + (b as f64) * (b as f64);
+                        }
+                        let n_norm = n_norm_sq.sqrt();
+                        if n_norm < 1e-6 {
+                            continue;
+                        }
+
+                        let mut tmpl_best: Option<(i32, i32, f32)> = None;
+                        for y in 0..=(ch - nh) {
+                            for x in 0..=(cw - nw) {
+                                let mut sum_x = 0.0f64;
+                                let mut sum_x2 = 0.0f64;
+                                let mut sum_xy = 0.0f64;
+                                let mut ni = 0usize;
+                                for dy in 0..nh {
+                                    let row_start = ((y + dy) * cw + x) * 4;
+                                    let row = &crop_raw[row_start..row_start + nw * 4];
+                                    for px in row.chunks_exact(4) {
+                                        let r = px[0] as f64;
+                                        let g = px[1] as f64;
+                                        let b = px[2] as f64;
+                                        sum_x += r + g + b;
+                                        sum_x2 += r * r + g * g + b * b;
+                                        sum_xy += r * (n_vec[ni] as f64)
+                                            + g * (n_vec[ni + 1] as f64)
+                                            + b * (n_vec[ni + 2] as f64);
+                                        ni += 3;
+                                    }
+                                }
+                                let x_var = (sum_x2 - (sum_x * sum_x) / area_c).max(0.0);
+                                if x_var < 1e-6 {
+                                    continue;
+                                }
+                                let conf = ((sum_xy / (x_var.sqrt() * n_norm)).clamp(-1.0, 1.0)) as f32;
+                                if tmpl_best.map_or(true, |b| conf > b.2) {
+                                    tmpl_best = Some((rx + x as i32, ry + y as i32, conf));
+                                }
+                            }
+                        }
+
+                        if let Some((mx, my, conf)) = tmpl_best {
+                            tracing::debug!(
+                                "detect_main_kind shield[{}]: best at ({},{}) conf={:.3} ({}x{})",
+                                name, mx, my, conf, nw, nh
+                            );
+                            if best.as_ref().map_or(true, |b| conf > b.3) {
+                                best = Some((name, mx, my, conf));
+                            }
+                        }
+                    }
+
+                    if loaded_any {
+                        if let Some((name, mx, my, conf)) = &best {
+                            let matched = *conf >= cfg.main_shield_confidence;
+                            tracing::debug!(
+                                "detect_main_kind shield RESULT: best={} at ({},{}) conf={:.3} (min={:.2}) match={}",
+                                name,
+                                mx,
+                                my,
+                                conf,
+                                cfg.main_shield_confidence,
+                                matched
+                            );
+                            if matched {
+                                return MainKind::Normal;
+                            }
+                        } else {
+                            tracing::debug!(
+                                "detect_main_kind shield: no match in {:?}",
+                                cfg.main_shield_rect
+                            );
+                        }
+                        return MainKind::Builder;
+                    }
+                }
+            }
+        }
+    }
+
+    MainKind::Unknown
 }
 
 /// Classify the current screen in Z-order priority (topmost overlays/modals first).
@@ -1117,6 +1284,28 @@ pub fn matching_screens(
     hits
 }
 
+pub const SCREEN_CROPS_DIR: &str = "Logs/screen_crops";
+
+/// Save top-right bar crop, `main_shield_rect` crop, and overlay to `Logs/screen_crops/`.
+pub fn save_shield_debug_crops(img: &Image, cfg: &CoCScreenConfig) {
+    let dbg_dir = Path::new(SCREEN_CROPS_DIR);
+    let _ = std::fs::create_dir_all(dbg_dir);
+
+    if let Some(roi) = crop_problem_image(img, cfg.main_shield_rect) {
+        let _ = roi.save(dbg_dir.join("shield_roi.png"));
+    }
+    if let Some(top_right) = crop_problem_image(img, (950, 0, 130, 245)) {
+        let _ = top_right.save(dbg_dir.join("top_right_bars.png"));
+    }
+
+    let mut overlay = img.clone();
+    let (rx, ry, rw, rh) = cfg.main_shield_rect;
+    if rw > 0 && rh > 0 {
+        crate::helpers::pixels::draw_rect(&mut overlay, rx, ry, rw, rh, (0, 220, 255, 255), 2);
+    }
+    let _ = overlay.save(dbg_dir.join("shield_overlay.png"));
+}
+
 /// Inspect a captured frame for GUI Vision Tester and diagnostics.
 pub fn inspect_screen(
     img: &Image,
@@ -1137,6 +1326,7 @@ pub fn inspect_screen(
         save_problem_debug_crops(img, cfg, "inspect");
     }
     let kind = if step == ScreenStep::MainScreen {
+        save_shield_debug_crops(img, cfg);
         detect_main_kind(&analyzer, img, cfg)
     } else {
         MainKind::Unknown
@@ -2074,13 +2264,16 @@ mod tests {
             ScreenStep::MagicItemWindow
         );
 
-        let mut main_img = img_with(&cfg.main);
-        main_img.put_pixel(cfg.main_mode.x, cfg.main_mode.y, cfg.main_mode.color);
-        assert_eq!(detect_main_kind(&analyzer, &main_img, &cfg), MainKind::Normal);
+        let mut mode_cfg = cfg.clone();
+        mode_cfg.main_mode = PixelPoint::rgb(1060, 60, 0xB8, 0x30, 0xD1);
+        mode_cfg.builder_mode = PixelPoint::rgb(1060, 60, 0xA7, 0x44, 0xF5);
+        let mut main_img = img_with(&mode_cfg.main);
+        main_img.put_pixel(mode_cfg.main_mode.x, mode_cfg.main_mode.y, mode_cfg.main_mode.color);
+        assert_eq!(detect_main_kind(&analyzer, &main_img, &mode_cfg), MainKind::Normal);
 
-        let mut builder_img = img_with(&cfg.main);
-        builder_img.put_pixel(cfg.builder_mode.x, cfg.builder_mode.y, cfg.builder_mode.color);
-        assert_eq!(detect_main_kind(&analyzer, &builder_img, &cfg), MainKind::Builder);
+        let mut builder_img = img_with(&mode_cfg.main);
+        builder_img.put_pixel(mode_cfg.builder_mode.x, mode_cfg.builder_mode.y, mode_cfg.builder_mode.color);
+        assert_eq!(detect_main_kind(&analyzer, &builder_img, &mode_cfg), MainKind::Builder);
 
         let unknown = ImageBuf::from_pixel(1080, 760, Rgba([1, 2, 3, 255]));
         assert_eq!(detect_screen(&analyzer, &unknown, &cfg), ScreenStep::Unknown);
@@ -2158,6 +2351,46 @@ mod tests {
         let blank = ImageBuf::from_pixel(1080, 760, Rgba([0x1C, 0x1B, 0x1B, 255]));
         let cls_blank = classify_problem_kind_in_dir(&blank, &cfg, &tmp);
         assert_eq!(cls_blank.kind, ProblemKind::Unknown);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn main_kind_shield_template_detection() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xbemod_shield_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut tmpl_img = ImageBuf::from_pixel(18, 12, Rgba([0, 0, 0, 255]));
+        for y in 0..12u32 {
+            for x in 0..18u32 {
+                let r = (((x * 19 + y * 31) % 200) + 30) as u8;
+                let g = (((x * 11 + y * 43) % 200) + 30) as u8;
+                let b = (((x * 23 + y * 17) % 200) + 30) as u8;
+                tmpl_img.put_pixel(x, y, Rgba([r, g, b, 255]));
+            }
+        }
+        tmpl_img.save(tmp.join("shield.png")).unwrap();
+
+        let cfg = CoCScreenConfig::default();
+        let analyzer = ColorAnalyzer::new();
+
+        // Row 4 (< TH7)
+        let mut row4 = img_with(&cfg.main);
+        image::imageops::overlay(&mut row4, &tmpl_img, 1045, 152);
+        assert_eq!(detect_main_kind_in_dir(&analyzer, &row4, &cfg, &tmp), MainKind::Normal);
+
+        // Row 5 (>= TH7)
+        let mut row5 = img_with(&cfg.main);
+        image::imageops::overlay(&mut row5, &tmpl_img, 1045, 198);
+        assert_eq!(detect_main_kind_in_dir(&analyzer, &row5, &cfg, &tmp), MainKind::Normal);
+
+        // Builder Base (no shield in ROI)
+        let builder = img_with(&cfg.main);
+        assert_eq!(detect_main_kind_in_dir(&analyzer, &builder, &cfg, &tmp), MainKind::Builder);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

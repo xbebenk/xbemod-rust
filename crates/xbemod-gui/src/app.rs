@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use xbemod_common::{list_profiles, validate_config, BotConfig, Profile};
 use xbemod_core::{Bot, BotTelemetry, CoCScreenConfig, RunState};
 use xbemod_emulator::{
-    connect_mumu_session, connect_mumu_session_with_progress, detect_mumu_paths, detect_settings,
-    get_window_rect, launch_mumu, set_renderer, set_resolution, set_window, stop_instance,
-    EmulatorSessionConfig, EmulatorSettings, MuMuPaths, RendererMode,
+    build_cached_session, connect_mumu_session, connect_mumu_session_with_progress,
+    detect_mumu_paths, detect_settings, get_window_rect, launch_mumu, set_renderer,
+    set_resolution, set_window, stop_instance, CachedEmulatorEndpoint, EmulatorSessionConfig,
+    EmulatorSettings, MuMuPaths, RendererMode,
 };
 
 use crate::theme::{
@@ -49,6 +50,13 @@ pub fn global_log_buffer() -> Arc<Mutex<Vec<LogEntry>>> {
         .clone()
 }
 
+static GLOBAL_LOG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic sequence number incremented on every `push_global_log` (even after 1000-entry cap).
+pub fn global_log_seq() -> u64 {
+    GLOBAL_LOG_SEQ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Append a log entry into the global GUI log buffer (capped at 1000 entries).
 pub fn push_global_log(level: &str, message: &str) {
     let buf_arc = global_log_buffer();
@@ -68,6 +76,7 @@ pub fn push_global_log(level: &str, message: &str) {
     if buffer.len() > 1000 {
         buffer.remove(0);
     }
+    GLOBAL_LOG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn init_bot_ocr_only(bot: &mut Bot) -> anyhow::Result<()> {
@@ -133,6 +142,81 @@ impl Default for EmulatorTabState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VisionTarget {
+    Screen,
+    Village,
+    Attack,
+    Upgrade,
+    Donate,
+}
+
+struct VisionTaskResult {
+    target: VisionTarget,
+    level: &'static str,
+    status: String,
+    log: Option<String>,
+    scenery: Option<String>,
+    detected_th: Option<(u8, u8)>,
+}
+
+impl VisionTaskResult {
+    fn ok(target: VisionTarget, status: String) -> Self {
+        Self {
+            target,
+            level: "INFO",
+            log: Some(format!("VisionTester: {}", status)),
+            status,
+            scenery: None,
+            detected_th: None,
+        }
+    }
+
+    fn err(target: VisionTarget, msg: String) -> Self {
+        Self {
+            target,
+            level: "ERROR",
+            log: Some(format!("VisionTester: {}", msg)),
+            status: msg,
+            scenery: None,
+            detected_th: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct VisionSessionKey {
+    install_dir: String,
+    adb_path: String,
+    shared_folder_path: Option<PathBuf>,
+    instance: String,
+    package_name: String,
+    input_mode: xbemod_common::InputMode,
+    use_shared_folder_capture: bool,
+    skip_disk_screenshot: bool,
+}
+
+impl VisionSessionKey {
+    fn from_cfg(cfg: &EmulatorSessionConfig) -> Self {
+        Self {
+            install_dir: cfg.install_dir.clone(),
+            adb_path: cfg.adb_path.clone(),
+            shared_folder_path: cfg.shared_folder_path.clone(),
+            instance: cfg.instance.trim().to_string(),
+            package_name: cfg.package_name.clone(),
+            input_mode: cfg.input_mode,
+            use_shared_folder_capture: cfg.use_shared_folder_capture,
+            skip_disk_screenshot: cfg.skip_disk_screenshot,
+        }
+    }
+}
+
+struct VisionTaskOutcome {
+    result: VisionTaskResult,
+    new_cache: Option<(VisionSessionKey, CachedEmulatorEndpoint)>,
+    invalidate_cache: bool,
+}
+
 /// The main configuration application.
 pub struct ConfigApp {
     pub profile: Option<Profile>,
@@ -153,6 +237,9 @@ pub struct ConfigApp {
     pub log_show_error: bool,
     pub log_show_debug: bool,
     pub log_wrap: bool,
+    pub log_auto_scroll: bool,
+    last_log_seq: u64,
+    last_log_max_offset: f32,
     hovered_log_row: Option<usize>,
     pub vision_status: String,
     pub vision_screen_status: String,
@@ -162,6 +249,9 @@ pub struct ConfigApp {
     pub vision_donate_status: String,
     pub vision_scenery: String,
     pub vision_all_sceneries: bool,
+    vision_pending: bool,
+    vision_rx: Option<std::sync::mpsc::Receiver<VisionTaskOutcome>>,
+    cached_vision_session: Option<(VisionSessionKey, CachedEmulatorEndpoint)>,
     pub profiles_dir: PathBuf,
     pub new_profile_name: String,
     pub config_status: String,
@@ -282,6 +372,8 @@ impl ConfigApp {
             .as_ref()
             .and_then(|p| p.root.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from(PROFILES_DIR));
+        let log_show_debug = config.general.debug_log;
+        apply_runtime_debug_flag(log_show_debug);
 
         Self {
             profile,
@@ -300,8 +392,11 @@ impl ConfigApp {
             log_show_info: true,
             log_show_warn: true,
             log_show_error: true,
-            log_show_debug: false,
+            log_show_debug,
             log_wrap: true,
+            log_auto_scroll: true,
+            last_log_seq: 0,
+            last_log_max_offset: 0.0,
             hovered_log_row: None,
             vision_status: String::new(),
             vision_screen_status: String::new(),
@@ -310,7 +405,10 @@ impl ConfigApp {
             vision_upgrade_dry_run: false,
             vision_donate_status: String::new(),
             vision_scenery: String::new(),
-            vision_all_sceneries: false,
+            vision_all_sceneries: true,
+            vision_pending: false,
+            vision_rx: None,
+            cached_vision_session: None,
             profiles_dir,
             new_profile_name: String::new(),
             config_status: String::new(),
@@ -446,11 +544,30 @@ impl ConfigApp {
         self.make_action_bot_with(false, false)
     }
 
+    fn matching_vision_cache(
+        &self,
+        sess_cfg: &EmulatorSessionConfig,
+    ) -> Option<CachedEmulatorEndpoint> {
+        let key = VisionSessionKey::from_cfg(sess_cfg);
+        self.cached_vision_session
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, ep)| ep.clone())
+    }
+
     fn make_action_bot_with(&mut self, load_ocr: bool, load_attack_bar: bool) -> anyhow::Result<Bot> {
         let profile = self.build_runtime_profile()?;
         let sess_cfg = self.session_config_from_gui();
 
-        let session = self.rt.block_on(connect_mumu_session(&sess_cfg))?;
+        let session = if let Some(ep) = self.matching_vision_cache(&sess_cfg) {
+            build_cached_session(&ep, &sess_cfg)
+        } else {
+            let s = self.rt.block_on(connect_mumu_session(&sess_cfg))?;
+            if let Ok(ep) = CachedEmulatorEndpoint::from_session(&s, &sess_cfg) {
+                self.cached_vision_session = Some((VisionSessionKey::from_cfg(&sess_cfg), ep));
+            }
+            s
+        };
         let mut bot = Bot::new(profile, session.emulator, session.capture);
         bot.package = session.package;
         bot.screenshot_path = session.screenshot_path;
@@ -465,14 +582,121 @@ impl ConfigApp {
         Ok(bot)
     }
 
+    fn apply_vision_status(&mut self, target: VisionTarget, status: String) {
+        match target {
+            VisionTarget::Screen => self.vision_screen_status = status,
+            VisionTarget::Village => self.vision_status = status,
+            VisionTarget::Attack => self.vision_attack_status = status,
+            VisionTarget::Upgrade => self.vision_upgrade_status = status,
+            VisionTarget::Donate => self.vision_donate_status = status,
+        }
+    }
+
+    fn spawn_vision_task<F, Fut>(
+        &mut self,
+        target: VisionTarget,
+        load_ocr: bool,
+        load_attack_bar: bool,
+        running_label: &str,
+        work: F,
+    ) where
+        F: FnOnce(Bot) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = anyhow::Result<VisionTaskResult>>,
+    {
+        if self.running || self.vision_pending {
+            return;
+        }
+        let profile = match self.build_runtime_profile() {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = format!("error: {}", e);
+                self.add_log("ERROR", &msg);
+                self.apply_vision_status(target, msg);
+                return;
+            }
+        };
+        let sess_cfg = self.session_config_from_gui();
+        let sess_key = VisionSessionKey::from_cfg(&sess_cfg);
+        let cached_ep = self.matching_vision_cache(&sess_cfg);
+        let rt_handle = self.rt.handle().clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.vision_rx = Some(rx);
+        self.vision_pending = true;
+        self.apply_vision_status(target, running_label.to_string());
+
+        std::thread::spawn(move || {
+            let used_cache = cached_ep.is_some();
+            let out = rt_handle.block_on(async move {
+                let (session, new_ep) = match cached_ep {
+                    Some(ep) => (build_cached_session(&ep, &sess_cfg), None),
+                    None => {
+                        let s = connect_mumu_session(&sess_cfg).await?;
+                        let ep = CachedEmulatorEndpoint::from_session(&s, &sess_cfg).ok();
+                        (s, ep)
+                    }
+                };
+                let mut bot = Bot::new(profile, session.emulator, session.capture);
+                bot.package = session.package;
+                bot.screenshot_path = session.screenshot_path;
+                bot.screen_cfg = CoCScreenConfig::default();
+                if load_ocr {
+                    init_bot_ocr_only(&mut bot)?;
+                }
+                if load_attack_bar {
+                    let dir = std::path::Path::new("assets").join("templates").join("attack_bar");
+                    bot.attack_assets = xbemod_core::attack::AttackBarAssets::load(&dir);
+                }
+                let res = work(bot).await?;
+                Ok::<_, anyhow::Error>((res, new_ep))
+            });
+            let outcome = match out {
+                Ok((r, new_ep)) => VisionTaskOutcome {
+                    result: r,
+                    new_cache: new_ep.map(|ep| (sess_key, ep)),
+                    invalidate_cache: false,
+                },
+                Err(e) => {
+                    let msg = if used_cache {
+                        format!(
+                            "error: {} — pastikan MuMu & CoC ready (cache di-reset, klik ulang untuk reconnect)",
+                            e
+                        )
+                    } else {
+                        format!("error: {}", e)
+                    };
+                    VisionTaskOutcome {
+                        result: VisionTaskResult::err(target, msg),
+                        new_cache: None,
+                        invalidate_cache: used_cache,
+                    }
+                }
+            };
+            let _ = tx.send(outcome);
+        });
+    }
+
     fn profile_names(&self) -> Vec<String> {
         list_profiles(&self.profiles_dir).unwrap_or_default()
+    }
+
+    fn set_debug_log_enabled(&mut self, enabled: bool) {
+        self.log_show_debug = enabled;
+        self.config.general.debug_log = enabled;
+        apply_runtime_debug_flag(enabled);
+        if let Some(profile) = &mut self.profile {
+            profile.config.general.debug_log = enabled;
+            if let Err(e) = profile.save() {
+                tracing::warn!("Gagal menyimpan debug_log ke profile: {}", e);
+            }
+        }
     }
 
     fn reload_profile(&mut self, name: &str) {
         match Profile::load(self.profiles_dir.join(name)) {
             Ok(p) => {
                 self.emu.instance = p.config.general.instance.clone();
+                self.log_show_debug = p.config.general.debug_log;
+                apply_runtime_debug_flag(self.log_show_debug);
                 self.config = p.config.clone();
                 self.profile = Some(p);
                 let msg = format!("Loaded profile '{}'.", name);
@@ -937,8 +1161,9 @@ impl eframe::App for ConfigApp {
                 }
             });
 
-        if self.running || self.emu.pending {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if self.running || self.emu.pending || self.vision_pending {
+            let ms = if self.vision_pending { 50 } else { 200 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms));
         }
     }
 
@@ -1286,31 +1511,6 @@ impl ConfigApp {
                                     if status.is_empty() { "Ready" } else { &status },
                                 );
                             });
-
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("Create New Profile").size(12.5).color(TEXT_SECONDARY));
-                        ui.add_enabled_ui(!s.running, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut s.new_profile_name)
-                                        .desired_width(170.0)
-                                        .hint_text("New profile name"),
-                                );
-                                if ui.button(format!("{}  Create", icons::PLUS)).clicked() {
-                                    let name = s.new_profile_name.clone();
-                                    match s.create_profile(&name) {
-                                        Ok(()) => s.new_profile_name.clear(),
-                                        Err(e) => {
-                                            let msg = format!("Create error: {}", e);
-                                            s.add_log("ERROR", &msg);
-                                            s.set_config_status(msg, true);
-                                        }
-                                    }
-                                }
-                            });
-                        });
                     },
                 );
 
@@ -1605,21 +1805,37 @@ impl ConfigApp {
             "Village Actions",
             Some("One-shot emulator commands"),
             |s, ui| {
-                ui.add_enabled_ui(!s.running, |ui| {
+                ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
                     ui.horizontal(|ui| {
                         if widgets::cta_button(ui, icons::COINS, "Collect Resources", ACCENT)
                             .clicked()
                         {
-                            s.vision_status = match s.make_action_bot() {
-                                Ok(mut b) => match s
-                                    .rt
-                                    .block_on(xbemod_core::village::collect_resources(&mut b))
-                                {
-                                    Ok(()) => "collect: ok".to_string(),
-                                    Err(e) => format!("collect error: {}", e),
+                            s.add_log("INFO", "VillageActions: running Collect Resources...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Collect Resources...",
+                                |mut b| async move {
+                                    match xbemod_core::village::collect_resources(&mut b).await {
+                                        Ok(()) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            status: "collect: ok".to_string(),
+                                            log: Some("VillageActions: collect: ok".to_string()),
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("collect error: {}", e),
+                                        )),
+                                    }
                                 },
-                                Err(e) => format!("collect error: {}", e),
-                            };
+                            );
+                        }
+                        if s.vision_pending {
+                            ui.spinner();
                         }
                     });
                 });
@@ -1662,6 +1878,16 @@ impl ConfigApp {
                 );
             });
             ui.add_space(6.0);
+        } else if self.vision_pending {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new("Running vision task in background (GUI stays responsive)...")
+                        .size(12.0)
+                        .color(ACCENT),
+                );
+            });
+            ui.add_space(6.0);
         }
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             self.card_with_icon(
@@ -1670,11 +1896,15 @@ impl ConfigApp {
                 "Screen Detection (screen.rs)",
                 Some("Detect active page, check pixel collisions, and test dismiss"),
                 |s, ui| {
-                    ui.add_enabled_ui(!s.running, |ui| {
+                    ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             if ui.button(format!("{}  Detect Screen", icons::SCAN)).clicked() {
-                                let res = match s.make_action_bot() {
-                                    Ok(mut b) => s.rt.block_on(async {
+                                s.spawn_vision_task(
+                                    VisionTarget::Screen,
+                                    false,
+                                    false,
+                                    "Running Detect Screen...",
+                                    |mut b| async move {
                                         if !b.screenshot_path.as_os_str().is_empty() {
                                             b.emulator.take_screenshot(&b.screenshot_path).await?;
                                         }
@@ -1691,22 +1921,18 @@ impl ConfigApp {
                                         } else {
                                             base
                                         };
-                                        Ok::<String, anyhow::Error>(msg)
-                                    }),
-                                    Err(e) => Err(e),
-                                };
-                                s.vision_screen_status = match res {
-                                    Ok(msg) => {
-                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
-                                        msg
-                                    }
-                                    Err(e) => format!("error: {}", e),
-                                };
+                                        Ok(VisionTaskResult::ok(VisionTarget::Screen, msg))
+                                    },
+                                );
                             }
 
                             if ui.button(format!("{}  Dismiss Page", icons::CHECK)).clicked() {
-                                let res = match s.make_action_bot() {
-                                    Ok(mut b) => s.rt.block_on(async {
+                                s.spawn_vision_task(
+                                    VisionTarget::Screen,
+                                    false,
+                                    false,
+                                    "Running Dismiss Page...",
+                                    |mut b| async move {
                                         if !b.screenshot_path.as_os_str().is_empty() {
                                             b.emulator.take_screenshot(&b.screenshot_path).await?;
                                         }
@@ -1720,74 +1946,35 @@ impl ConfigApp {
                                             &b.screen_cfg,
                                         )
                                         .await?;
-                                        Ok::<String, anyhow::Error>(format!(
-                                            "Screen: {:?} -> dismiss acted={}",
-                                            step, acted
+                                        Ok(VisionTaskResult::ok(
+                                            VisionTarget::Screen,
+                                            format!("Screen: {:?} -> dismiss acted={}", step, acted),
                                         ))
-                                    }),
-                                    Err(e) => Err(e),
-                                };
-                                s.vision_screen_status = match res {
-                                    Ok(msg) => {
-                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
-                                        msg
-                                    }
-                                    Err(e) => format!("error: {}", e),
-                                };
-                            }
-
-                            if ui
-                                .button(format!("{}  Wait Main (10s)", icons::ARROWS_CLOCKWISE))
-                                .clicked()
-                            {
-                                let res = match s.make_action_bot() {
-                                    Ok(mut b) => s.rt.block_on(async {
-                                        xbemod_core::wait_main_screen(
-                                            &*b.emulator,
-                                            &mut *b.capture,
-                                            &b.screenshot_path,
-                                            &b.screen_cfg,
-                                            std::time::Duration::from_secs(10),
-                                        )
-                                        .await?;
-                                        Ok::<String, anyhow::Error>("Reached MainScreen!".into())
-                                    }),
-                                    Err(e) => Err(e.into()),
-                                };
-                                s.vision_screen_status = match res {
-                                    Ok(msg) => {
-                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
-                                        msg
-                                    }
-                                    Err(e) => format!("error: {}", e),
-                                };
+                                    },
+                                );
                             }
 
                             if ui
                                 .button(format!("{}  Test Main Storage", icons::COINS))
                                 .clicked()
                             {
-                                let res = match s.make_action_bot() {
-                                    Ok(mut b) => s.rt.block_on(async {
-                                        xbemod_core::village::report::inspect_main_storage(
+                                s.spawn_vision_task(
+                                    VisionTarget::Screen,
+                                    false,
+                                    false,
+                                    "Running Test Main Storage...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::village::report::inspect_main_storage(
                                             &*b.emulator,
                                             &mut *b.capture,
                                             &b.screenshot_path,
                                             &xbemod_core::village::report::VillageConfig::default(),
                                             &b.screen_cfg,
                                         )
-                                        .await
-                                        .map_err(anyhow::Error::from)
-                                    }),
-                                    Err(e) => Err(e),
-                                };
-                                s.vision_screen_status = match res {
-                                    Ok(msg) => {
-                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
-                                        msg
-                                    }
-                                    Err(e) => format!("error: {}", e),
-                                };
+                                        .await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Screen, msg))
+                                    },
+                                );
                             }
 
                             if ui
@@ -1795,8 +1982,12 @@ impl ConfigApp {
                                 .clicked()
                             {
                                 s.add_log("INFO", "VisionTester: running Test Village Report (OCR + glyphs)...");
-                                let res = match s.make_action_bot_with(true, false) {
-                                    Ok(mut b) => s.rt.block_on(async {
+                                s.spawn_vision_task(
+                                    VisionTarget::Screen,
+                                    true,
+                                    false,
+                                    "Running Test Village Report...",
+                                    |mut b| async move {
                                         let ocr = b.auto_upgrade_ocr.borrow();
                                         let rep = xbemod_core::village::report::run_village_report(
                                             &*b.emulator,
@@ -1809,26 +2000,21 @@ impl ConfigApp {
                                             true,
                                         )
                                         .await?;
-                                        Ok::<String, anyhow::Error>(format!(
-                                            "VillageReport -> G:{} E:{} D:{} Gem:{} Builders:{}/{} (ok={}) | saved Logs/village_crops/ (+glyphs)",
-                                            rep.gold,
-                                            rep.elixir,
-                                            rep.dark,
-                                            rep.gems,
-                                            rep.free_builders,
-                                            rep.total_builders,
-                                            rep.ok
+                                        Ok(VisionTaskResult::ok(
+                                            VisionTarget::Screen,
+                                            format!(
+                                                "VillageReport -> G:{} E:{} D:{} Gem:{} Builders:{}/{} (ok={}) | saved Logs/village_crops/ (+glyphs)",
+                                                rep.gold,
+                                                rep.elixir,
+                                                rep.dark,
+                                                rep.gems,
+                                                rep.free_builders,
+                                                rep.total_builders,
+                                                rep.ok
+                                            ),
                                         ))
-                                    }),
-                                    Err(e) => Err(e),
-                                };
-                                s.vision_screen_status = match res {
-                                    Ok(msg) => {
-                                        s.add_log("INFO", &format!("VisionTester: {}", msg));
-                                        msg
-                                    }
-                                    Err(e) => format!("error: {}", e),
-                                };
+                                    },
+                                );
                             }
                         });
                     });
@@ -1857,7 +2043,7 @@ impl ConfigApp {
                 "Village Size / Stone / Tree",
                 Some("Template, calibration & zoom diagnostics"),
                 |s, ui| {
-                    ui.add_enabled_ui(!s.running, |ui| {
+                    ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let scope = if s.vision_all_sceneries {
                             xbemod_core::village::scenery::ScanScope::AllSceneries
@@ -1866,79 +2052,71 @@ impl ConfigApp {
                         };
                         if ui.button(format!("{}  Get Village Size", icons::SCAN)).clicked() {
                             s.add_log("INFO", &format!("VisionTester: running Get Village Size ({:?})...", scope));
-                            let msg = match s.make_action_bot() {
-                                Ok(mut b) => s
-                                    .rt
-                                    .block_on(async {
-                                        b.emulator.take_screenshot(&b.screenshot_path).await?;
-                                        let img = b.capture.capture(None).await?;
-                                        let vs = xbemod_core::village::size::get_village_size_with_scope(&img, scope);
-                                        let tag = xbemod_core::village::scenery::format_scenery_tag(&vs.scenery);
-                                        let issues = xbemod_core::village::objects::check_scenery_calibration(&vs.scenery);
-                                        let warn_txt = if issues.is_empty() {
-                                            String::new()
-                                        } else {
-                                            format!(" | TEMPLATE CHECK: {}", issues.join("; "))
-                                        };
-                                        Ok::<(String, String, bool), anyhow::Error>((
-                                            vs.scenery.clone(),
-                                            format!(
-                                                "size={:.2} zoom={:.3} scenery={} stone=({},{}) ref={:?} tree=({},{}){}",
-                                                vs.size, vs.zoom, tag, vs.stone.x, vs.stone.y, vs.stone.reference, vs.tree.x, vs.tree.y, warn_txt
-                                            ),
-                                            !issues.is_empty(),
-                                        ))
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Get Village Size...",
+                                move |mut b| async move {
+                                    b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                    let img = b.capture.capture(None).await?;
+                                    let vs = xbemod_core::village::size::get_village_size_with_scope(&img, scope);
+                                    let tag = xbemod_core::village::scenery::format_scenery_tag(&vs.scenery);
+                                    let issues = xbemod_core::village::objects::check_scenery_calibration(&vs.scenery);
+                                    let warn_txt = if issues.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" | TEMPLATE CHECK: {}", issues.join("; "))
+                                    };
+                                    let text = format!(
+                                        "size={:.2} zoom={:.3} scenery={} stone=({},{}) ref={:?} tree=({},{}){}",
+                                        vs.size, vs.zoom, tag, vs.stone.x, vs.stone.y, vs.stone.reference, vs.tree.x, vs.tree.y, warn_txt
+                                    );
+                                    let has_warn = !issues.is_empty();
+                                    Ok(VisionTaskResult {
+                                        target: VisionTarget::Village,
+                                        level: if has_warn { "WARN" } else { "INFO" },
+                                        log: Some(format!("VisionTester [Get Village Size]: {}", text)),
+                                        status: text,
+                                        scenery: Some(vs.scenery),
+                                        detected_th: None,
                                     })
-                                    .map(|(code, text, has_warn)| {
-                                        if !code.is_empty() && code != "DS_FALLBACK" {
-                                            s.vision_scenery = code;
-                                        }
-                                        (text, has_warn)
-                                    })
-                                    .unwrap_or_else(|e| (format!("error: {}", e), true)),
-                                Err(e) => (format!("error: {}", e), true),
-                            };
-                            let lvl = if msg.1 { "WARN" } else { "INFO" };
-                            s.add_log(lvl, &format!("VisionTester [Get Village Size]: {}", msg.0));
-                            s.vision_status = msg.0;
+                                },
+                            );
                         }
                         if ui.button(format!("{}  Find Stone", icons::CROSSHAIR)).clicked() {
                             s.add_log("INFO", &format!("VisionTester: running Find Stone ({:?})...", scope));
-                            let msg = match s.make_action_bot() {
-                                Ok(mut b) => s
-                                    .rt
-                                    .block_on(async {
-                                        b.emulator.take_screenshot(&b.screenshot_path).await?;
-                                        let img = b.capture.capture(None).await?;
-                                        let st = xbemod_core::village::objects::find_stone_with_scope(&img, scope);
-                                        let tag = xbemod_core::village::scenery::format_scenery_tag(&st.scenery);
-                                        let issues = xbemod_core::village::objects::check_scenery_calibration(&st.scenery);
-                                        let warn_txt = if issues.is_empty() {
-                                            String::new()
-                                        } else {
-                                            format!(" | TEMPLATE CHECK: {}", issues.join("; "))
-                                        };
-                                        Ok::<(String, String, bool), anyhow::Error>((
-                                            st.scenery.clone(),
-                                            format!(
-                                                "scenery={} at ({},{}) conf={:.3} ref={:?}{}",
-                                                tag, st.x, st.y, st.confidence, st.reference, warn_txt
-                                            ),
-                                            !issues.is_empty(),
-                                        ))
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Find Stone...",
+                                move |mut b| async move {
+                                    b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                    let img = b.capture.capture(None).await?;
+                                    let st = xbemod_core::village::objects::find_stone_with_scope(&img, scope);
+                                    let tag = xbemod_core::village::scenery::format_scenery_tag(&st.scenery);
+                                    let issues = xbemod_core::village::objects::check_scenery_calibration(&st.scenery);
+                                    let warn_txt = if issues.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" | TEMPLATE CHECK: {}", issues.join("; "))
+                                    };
+                                    let text = format!(
+                                        "scenery={} at ({},{}) conf={:.3} ref={:?}{}",
+                                        tag, st.x, st.y, st.confidence, st.reference, warn_txt
+                                    );
+                                    let has_warn = !issues.is_empty();
+                                    Ok(VisionTaskResult {
+                                        target: VisionTarget::Village,
+                                        level: if has_warn { "WARN" } else { "INFO" },
+                                        log: Some(format!("VisionTester [Find Stone]: {}", text)),
+                                        status: text,
+                                        scenery: Some(st.scenery),
+                                        detected_th: None,
                                     })
-                                    .map(|(code, text, has_warn)| {
-                                        if !code.is_empty() {
-                                            s.vision_scenery = code;
-                                        }
-                                        (text, has_warn)
-                                    })
-                                    .unwrap_or_else(|e| (format!("error: {}", e), true)),
-                                Err(e) => (format!("error: {}", e), true),
-                            };
-                            let lvl = if msg.1 { "WARN" } else { "INFO" };
-                            s.add_log(lvl, &format!("VisionTester [Find Stone]: {}", msg.0));
-                            s.vision_status = msg.0;
+                                },
+                            );
                         }
                         ui.checkbox(&mut s.vision_all_sceneries, "All sceneries (58)");
                         if ui.button(format!("{}  Audit Templates", icons::CHECK)).clicked() {
@@ -1982,99 +2160,123 @@ impl ConfigApp {
                             let code = s.vision_scenery.trim().to_uppercase();
                             s.vision_scenery = code.clone();
                             s.add_log("INFO", &format!("VisionTester: running Find Tree ({})...", code));
-                            let msg = match s.make_action_bot() {
-                                Ok(mut b) => s
-                                    .rt
-                                    .block_on(async {
-                                        b.emulator.take_screenshot(&b.screenshot_path).await?;
-                                        let img = b.capture.capture(None).await?;
-                                        let tr = xbemod_core::village::objects::find_tree(&img, &code);
-                                        let tag = xbemod_core::village::scenery::format_scenery_tag(&code);
-                                        let issues = xbemod_core::village::objects::check_scenery_calibration(&code);
-                                        let warn_txt = if issues.is_empty() {
-                                            String::new()
-                                        } else {
-                                            format!(" | TEMPLATE CHECK: {}", issues.join("; "))
-                                        };
-                                        Ok::<(String, bool), anyhow::Error>((
-                                            format!(
-                                                "scenery={} tree at ({},{}) conf={:.3}{}",
-                                                tag, tr.x, tr.y, tr.confidence, warn_txt
-                                            ),
-                                            !issues.is_empty(),
-                                        ))
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Find Tree...",
+                                move |mut b| async move {
+                                    b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                    let img = b.capture.capture(None).await?;
+                                    let tr = xbemod_core::village::objects::find_tree(&img, &code);
+                                    let tag = xbemod_core::village::scenery::format_scenery_tag(&code);
+                                    let issues = xbemod_core::village::objects::check_scenery_calibration(&code);
+                                    let warn_txt = if issues.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" | TEMPLATE CHECK: {}", issues.join("; "))
+                                    };
+                                    let text = format!(
+                                        "scenery={} tree at ({},{}) conf={:.3}{}",
+                                        tag, tr.x, tr.y, tr.confidence, warn_txt
+                                    );
+                                    let has_warn = !issues.is_empty();
+                                    Ok(VisionTaskResult {
+                                        target: VisionTarget::Village,
+                                        level: if has_warn { "WARN" } else { "INFO" },
+                                        log: Some(format!("VisionTester [Find Tree]: {}", text)),
+                                        status: text,
+                                        scenery: None,
+                                        detected_th: None,
                                     })
-                                    .unwrap_or_else(|e| (format!("error: {}", e), true)),
-                                Err(e) => (format!("error: {}", e), true),
-                            };
-                            let lvl = if msg.1 { "WARN" } else { "INFO" };
-                            s.add_log(lvl, &format!("VisionTester [Find Tree]: {}", msg.0));
-                            s.vision_status = msg.0;
+                                },
+                            );
                         }
                         ui.separator();
                         if ui.button(format!("{}  Zoom Out", icons::MAGNIFYING_GLASS)).clicked() {
                             s.add_log("INFO", "VisionTester: running Zoom Out (coarse)...");
-                            let msg = match s.make_action_bot() {
-                                Ok(b) => s
-                                    .rt
-                                    .block_on(async { b.emulator.zoom_out(false).await })
-                                    .map(|_| "zoom_out(coarse): ok".to_string())
-                                    .unwrap_or_else(|e| format!("zoom_out error: {}", e)),
-                                Err(e) => format!("error: {}", e),
-                            };
-                            s.add_log("INFO", &format!("VisionTester [Zoom Out]: {}", msg));
-                            s.vision_status = msg;
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Zoom Out (coarse)...",
+                                |b| async move {
+                                    let msg = b
+                                        .emulator
+                                        .zoom_out(false)
+                                        .await
+                                        .map(|_| "zoom_out(coarse): ok".to_string())
+                                        .unwrap_or_else(|e| format!("zoom_out error: {}", e));
+                                    Ok(VisionTaskResult {
+                                        target: VisionTarget::Village,
+                                        level: "INFO",
+                                        log: Some(format!("VisionTester [Zoom Out]: {}", msg)),
+                                        status: msg,
+                                        scenery: None,
+                                        detected_th: None,
+                                    })
+                                },
+                            );
                         }
                         if ui.button("Zoom Out (Fine)").clicked() {
                             s.add_log("INFO", "VisionTester: running Zoom Out (fine)...");
-                            let msg = match s.make_action_bot() {
-                                Ok(b) => s
-                                    .rt
-                                    .block_on(async { b.emulator.zoom_out(true).await })
-                                    .map(|_| "zoom_out(fine): ok".to_string())
-                                    .unwrap_or_else(|e| format!("zoom_out(fine) error: {}", e)),
-                                Err(e) => format!("error: {}", e),
-                            };
-                            s.add_log("INFO", &format!("VisionTester [Zoom Out Fine]: {}", msg));
-                            s.vision_status = msg;
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Zoom Out (fine)...",
+                                |b| async move {
+                                    let msg = b
+                                        .emulator
+                                        .zoom_out(true)
+                                        .await
+                                        .map(|_| "zoom_out(fine): ok".to_string())
+                                        .unwrap_or_else(|e| format!("zoom_out(fine) error: {}", e));
+                                    Ok(VisionTaskResult {
+                                        target: VisionTarget::Village,
+                                        level: "INFO",
+                                        log: Some(format!("VisionTester [Zoom Out Fine]: {}", msg)),
+                                        status: msg,
+                                        scenery: None,
+                                        detected_th: None,
+                                    })
+                                },
+                            );
                         }
                         if ui.button(format!("{}  Test Converge", icons::CROSSHAIR)).clicked() {
                             s.add_log("INFO", "VisionTester: running Test Converge (6, tol=25, zoom=0.9..1.2)...");
-                            let msg = match s.make_action_bot() {
-                                Ok(mut b) => {
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Test Converge...",
+                                |mut b| async move {
                                     *b.control.lock().unwrap() = RunState::Running;
-                                    s.rt.block_on(async {
-                                        let res = xbemod_core::village::view::converge_view(
-                                            &mut b, 6, 25, 0.9, 1.2, false,
-                                        )
-                                        .await?;
-                                        Ok::<(String, String), anyhow::Error>((
-                                            res.scenery.clone(),
-                                            format!(
-                                                "converge -> ok={} scenery={} zoom={:.3} centered={} delta=({},{}) iters={} reason={}",
-                                                res.success,
-                                                res.scenery,
-                                                res.zoom,
-                                                res.centered,
-                                                res.delta.0,
-                                                res.delta.1,
-                                                res.iterations,
-                                                res.reason
-                                            ),
-                                        ))
+                                    let res = xbemod_core::village::view::converge_view(
+                                        &mut b, 6, 25, 0.9, 1.2, false,
+                                    )
+                                    .await?;
+                                    let txt = format!(
+                                        "converge -> ok={} scenery={} zoom={:.3} centered={} delta=({},{}) iters={} reason={}",
+                                        res.success,
+                                        res.scenery,
+                                        res.zoom,
+                                        res.centered,
+                                        res.delta.0,
+                                        res.delta.1,
+                                        res.iterations,
+                                        res.reason
+                                    );
+                                    Ok(VisionTaskResult {
+                                        target: VisionTarget::Village,
+                                        level: "INFO",
+                                        log: Some(format!("VisionTester [Test Converge]: {}", txt)),
+                                        status: txt,
+                                        scenery: Some(res.scenery),
+                                        detected_th: None,
                                     })
-                                    .map(|(code, txt)| {
-                                        if !code.is_empty() {
-                                            s.vision_scenery = code;
-                                        }
-                                        txt
-                                    })
-                                    .unwrap_or_else(|e| format!("converge error: {}", e))
-                                }
-                                Err(e) => format!("error: {}", e),
-                            };
-                            s.add_log("INFO", &format!("VisionTester [Test Converge]: {}", msg));
-                            s.vision_status = msg;
+                                },
+                            );
                         }
                         if ui
                             .button(format!("{}  Detect Own TH", icons::HOUSE))
@@ -2084,35 +2286,47 @@ impl ConfigApp {
                             .clicked()
                         {
                             s.add_log("INFO", "VisionTester: running Detect Own TH...");
-                            let res = match s.make_action_bot() {
-                                Ok(mut b) => s.rt.block_on(async {
-                                    xbemod_core::vision_test::test_detect_own_th(&mut b).await
-                                }),
-                                Err(e) => Err(e),
-                            };
-                            let msg = match res {
-                                Ok(Some(hit)) => {
-                                    let max_w =
-                                        xbemod_core::village::townhall::max_wall_for_th(hit.level);
-                                    if s.config.general.switch_accounts.len() <= 1 {
-                                        s.config.upgrade.town_hall_level = hit.level;
-                                        s.config.upgrade.walls.max_level = max_w;
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Detect Own TH...",
+                                |mut b| async move {
+                                    match xbemod_core::vision_test::test_detect_own_th(&mut b).await? {
+                                        Some(hit) => {
+                                            let max_w = xbemod_core::village::townhall::max_wall_for_th(hit.level);
+                                            let msg = format!(
+                                                "Own TH -> TH{} (conf={:.2}, tmpl={}, pos=({},{}), max_wall={}) | saved Logs/village_crops/own_th_overlay.png",
+                                                hit.level,
+                                                hit.confidence,
+                                                hit.template_name,
+                                                hit.center.0,
+                                                hit.center.1,
+                                                max_w
+                                            );
+                                            Ok(VisionTaskResult {
+                                                target: VisionTarget::Village,
+                                                level: "INFO",
+                                                log: Some(format!("VisionTester [Detect Own TH]: {}", msg)),
+                                                status: msg,
+                                                scenery: None,
+                                                detected_th: Some((hit.level, max_w)),
+                                            })
+                                        }
+                                        None => {
+                                            let msg = "Own TH tidak terdeteksi (pastikan MainScreen Normal & template TH_*.png tersedia)".to_string();
+                                            Ok(VisionTaskResult {
+                                                target: VisionTarget::Village,
+                                                level: "INFO",
+                                                log: Some(format!("VisionTester [Detect Own TH]: {}", msg)),
+                                                status: msg,
+                                                scenery: None,
+                                                detected_th: None,
+                                            })
+                                        }
                                     }
-                                    format!(
-                                        "Own TH -> TH{} (conf={:.2}, tmpl={}, pos=({},{}), max_wall={}) | saved Logs/village_crops/own_th_overlay.png",
-                                        hit.level,
-                                        hit.confidence,
-                                        hit.template_name,
-                                        hit.center.0,
-                                        hit.center.1,
-                                        max_w
-                                    )
-                                }
-                                Ok(None) => "Own TH tidak terdeteksi (pastikan MainScreen Normal & template TH_*.png tersedia)".to_string(),
-                                Err(e) => format!("error: {}", e),
-                            };
-                            s.add_log("INFO", &format!("VisionTester [Detect Own TH]: {}", msg));
-                            s.vision_status = msg;
+                                },
+                            );
                         }
                     });
                     });
@@ -2140,90 +2354,97 @@ impl ConfigApp {
                 "Attack & Search Calibration",
                 Some("Test loot OCR & AttackBar detection on AttackPage (saves overlays to Logs/attack_crops)"),
                 |s, ui| {
-                    ui.add_enabled_ui(!s.running, |ui| {
+                    ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             if ui.button(format!("{}  Test Enemy Loot OCR", icons::COINS)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Enemy Loot OCR...");
-                                s.vision_attack_status = match s.make_action_bot_with(true, false) {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            if !b.screenshot_path.as_os_str().is_empty() {
-                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
-                                            }
-                                            let img = b.capture.capture(None).await?;
-                                            let ocr = b.auto_upgrade_ocr.borrow();
-                                            let loot = xbemod_core::attack::read_enemy_loot(
-                                                &img,
-                                                &ocr,
-                                                &b.attack_roi,
-                                                true,
-                                            );
-                                            Ok::<String, anyhow::Error>(format!(
+                                s.spawn_vision_task(
+                                    VisionTarget::Attack,
+                                    true,
+                                    false,
+                                    "Running Test Enemy Loot OCR...",
+                                    |mut b| async move {
+                                        if !b.screenshot_path.as_os_str().is_empty() {
+                                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                        }
+                                        let img = b.capture.capture(None).await?;
+                                        let ocr = b.auto_upgrade_ocr.borrow();
+                                        let loot = xbemod_core::attack::read_enemy_loot(
+                                            &img,
+                                            &ocr,
+                                            &b.attack_roi,
+                                            true,
+                                        );
+                                        Ok(VisionTaskResult::ok(
+                                            VisionTarget::Attack,
+                                            format!(
                                                 "Enemy Loot -> G:{} E:{} D:{} (ok={}) | saved Logs/attack_crops/enemy_loot_overlay.png",
                                                 loot.gold, loot.elixir, loot.dark, loot.ok
-                                            ))
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                s.add_log("INFO", &s.vision_attack_status.clone());
+                                            ),
+                                        ))
+                                    },
+                                );
                             }
-
 
                             if ui.button(format!("{}  Scan AttackBar", icons::SCAN)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Scan AttackBar...");
-                                s.vision_attack_status = match s.make_action_bot_with(true, true) {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            if !b.screenshot_path.as_os_str().is_empty() {
-                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
-                                            }
-                                            let img = b.capture.capture(None).await?;
-                                            let ocr = b.auto_upgrade_ocr.borrow();
-                                            let bar = xbemod_core::attack::scan_attack_bar(
-                                                &img,
-                                                &ocr,
-                                                &b.attack_roi,
-                                                &b.attack_assets,
-                                                true,
-                                            );
-                                            let desc: Vec<String> = bar
-                                                .slots
-                                                .iter()
-                                                .map(|sl| format!("[{}] {}x{}", sl.slot_index, sl.name, sl.amount))
-                                                .collect();
-                                            Ok::<String, anyhow::Error>(format!(
+                                s.spawn_vision_task(
+                                    VisionTarget::Attack,
+                                    true,
+                                    true,
+                                    "Running Scan AttackBar...",
+                                    |mut b| async move {
+                                        if !b.screenshot_path.as_os_str().is_empty() {
+                                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                        }
+                                        let img = b.capture.capture(None).await?;
+                                        let ocr = b.auto_upgrade_ocr.borrow();
+                                        let bar = xbemod_core::attack::scan_attack_bar(
+                                            &img,
+                                            &ocr,
+                                            &b.attack_roi,
+                                            &b.attack_assets,
+                                            true,
+                                        );
+                                        let desc: Vec<String> = bar
+                                            .slots
+                                            .iter()
+                                            .map(|sl| format!("[{}] {}x{}", sl.slot_index, sl.name, sl.amount))
+                                            .collect();
+                                        Ok(VisionTaskResult::ok(
+                                            VisionTarget::Attack,
+                                            format!(
                                                 "AttackBar ({} slots): {} | saved Logs/attack_crops/attack_bar_overlay.png",
                                                 bar.slots.len(),
                                                 if desc.is_empty() { "<empty>".into() } else { desc.join(", ") }
-                                            ))
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                s.add_log("INFO", &s.vision_attack_status.clone());
+                                            ),
+                                        ))
+                                    },
+                                );
                             }
 
                             if ui.button(format!("{}  Test Battle EBO", icons::EYE)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Battle EBO...");
-                                s.vision_attack_status = match s.make_action_bot_with(true, false) {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            if !b.screenshot_path.as_os_str().is_empty() {
-                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
-                                            }
-                                            let img = b.capture.capture(None).await?;
-                                            let ocr = b.auto_upgrade_ocr.borrow();
-                                            let snap = xbemod_core::attack::inspect_battle_ebo(
-                                                &img,
-                                                &ocr,
-                                                &b.attack_roi,
-                                                true,
-                                            );
-                                            Ok::<String, anyhow::Error>(format!(
+                                s.spawn_vision_task(
+                                    VisionTarget::Attack,
+                                    true,
+                                    false,
+                                    "Running Test Battle EBO...",
+                                    |mut b| async move {
+                                        if !b.screenshot_path.as_os_str().is_empty() {
+                                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                        }
+                                        let img = b.capture.capture(None).await?;
+                                        let ocr = b.auto_upgrade_ocr.borrow();
+                                        let snap = xbemod_core::attack::inspect_battle_ebo(
+                                            &img,
+                                            &ocr,
+                                            &b.attack_roi,
+                                            true,
+                                        );
+                                        Ok(VisionTaskResult::ok(
+                                            VisionTarget::Attack,
+                                            format!(
                                                 "EBO -> pct={:?} raw={:?} | stars={} {:?} | storage_full={} {:?} | saved Logs/attack_crops/ebo_overlay.png",
                                                 snap.damage_pct,
                                                 snap.damage_raw,
@@ -2231,34 +2452,35 @@ impl ConfigApp {
                                                 snap.star_hits,
                                                 snap.storage_full,
                                                 snap.storage_hits,
-                                            ))
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                let msg = s.vision_attack_status.clone();
-                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                            ),
+                                        ))
+                                    },
+                                );
                             }
 
                             if ui.button(format!("{}  Test ReturnHome Loot", icons::COINS)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test ReturnHome Loot (Gain + Bonus)...");
-                                s.vision_attack_status = match s.make_action_bot_with(true, false) {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            if !b.screenshot_path.as_os_str().is_empty() {
-                                                b.emulator.take_screenshot(&b.screenshot_path).await?;
-                                            }
-                                            let img = b.capture.capture(None).await?;
-                                            let ocr = b.auto_upgrade_ocr.borrow();
-                                            let rh = xbemod_core::attack::read_return_home_loot(
-                                                &img,
-                                                &ocr,
-                                                &b.attack_roi,
-                                                true,
-                                                true,
-                                            );
-                                            Ok::<String, anyhow::Error>(format!(
+                                s.spawn_vision_task(
+                                    VisionTarget::Attack,
+                                    true,
+                                    false,
+                                    "Running Test ReturnHome Loot...",
+                                    |mut b| async move {
+                                        if !b.screenshot_path.as_os_str().is_empty() {
+                                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                        }
+                                        let img = b.capture.capture(None).await?;
+                                        let ocr = b.auto_upgrade_ocr.borrow();
+                                        let rh = xbemod_core::attack::read_return_home_loot(
+                                            &img,
+                                            &ocr,
+                                            &b.attack_roi,
+                                            true,
+                                            true,
+                                        );
+                                        Ok(VisionTaskResult::ok(
+                                            VisionTarget::Attack,
+                                            format!(
                                                 "ReturnHome -> Gain(G={} E={} D={}) | Bonus(G={} E={} D={}) | saved Logs/attack_crops/return_home_overlay.png",
                                                 rh.gain.gold,
                                                 rh.gain.elixir,
@@ -2266,13 +2488,10 @@ impl ConfigApp {
                                                 rh.bonus.gold,
                                                 rh.bonus.elixir,
                                                 rh.bonus.dark,
-                                            ))
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                let msg = s.vision_attack_status.clone();
-                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                            ),
+                                        ))
+                                    },
+                                );
                             }
                         });
                     });
@@ -2300,14 +2519,18 @@ impl ConfigApp {
                 "Upgrade Menu & Auto-Upgrade (test-upgrades)",
                 Some("OCR reader test & full-loop auto-upgrade runner"),
                 |s, ui| {
-                    ui.add_enabled_ui(!s.running, |ui| {
+                    ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             if ui
                                 .button(format!("{}  Read Upgrade Menu", icons::SCAN))
                                 .clicked()
                             {
-                                s.vision_upgrade_status = match s.make_action_bot() {
-                                    Ok(mut b) => {
+                                s.spawn_vision_task(
+                                    VisionTarget::Upgrade,
+                                    false,
+                                    false,
+                                    "Running Read Upgrade Menu...",
+                                    |mut b| async move {
                                         let corner = std::path::PathBuf::from("assets")
                                             .join("templates")
                                             .join("upgrade")
@@ -2315,26 +2538,21 @@ impl ConfigApp {
                                         let font = std::path::PathBuf::from("assets")
                                             .join("ocr_symbols")
                                             .join("coc-upgrademenu-name");
-                                        s.rt
-                                            .block_on(async {
-                                                let rows = xbemod_core::vision_test::read_upgrade_menu(
-                                                    &*b.emulator,
-                                                    &mut *b.capture,
-                                                    &b.screenshot_path,
-                                                    &corner,
-                                                    &font,
-                                                    "coc-upgrademenu-name",
-                                                )
-                                                .await?;
-                                                Ok::<String, anyhow::Error>(format!(
-                                                    "{} rows",
-                                                    rows.len()
-                                                ))
-                                            })
-                                            .unwrap_or_else(|e| format!("error: {}", e))
-                                    }
-                                    Err(e) => format!("error: {}", e),
-                                };
+                                        let rows = xbemod_core::vision_test::read_upgrade_menu(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &corner,
+                                            &font,
+                                            "coc-upgrademenu-name",
+                                        )
+                                        .await?;
+                                        Ok(VisionTaskResult::ok(
+                                            VisionTarget::Upgrade,
+                                            format!("{} rows", rows.len()),
+                                        ))
+                                    },
+                                );
                             }
 
                             if widgets::cta_button(
@@ -2381,137 +2599,131 @@ impl ConfigApp {
                 "Clan Chat & Donate Window (donate)",
                 Some("Test chat_new_badge on MainScreen or DonateWindow anchor + relative troop/spell offsets"),
                 |s, ui| {
-                    ui.add_enabled_ui(!s.running, |ui| {
+                    ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             if ui.button(format!("{}  Test Chat Badge", icons::SCAN)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Chat Badge...");
-                                s.vision_donate_status = match s.make_action_bot() {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            xbemod_core::vision_test::test_chat_badge(
-                                                &*b.emulator,
-                                                &mut *b.capture,
-                                                &b.screenshot_path,
-                                                &b.screen_cfg,
-                                            )
-                                            .await
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                let msg = s.vision_donate_status.clone();
-                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                s.spawn_vision_task(
+                                    VisionTarget::Donate,
+                                    false,
+                                    false,
+                                    "Running Test Chat Badge...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_chat_badge(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &b.screen_cfg,
+                                        )
+                                        .await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
+                                    },
+                                );
                             }
 
                             if ui.button(format!("{}  Test Donate Window", icons::USER)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Donate Window...");
-                                s.vision_donate_status = match s.make_action_bot() {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            xbemod_core::vision_test::test_donate_window(
-                                                &*b.emulator,
-                                                &mut *b.capture,
-                                                &b.screenshot_path,
-                                                &b.screen_cfg,
-                                                &b.donate_roi,
-                                            )
-                                            .await
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                let msg = s.vision_donate_status.clone();
-                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                s.spawn_vision_task(
+                                    VisionTarget::Donate,
+                                    false,
+                                    false,
+                                    "Running Test Donate Window...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_donate_window(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &b.screen_cfg,
+                                            &b.donate_roi,
+                                        )
+                                        .await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
+                                    },
+                                );
                             }
 
                             if ui.button(format!("{}  Test Chat Scroll Btns", icons::ARROWS_CLOCKWISE)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Chat Scroll Btns...");
-                                s.vision_donate_status = match s.make_action_bot() {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            xbemod_core::vision_test::test_chat_scroll_buttons(
-                                                &*b.emulator,
-                                                &mut *b.capture,
-                                                &b.screenshot_path,
-                                                &b.screen_cfg,
-                                                &b.donate_roi,
-                                            )
-                                            .await
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                let msg = s.vision_donate_status.clone();
-                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                s.spawn_vision_task(
+                                    VisionTarget::Donate,
+                                    false,
+                                    false,
+                                    "Running Test Chat Scroll Btns...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_chat_scroll_buttons(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &b.screen_cfg,
+                                            &b.donate_roi,
+                                        )
+                                        .await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
+                                    },
+                                );
                             }
 
                             if ui.button(format!("{}  Test Request Button", icons::CHECK)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Request Button...");
-                                s.vision_donate_status = match s.make_action_bot() {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            xbemod_core::vision_test::test_request_button(
-                                                &*b.emulator,
-                                                &mut *b.capture,
-                                                &b.screenshot_path,
-                                                &b.screen_cfg,
-                                                &b.donate_roi,
-                                            )
-                                            .await
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                let msg = s.vision_donate_status.clone();
-                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                s.spawn_vision_task(
+                                    VisionTarget::Donate,
+                                    false,
+                                    false,
+                                    "Running Test Request Button...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_request_button(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &b.screen_cfg,
+                                            &b.donate_roi,
+                                        )
+                                        .await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
+                                    },
+                                );
                             }
 
                             if ui.button(format!("{}  Test Donate Button", icons::CROSSHAIR)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Donate Button...");
-                                s.vision_donate_status = match s.make_action_bot() {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            xbemod_core::vision_test::test_donate_button(
-                                                &*b.emulator,
-                                                &mut *b.capture,
-                                                &b.screenshot_path,
-                                                &b.screen_cfg,
-                                                &b.donate_roi,
-                                            )
-                                            .await
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                let msg = s.vision_donate_status.clone();
-                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                s.spawn_vision_task(
+                                    VisionTarget::Donate,
+                                    false,
+                                    false,
+                                    "Running Test Donate Button...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_donate_button(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &b.screen_cfg,
+                                            &b.donate_roi,
+                                        )
+                                        .await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
+                                    },
+                                );
                             }
 
                             if ui.button(format!("{}  Test Donate Cards", icons::SCAN)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test Donate Cards...");
-                                s.vision_donate_status = match s.make_action_bot() {
-                                    Ok(mut b) => s
-                                        .rt
-                                        .block_on(async {
-                                            xbemod_core::vision_test::test_donate_cards(
-                                                &*b.emulator,
-                                                &mut *b.capture,
-                                                &b.screenshot_path,
-                                                &b.screen_cfg,
-                                                &b.donate_roi,
-                                            )
-                                            .await
-                                        })
-                                        .unwrap_or_else(|e| format!("error: {}", e)),
-                                    Err(e) => format!("error: {}", e),
-                                };
-                                let msg = s.vision_donate_status.clone();
-                                s.add_log("INFO", &format!("VisionTester: {}", msg));
+                                s.spawn_vision_task(
+                                    VisionTarget::Donate,
+                                    false,
+                                    false,
+                                    "Running Test Donate Cards...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_donate_cards(
+                                            &*b.emulator,
+                                            &mut *b.capture,
+                                            &b.screenshot_path,
+                                            &b.screen_cfg,
+                                            &b.donate_roi,
+                                        )
+                                        .await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
+                                    },
+                                );
                             }
                         });
                     });
@@ -2556,15 +2768,13 @@ impl ConfigApp {
                         self.log_show_info = true;
                         self.log_show_warn = true;
                         self.log_show_error = true;
-                        self.log_show_debug = true;
-                        apply_runtime_debug_flag(true);
+                        self.set_debug_log_enabled(true);
                     }
                     if widgets::subtab_pill(ui, "", "None", none_on).clicked() {
                         self.log_show_info = false;
                         self.log_show_warn = false;
                         self.log_show_error = false;
-                        self.log_show_debug = false;
-                        apply_runtime_debug_flag(false);
+                        self.set_debug_log_enabled(false);
                     }
                     if widgets::subtab_pill(ui, "", "INFO", self.log_show_info).clicked() {
                         self.log_show_info = !self.log_show_info;
@@ -2576,12 +2786,17 @@ impl ConfigApp {
                         self.log_show_error = !self.log_show_error;
                     }
                     if widgets::subtab_pill(ui, "", "DEBUG", self.log_show_debug).clicked() {
-                        self.log_show_debug = !self.log_show_debug;
-                        apply_runtime_debug_flag(self.log_show_debug);
+                        self.set_debug_log_enabled(!self.log_show_debug);
                     }
                     ui.separator();
                     if widgets::subtab_pill(ui, "", "Wrap", self.log_wrap).clicked() {
                         self.log_wrap = !self.log_wrap;
+                    }
+                    if widgets::subtab_pill(ui, "", "Auto-scroll", self.log_auto_scroll).clicked() {
+                        self.log_auto_scroll = !self.log_auto_scroll;
+                        if self.log_auto_scroll {
+                            self.last_log_seq = u64::MAX;
+                        }
                     }
                     ui.separator();
                     ui.label(RichText::new(icons::MAGNIFYING_GLASS).color(TEXT_MUTED));
@@ -2596,6 +2811,7 @@ impl ConfigApp {
                             .clicked()
                         {
                             self.log_buffer.lock().unwrap().clear();
+                            self.last_log_max_offset = 0.0;
                         }
                         if ui.button(format!("{}  Copy All", icons::COPY)).clicked() {
                             let text = self.filtered_log_lines().join("\n");
@@ -2619,7 +2835,14 @@ impl ConfigApp {
         let buffer = buf_arc.lock().unwrap();
         let mut next_hovered: Option<usize> = None;
 
-        egui::Frame::none()
+        let seq = global_log_seq();
+        let has_new_logs = seq != self.last_log_seq;
+        let hovered_log_box = ui.rect_contains_pointer(ui.available_rect_before_wrap());
+        let user_scrolled_up = hovered_log_box
+            && ui.input(|i| i.raw_scroll_delta.y > 0.0 || i.smooth_scroll_delta.y > 0.0);
+        let force_scroll = self.log_auto_scroll && has_new_logs && !user_scrolled_up;
+
+        let frame_resp = egui::Frame::none()
             .fill(BG_INPUT)
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
             .rounding(Rounding::same(10.0))
@@ -2627,7 +2850,7 @@ impl ConfigApp {
             .show(ui, |ui| {
                 egui::ScrollArea::new([!wrap, true])
                     .auto_shrink([false, false])
-                    .stick_to_bottom(true)
+                    .stick_to_bottom(self.log_auto_scroll)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 1.0);
                         ui.spacing_mut().interact_size.y = 16.0;
@@ -2721,8 +2944,26 @@ impl ConfigApp {
                                     .color(TEXT_MUTED),
                             );
                         }
-                    });
+                        if force_scroll {
+                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                        }
+                    })
             });
+        let scroll_out = frame_resp.inner;
+        let max_offset = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+        if user_scrolled_up {
+            self.log_auto_scroll = false;
+        } else if !force_scroll && max_offset > 1.0 {
+            if scroll_out.state.offset.y < self.last_log_max_offset - 12.0
+                && scroll_out.state.offset.y < max_offset - 12.0
+            {
+                self.log_auto_scroll = false;
+            } else if !self.log_auto_scroll && scroll_out.state.offset.y >= max_offset - 4.0 {
+                self.log_auto_scroll = true;
+            }
+        }
+        self.last_log_seq = seq;
+        self.last_log_max_offset = max_offset;
         self.hovered_log_row = next_hovered;
     }
 
@@ -2942,11 +3183,13 @@ impl ConfigApp {
                         self.emu.status = "Snapshot captured but preview was empty.".to_string();
                     }
                     Err(e) => {
-                        self.emu.status = format!("Snapshot error: {}", e);
+                        self.cached_vision_session = None;
+                        self.emu.status = format!("Snapshot error: {} (pastikan MuMu ready)", e);
                     }
                 }
             }
             Err(e) => {
+                self.cached_vision_session = None;
                 self.emu.status = format!("Snapshot error: {}", e);
             }
         }
@@ -3203,6 +3446,41 @@ impl ConfigApp {
     }
 
     fn poll_bg_messages(&mut self) {
+        if let Some(vrx) = self.vision_rx.take() {
+            match vrx.try_recv() {
+                Ok(outcome) => {
+                    self.vision_pending = false;
+                    if outcome.invalidate_cache {
+                        self.cached_vision_session = None;
+                    } else if let Some(entry) = outcome.new_cache {
+                        self.cached_vision_session = Some(entry);
+                    }
+                    let res = outcome.result;
+                    if let Some(code) = res.scenery {
+                        if !code.is_empty() && code != "DS_FALLBACK" {
+                            self.vision_scenery = code;
+                        }
+                    }
+                    if let Some((th, max_w)) = res.detected_th {
+                        if self.config.general.switch_accounts.len() <= 1 {
+                            self.config.upgrade.town_hall_level = th;
+                            self.config.upgrade.walls.max_level = max_w;
+                        }
+                    }
+                    if let Some(log_msg) = &res.log {
+                        self.add_log(res.level, log_msg);
+                    }
+                    self.apply_vision_status(res.target, res.status);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.vision_rx = Some(vrx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.vision_pending = false;
+                }
+            }
+        }
+
         let Some(rx) = self.emu.rx.take() else {
             return;
         };
@@ -3665,6 +3943,9 @@ mod tests {
             log_show_error: true,
             log_show_debug: false,
             log_wrap: true,
+            log_auto_scroll: true,
+            last_log_seq: 0,
+            last_log_max_offset: 0.0,
             hovered_log_row: None,
             vision_status: String::new(),
             vision_screen_status: String::new(),
@@ -3673,7 +3954,10 @@ mod tests {
             vision_upgrade_dry_run: false,
             vision_donate_status: String::new(),
             vision_scenery: String::new(),
-            vision_all_sceneries: false,
+            vision_all_sceneries: true,
+            vision_pending: false,
+            vision_rx: None,
+            cached_vision_session: None,
             profiles_dir,
             new_profile_name: String::new(),
             config_status: String::new(),

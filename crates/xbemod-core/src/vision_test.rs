@@ -336,10 +336,31 @@ pub async fn test_donate_window(
     let Some(anchor_hit) =
         matcher.find_best_region(&screen, &anchor_tmpl, donate_roi.donate_window_anchor_rect)
     else {
+        let probe = TemplateMatcher {
+            min_confidence: 0.0,
+            scales: vec![1.0],
+            ..Default::default()
+        };
+        let best_info = match probe.find_best_region(&screen, &anchor_tmpl, donate_roi.donate_window_anchor_rect) {
+            Some(b) => {
+                let (bx, by) = b.center();
+                crate::helpers::pixels::draw_rect(
+                    &mut overlay,
+                    b.x,
+                    b.y,
+                    b.w as u32,
+                    b.h as u32,
+                    (255, 80, 80, 255),
+                    2,
+                );
+                format!("best={:.2}@({},{})", b.confidence, bx, by)
+            }
+            None => "best=NONE".to_string(),
+        };
         let _ = overlay.save(dbg_dir.join("donate_window_overlay.png"));
         return Ok(format!(
-            "donate_btn={} req_btn={} | donate_window_anchor tidak ketemu di rect {:?} -> saved overlay",
-            btn_count, req_hit, donate_roi.donate_window_anchor_rect
+            "donate_btn={} req_btn={} | donate_window_anchor tidak ketemu di rect {:?} ({}) -> saved overlay",
+            btn_count, req_hit, donate_roi.donate_window_anchor_rect, best_info
         ));
     };
 

@@ -1,4 +1,4 @@
-﻿//! Unified MuMu session builder with pre-flight checks (running state, resolution/DPI,
+//! Unified MuMu session builder with pre-flight checks (running state, resolution/DPI,
 //! auto-reconfigure + restart, ADB readiness, shared folder, and game foreground).
 
 use crate::app::{ensure_app_foreground, DEFAULT_PACKAGE};
@@ -71,6 +71,69 @@ pub struct EmulatorSession {
     pub screenshot_path: PathBuf,
     pub info: EmulatorInfo,
     pub paths: MuMuPaths,
+}
+
+/// Lightweight cached endpoint metadata from a previously verified MuMu session.
+/// Lets callers rebuild an [`EmulatorSession`] without repeating MuMu/ADB/foreground checks.
+#[derive(Debug, Clone)]
+pub struct CachedEmulatorEndpoint {
+    pub paths: MuMuPaths,
+    pub info: EmulatorInfo,
+    pub index: u32,
+    pub package: String,
+    pub shared_folder: PathBuf,
+    pub screenshot_path: PathBuf,
+}
+
+impl CachedEmulatorEndpoint {
+    pub fn from_session(session: &EmulatorSession, cfg: &EmulatorSessionConfig) -> Result<Self> {
+        let index: u32 = cfg
+            .instance
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid instance index '{}' (expected a number)", cfg.instance))?;
+        let shared_folder =
+            resolve_shared_folder(&session.paths, &cfg.shared_folder_path, &cfg.instance);
+        Ok(Self {
+            paths: session.paths.clone(),
+            info: session.info.clone(),
+            index,
+            package: session.package.clone(),
+            shared_folder,
+            screenshot_path: session.screenshot_path.clone(),
+        })
+    }
+}
+
+/// Build an [`EmulatorSession`] directly from cached endpoint metadata (no ADB/MuMu calls).
+pub fn build_cached_session(
+    endpoint: &CachedEmulatorEndpoint,
+    cfg: &EmulatorSessionConfig,
+) -> EmulatorSession {
+    let shared_serial = Arc::new(RwLock::new(endpoint.info.serial.clone()));
+    let emulator = build_control(&endpoint.paths, &endpoint.info)
+        .with_touch_backend(to_touch_backend(cfg.input_mode), &cfg.minitouch_bin)
+        .with_skip_disk_screenshot(cfg.skip_disk_screenshot)
+        .with_instance(endpoint.paths.clone(), endpoint.index, cfg.auto_launch)
+        .with_shared_serial(Arc::clone(&shared_serial));
+
+    let capture: Box<dyn ScreenCapture> = if cfg.use_shared_folder_capture {
+        Box::new(SharedFolderCapture::new(endpoint.shared_folder.clone()))
+    } else {
+        Box::new(AdbMemoryCapture::with_shared_serial(
+            &endpoint.paths.adb,
+            shared_serial,
+        ))
+    };
+
+    EmulatorSession {
+        emulator: Box::new(emulator),
+        capture,
+        package: endpoint.package.clone(),
+        screenshot_path: endpoint.screenshot_path.clone(),
+        info: endpoint.info.clone(),
+        paths: endpoint.paths.clone(),
+    }
 }
 
 fn to_touch_backend(mode: InputMode) -> TouchBackend {
@@ -187,31 +250,17 @@ pub async fn connect_mumu_session_with_progress(
     check_shared_folder(&shared)?;
     let screenshot_path = shared.join("screenshot.png");
 
-    let shared_serial = Arc::new(RwLock::new(info.serial.clone()));
-    let emulator = build_control(&paths, &info)
-        .with_touch_backend(to_touch_backend(cfg.input_mode), &cfg.minitouch_bin)
-        .with_skip_disk_screenshot(cfg.skip_disk_screenshot)
-        .with_instance(paths.clone(), index, cfg.auto_launch)
-        .with_shared_serial(Arc::clone(&shared_serial));
-
-    let capture: Box<dyn ScreenCapture> = if cfg.use_shared_folder_capture {
-        Box::new(SharedFolderCapture::new(shared))
-    } else {
-        Box::new(AdbMemoryCapture::with_shared_serial(
-            &paths.adb,
-            shared_serial,
-        ))
-    };
-
-    report("Emulator, ADB, and game ready.");
-    Ok(EmulatorSession {
-        emulator: Box::new(emulator),
-        capture,
-        package,
-        screenshot_path,
-        info,
+    let endpoint = CachedEmulatorEndpoint {
         paths,
-    })
+        info,
+        index,
+        package,
+        shared_folder: shared,
+        screenshot_path,
+    };
+    let session = build_cached_session(&endpoint, cfg);
+    report("Emulator, ADB, and game ready.");
+    Ok(session)
 }
 
 #[cfg(test)]

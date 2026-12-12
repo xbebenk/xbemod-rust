@@ -559,7 +559,8 @@ mod tests {
     fn halt_attack_modes_with_and_without_dark() {
         let mut vcfg = VillageConfig::default();
         vcfg.main_storage_full[2] = PixelPoint::rgb(893, 128, 0x9E, 0x35, 0xA8);
-        let scfg = CoCScreenConfig::default();
+        let mut scfg = CoCScreenConfig::default();
+        scfg.main_mode = PixelPoint::rgb(1060, 60, 0xB8, 0x30, 0xD1);
 
         // Not MainScreen -> never halt
         let blank = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
