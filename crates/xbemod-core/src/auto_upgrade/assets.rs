@@ -60,10 +60,10 @@ impl AutoUpgradeAssets {
         assets.confirm_button = load_one("dialogs/confirm_button.png");
         assets.cancel_button = load_one("dialogs/cancel_button.png");
         assets.th_warning = load_one("dialogs/th_warning.png");
-        assets.hero_hall = load_one("dialogs/hero_hall.png");
+        //assets.hero_hall = load_one("dialogs/hero_hall.png");
         assets.magic_items = load_one("menu/magic_items_btn.png");
         assets.apprentice_badge = load_one("dialogs/apprentice_badge.png");
-        assets.keep_assign = load_one("dialogs/keep_assign.png");
+        //assets.keep_assign = load_one("dialogs/keep_assign.png");
         assets.builder_potion = load_one("dialogs/builder_potion_img.png");
         assets.magic_items_use = load_one("dialogs/magic_items_use.png");
         assets.magic_items_use_confirm = load_one("dialogs/magic_items_use_confirm.png");
