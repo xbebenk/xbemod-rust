@@ -78,6 +78,8 @@ pub struct GeneralConfig {
     /// Optional human-readable names per Supercell ID slot (`"1".."16"` -> `"Main TH16"`).
     /// String keys keep TOML serialization compatible and deterministic.
     pub account_names: std::collections::BTreeMap<String, String>,
+    /// Persist GUI debug log toggle state (`DEBUG` filter + runtime tracing level).
+    pub debug_log: bool,
 }
 
 impl GeneralConfig {
@@ -126,6 +128,7 @@ impl Default for GeneralConfig {
             switch_accounts: Vec::new(),
             start_account: None,
             account_names: std::collections::BTreeMap::new(),
+            debug_log: false,
         }
     }
 }

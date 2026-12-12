@@ -608,30 +608,6 @@ impl ConfigApp {
                         ui.label(RichText::new(&active_name).strong().color(TEXT_PRIMARY));
                         ui.end_row();
 
-                        ui.label(RichText::new("New Profile").color(TEXT_SECONDARY));
-                        ui.horizontal(|ui| {
-                            let new_w = (ui.available_width() - 78.0).clamp(80.0, 170.0);
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut s.new_profile_name)
-                                    .desired_width(new_w)
-                                    .hint_text("Profile name"),
-                            );
-                            let enter = resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if ui.button(format!("{}  Create", icons::PLUS)).clicked() || enter {
-                                let name = s.new_profile_name.clone();
-                                match s.create_profile(&name) {
-                                    Ok(()) => s.new_profile_name.clear(),
-                                    Err(e) => {
-                                        let msg = format!("Create error: {}", e);
-                                        s.add_log("ERROR", &msg);
-                                        s.set_config_status(msg, true);
-                                    }
-                                }
-                            }
-                        });
-                        ui.end_row();
-
                         ui.label(RichText::new("Emulator").color(TEXT_SECONDARY));
                         let emu_label = if s.config.general.emulator.eq_ignore_ascii_case("MuMu") {
                             "MuMu"

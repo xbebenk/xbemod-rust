@@ -19,7 +19,11 @@ pub use capture::{AdbCapture, AdbMemoryCapture};
 pub use detect::{detect_mumu_paths, detect_running_mumu, list_mumu_instances};
 pub use launch::{build_control, launch_mumu, set_window, stop_instance, verify_adb_ready, wait_for_stopped};
 pub use mumu_adb::MuMuAdbControl;
-pub use session::{connect_mumu_session, connect_mumu_session_with_progress, display_matches, EmulatorSession, EmulatorSessionConfig, REQUIRED_SCREEN_DPI, REQUIRED_SCREEN_HEIGHT, REQUIRED_SCREEN_WIDTH};
+pub use session::{
+    build_cached_session, connect_mumu_session, connect_mumu_session_with_progress,
+    display_matches, CachedEmulatorEndpoint, EmulatorSession, EmulatorSessionConfig,
+    REQUIRED_SCREEN_DPI, REQUIRED_SCREEN_HEIGHT, REQUIRED_SCREEN_WIDTH,
+};
 pub use settings::{
     detect_settings, get_all_settings, get_setting, get_version, rename_instance, set_density,
     set_font_scale, set_renderer, set_resolution, set_settings, EmulatorSettings, RendererMode,
