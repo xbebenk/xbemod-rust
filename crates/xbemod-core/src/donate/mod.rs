@@ -7,6 +7,7 @@
 //!   resolves relative `donate_troop_offset_rect` / `donate_spell_offset_rect`, clicks configured
 //!   troop/siege/spell templates until full (anchor disappears) or re-taps the Donate button to close.
 
+pub mod card;
 pub mod roi;
 
 use self::roi::DonateRoiConfig;
@@ -432,8 +433,8 @@ async fn donate_scan_current_view(
     anchor_bounds: RectBounds,
     items: &[(String, Vec<Template>)],
     scan_rect: Option<Rect>,
-    clicks_so_far: &mut usize,
-    max_clicks: usize,
+    is_spell_cat: bool,
+    plan: &mut card::DonatePlan,
 ) -> Result<bool> {
     let Some(rect) = scan_rect else {
         return Ok(false);
@@ -444,27 +445,98 @@ async fn donate_scan_current_view(
     let bounds = rect_bounds(rect);
     let m = matcher_exact();
 
-    while *clicks_so_far < max_clicks {
+    loop {
+        let cat_ok = if is_spell_cat {
+            plan.has_remaining_spell()
+        } else {
+            plan.has_remaining_troop_or_siege()
+        };
+        if !cat_ok || plan.all_requested_done() {
+            break;
+        }
+
         let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         if m.find_best_region(&s, anchor_tmpl, anchor_bounds).is_none() {
             tracing::debug!("donate: anchor DonateWindow hilang (CC sudah penuh / auto-closed)");
             return Ok(true);
         }
-        let Some((name, hit)) = find_first_category_match(&s, items, bounds) else {
+
+        let Some(cache) = TemplateMatcher::prepare_region_cache(&s, bounds) else {
             break;
         };
+
+        let mut matched: Option<(&str, Match, &Template)> = None;
+        'outer: for (name, tmpls) in items {
+            if !plan.allows_template(name, is_spell_cat) {
+                continue;
+            }
+            for tmpl in tmpls {
+                let mut hits = m.find_all_cached(&cache, tmpl);
+                hits.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+                for hit in hits {
+                    if is_slot_active(&s, &hit, tmpl) {
+                        matched = Some((name.as_str(), hit, tmpl));
+                        break 'outer;
+                    }
+                }
+            }
+        }
+
+        let Some((name, hit, tmpl)) = matched else {
+            break;
+        };
+        plan.mark_seen(name);
+
+        let budget = plan.burst_budget(name, is_spell_cat);
+        if budget == 0 {
+            break;
+        }
+
+        let has_exact = plan
+            .requested_remaining
+            .get(&name.to_ascii_lowercase())
+            .and_then(|v| *v)
+            .is_some();
+
         let (cx, cy) = hit.center();
-        tracing::info!(
-            "donate: klik {} di ({}, {}) conf={:.2}",
-            name,
-            cx,
-            cy,
-            hit.confidence
-        );
-        crate::control::check_control().await?;
-        bot.emulator.tap(cx, cy).await?;
-        *clicks_so_far += 1;
-        crate::control::sleep_control(Duration::from_millis(160)).await?;
+        for burst_idx in 0..budget {
+            let need_screen_check = burst_idx > 0 && (!has_exact || burst_idx % 5 == 0);
+            if need_screen_check {
+                let s_chk = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                if m.find_best_region(&s_chk, anchor_tmpl, anchor_bounds).is_none() {
+                    tracing::debug!("donate: anchor DonateWindow hilang saat burst {}", name);
+                    return Ok(true);
+                }
+                if !is_slot_active(&s_chk, &hit, tmpl) {
+                    tracing::debug!("donate: slot {} jadi abu-abu setelah {} klik", name, burst_idx);
+                    break;
+                }
+            }
+            tracing::info!(
+                "donate: klik {} di ({}, {}) conf={:.2} ({}/{})",
+                name,
+                cx,
+                cy,
+                hit.confidence,
+                burst_idx + 1,
+                budget
+            );
+            crate::control::check_control().await?;
+            bot.emulator.tap(cx, cy).await?;
+            plan.record_click(name, is_spell_cat);
+            let is_last = burst_idx + 1 >= budget;
+            let delay_ms = if has_exact && !is_last && (burst_idx + 1) % 5 != 0 {
+                50
+            } else if has_exact {
+                110
+            } else {
+                80
+            };
+            crate::control::sleep_control(Duration::from_millis(delay_ms)).await?;
+            if plan.all_requested_done() {
+                return Ok(false);
+            }
+        }
     }
 
     Ok(false)
@@ -515,17 +587,21 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
         return Ok(0);
     }
 
+    let card_tset = card::CardTemplateSet::load();
     let scroll_up_tmpl = load_button_template("scroll_up");
     let scroll_down_tmpl = load_button_template("scroll_down");
     let m = matcher_exact();
 
+    // Klik panah scroll_up (!) sampai hilang sebelum scan tombol Donate.
     if let Some(ref up_tmpl) = scroll_up_tmpl {
-        for _ in 0..3 {
+        for _ in 0..MAX_CHAT_SCROLL_PAGES {
+            crate::control::check_control().await?;
             let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
             if let Some(hit) = m.find_best_region(&s, up_tmpl, roi.chat_scroll_up_rect) {
                 let (ux, uy) = hit.center();
+                tracing::info!("donate: klik scroll_up di ({}, {}) conf={:.2}", ux, uy, hit.confidence);
                 tap(&*bot.emulator, ux, uy).await?;
-                crate::control::sleep_control(Duration::from_millis(400)).await?;
+                crate::control::sleep_control(Duration::from_millis(450)).await?;
             } else {
                 break;
             }
@@ -556,6 +632,7 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                 return Ok(requests_served);
             }
 
+            let prev_min_y = min_y;
             let mut buttons = m.find_all_region(&s, &donate_btn_tmpl, search_bounds);
             buttons.sort_by_key(|b| b.y);
             let mut chosen = None;
@@ -572,6 +649,33 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                 }
                 break;
             };
+
+
+            let card_info = {
+                let ocr = bot.auto_upgrade_ocr.borrow();
+                card::inspect_donate_card(&s, &btn, Some(&ocr), Some(&card_tset), None, "")
+            };
+            let mut plan = card::DonatePlan::from_card(Some(&card_info));
+            tracing::info!(
+                "donate: card plan T={:?} S={:?} G={:?} req={:?} (need T={} S={} G={} exact={})",
+                card_info.troops,
+                card_info.spells,
+                card_info.siege,
+                card_info
+                    .requested
+                    .iter()
+                    .map(|u| format!("{}:x{:?}", u.name, u.count))
+                    .collect::<Vec<_>>(),
+                plan.need_troops,
+                plan.need_spells,
+                plan.need_siege,
+                plan.all_requested_known
+            );
+
+            if !plan.need_troops && !plan.need_spells && !plan.need_siege {
+                tracing::info!("donate: semua kapasitas kartu sudah penuh, lewati tombol ini");
+                continue;
+            }
 
             let (bx, by) = btn.center();
             tracing::info!("donate: klik tombol Donate di ({}, {})", bx, by);
@@ -597,58 +701,70 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                 spell_rect
             );
 
-            let mut troop_clicks = 0usize;
-            let mut siege_clicks = 0usize;
-            let mut spell_clicks = 0usize;
             let mut window_closed = false;
+            let max_hpage = if plan.has_requested_cards { 0usize } else if plan.need_siege { 4usize } else { 2usize };
 
-            for hpage in 0..=2usize {
-                if troop_clicks < 15
-                    && donate_scan_current_view(
+            for hpage in 0..=max_hpage {
+                if plan.has_remaining_troop_or_siege() {
+                    if donate_scan_current_view(
                         bot,
                         &anchor_tmpl,
                         anchor_bounds,
                         &troops,
                         troop_rect,
-                        &mut troop_clicks,
-                        15,
+                        false,
+                        &mut plan,
                     )
                     .await?
-                {
-                    window_closed = true;
+                    {
+                        window_closed = true;
+                        break;
+                    }
+                }
+
+                if plan.all_requested_done() {
                     break;
                 }
 
-                if siege_clicks < 2
-                    && donate_scan_current_view(
+                if plan.need_siege && plan.siege_max_clicks > 0 && !sieges.is_empty() {
+                    if donate_scan_current_view(
                         bot,
                         &anchor_tmpl,
                         anchor_bounds,
                         &sieges,
                         troop_rect,
-                        &mut siege_clicks,
-                        2,
+                        false,
+                        &mut plan,
                     )
                     .await?
-                {
-                    window_closed = true;
+                    {
+                        window_closed = true;
+                        break;
+                    }
+                }
+
+                if plan.all_requested_done() {
                     break;
                 }
 
-                if hpage <= 1
-                    && spell_clicks < 5
-                    && donate_scan_current_view(
+                if hpage <= 1 && plan.has_remaining_spell() {
+                    if donate_scan_current_view(
                         bot,
                         &anchor_tmpl,
                         anchor_bounds,
                         &spells,
                         spell_rect,
-                        &mut spell_clicks,
-                        5,
+                        true,
+                        &mut plan,
                     )
                     .await?
-                {
-                    window_closed = true;
+                    {
+                        window_closed = true;
+                        break;
+                    }
+                }
+
+                if plan.all_requested_done() {
                     break;
                 }
 
@@ -659,19 +775,19 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                     break;
                 }
 
-                if hpage < 2 {
+                if hpage < max_hpage {
                     let mut swiped = false;
-                    if let Some(tr) = troop_rect {
-                        if (!troops.is_empty() && troop_clicks < 15)
-                            || (!sieges.is_empty() && siege_clicks < 2)
-                        {
+                    let want_troop_swipe = plan.has_remaining_troop_or_siege();
+                    if want_troop_swipe {
+                        if let Some(tr) = troop_rect {
                             swipe_category_horizontal(bot, tr).await;
                             swiped = true;
                         }
                     }
                     if hpage == 0 {
-                        if let Some(sr) = spell_rect {
-                            if !spells.is_empty() && spell_clicks < 5 {
+                        let want_spell_swipe = plan.has_remaining_spell();
+                        if want_spell_swipe {
+                            if let Some(sr) = spell_rect {
                                 swipe_category_horizontal(bot, sr).await;
                                 swiped = true;
                             }
@@ -685,15 +801,18 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
                 }
             }
 
-            let total_clicks = troop_clicks + siege_clicks + spell_clicks;
-            let closed3 = window_closed;
+            let total_clicks = plan.total_clicks;
 
             if total_clicks > 0 {
                 requests_served += 1;
                 tracing::info!("donate: terkirim {} klik pada request ini", total_clicks);
+                // Jika request penuh & hilang dari chat, kartu bawahnya bergeser naik -> jangan lompati prev_min_y
+                if window_closed {
+                    min_y = prev_min_y;
+                }
             }
 
-            if !closed3 {
+            if !window_closed {
                 close_donate_window_by_retap(
                     bot,
                     &cfg,
@@ -708,45 +827,16 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
 
         if page < MAX_CHAT_SCROLL_PAGES {
             let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-            let jumped_down = if let Some(ref down_tmpl) = scroll_down_tmpl {
+            if let Some(ref down_tmpl) = scroll_down_tmpl {
                 if let Some(hit) = m.find_best_region(&s, down_tmpl, roi.chat_scroll_down_rect) {
                     let (dx, dy) = hit.center();
                     tracing::info!("donate: klik scroll_down di ({}, {}) conf={:.2}", dx, dy, hit.confidence);
                     tap(&*bot.emulator, dx, dy).await?;
-                    true
-                } else {
-                    false
+                    crate::control::sleep_control(Duration::from_millis(500)).await?;
+                    continue;
                 }
-            } else {
-                false
-            };
-
-            let jumped_up = if !jumped_down {
-                if let Some(ref up_tmpl) = scroll_up_tmpl {
-                    if let Some(hit) = m.find_best_region(&s, up_tmpl, roi.chat_scroll_up_rect) {
-                        let (ux, uy) = hit.center();
-                        tracing::info!("donate: klik scroll_up di ({}, {}) conf={:.2}", ux, uy, hit.confidence);
-                        tap(&*bot.emulator, ux, uy).await?;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-
-            if !jumped_down && !jumped_up {
-                if scroll_up_tmpl.is_some() || scroll_down_tmpl.is_some() {
-                    tracing::info!("donate: tidak ada tombol scroll_up/scroll_down aktif lagi, selesai scan chat");
-                    break;
-                }
-                let (sx, sy, ex, ey, dur) = roi.chat_swipe_older;
-                let _ = bot.emulator.swipe(sx, sy, ex, ey, dur).await;
             }
-            crate::control::sleep_control(Duration::from_millis(500)).await?;
+            break;
         }
     }
 

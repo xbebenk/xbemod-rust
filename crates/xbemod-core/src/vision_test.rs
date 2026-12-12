@@ -739,3 +739,187 @@ pub async fn test_donate_button(
         step, summary
     ))
 }
+
+/// Vision Tester: inspect Donate request cards inside ChatDrawer (`0/50 | 3/3 | 0/1` + `Requested:` tiles),
+/// saving overlay, per-card crops, and extracted white glyphs to `Logs/donate_crops/glyphs/`.
+pub async fn test_donate_cards(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    screen_cfg: &crate::screen::CoCScreenConfig,
+    donate_roi: &crate::donate::roi::DonateRoiConfig,
+) -> Result<String> {
+    if !screenshot_path.as_os_str().is_empty() {
+        emulator.take_screenshot(screenshot_path).await?;
+    }
+    let screen = capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let glyph_dir = dbg_dir.join("glyphs");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = std::fs::create_dir_all(&glyph_dir);
+    let _ = screen.save(dbg_dir.join("donate_cards_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, screen_cfg);
+    let mut overlay = screen.clone();
+
+    let btn_path = Path::new("assets/templates/donate/buttons/donate_btn.png");
+    if !xbemod_vision::assets::exists(btn_path) {
+        let _ = overlay.save(dbg_dir.join("donate_cards_overlay.png"));
+        return Ok(format!(
+            "Screen={:?} | donate_btn:NO_TMPL ({})",
+            step,
+            btn_path.display()
+        ));
+    }
+
+    let tmpl = Template::load(btn_path)?.with_scales(vec![1.0]);
+    let m85 = TemplateMatcher {
+        min_confidence: 0.85,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let mut hits = m85.find_all_region(&screen, &tmpl, donate_roi.donate_btn_search_rect);
+    hits.sort_by_key(|m| m.y);
+
+    let mut ocr = SymbolOcr::new();
+    let font_path = Path::new("assets/ocr_symbols").join(crate::donate::card::COC_DONATE_FONT);
+    if xbemod_vision::assets::is_dir(&font_path) {
+        let _ = ocr.load_font(crate::donate::card::COC_DONATE_FONT, &font_path);
+    }
+    let font_ready = ocr
+        .fonts
+        .get(crate::donate::card::COC_DONATE_FONT)
+        .map(|f| !f.symbols.is_empty())
+        .unwrap_or(false);
+    let tset = crate::donate::card::CardTemplateSet::load();
+
+    let mut card_summaries = Vec::new();
+    for (idx, btn) in hits.iter().enumerate() {
+        let tag = format!("card{}", idx);
+        let info = crate::donate::card::inspect_donate_card(
+            &screen,
+            btn,
+            if font_ready { Some(&ocr) } else { None },
+            Some(&tset),
+            Some(&glyph_dir),
+            &tag,
+        );
+
+        // Draw button (green), cap_band (cyan), cap_clusters (yellow), req_band (magenta), tiles (blue), qty (orange)
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            btn.x,
+            btn.y,
+            btn.w,
+            btn.h,
+            (0, 255, 0, 255),
+            2,
+        );
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            info.cap_band.0,
+            info.cap_band.1,
+            info.cap_band.2,
+            info.cap_band.3,
+            (0, 220, 255, 255),
+            1,
+        );
+        if let Some((_, cap_img)) = crate::donate::card::crop_clamped(&screen, info.cap_band) {
+            let _ = cap_img.save(dbg_dir.join(format!("{}_cap_band.png", tag)));
+            let white = crate::donate::card::isolate_white_text(&cap_img, 215, 32);
+            let _ = white.save(dbg_dir.join(format!("{}_cap_white.png", tag)));
+        }
+        for (c_rect, _, _) in &info.cap_clusters {
+            crate::helpers::pixels::draw_rect(
+                &mut overlay,
+                c_rect.0,
+                c_rect.1,
+                c_rect.2,
+                c_rect.3,
+                (255, 220, 0, 255),
+                1,
+            );
+        }
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            info.req_band.0,
+            info.req_band.1,
+            info.req_band.2,
+            info.req_band.3,
+            (255, 80, 220, 255),
+            1,
+        );
+        if let Some((_, req_img)) = crate::donate::card::crop_clamped(&screen, info.req_band) {
+            let _ = req_img.save(dbg_dir.join(format!("{}_req_band.png", tag)));
+        }
+        for (t_idx, u) in info.requested.iter().enumerate() {
+            crate::helpers::pixels::draw_rect(
+                &mut overlay,
+                u.tile_rect.0,
+                u.tile_rect.1,
+                u.tile_rect.2,
+                u.tile_rect.3,
+                (80, 160, 255, 255),
+                2,
+            );
+            crate::helpers::pixels::draw_rect(
+                &mut overlay,
+                u.qty_rect.0,
+                u.qty_rect.1,
+                u.qty_rect.2,
+                u.qty_rect.3,
+                (255, 140, 0, 255),
+                1,
+            );
+            if let Some((_, t_img)) = crate::donate::card::crop_clamped(&screen, u.tile_rect) {
+                let _ = t_img.save(dbg_dir.join(format!("{}_t{}.png", tag, t_idx)));
+            }
+            if let Some((_, q_img)) = crate::donate::card::crop_clamped(&screen, u.qty_rect) {
+                let _ = q_img.save(dbg_dir.join(format!("{}_t{}_qty.png", tag, t_idx)));
+                let white_q = crate::donate::card::isolate_white_text(&q_img, 222, 24);
+                let _ = white_q.save(dbg_dir.join(format!("{}_t{}_qty_white.png", tag, t_idx)));
+            }
+        }
+
+        let fmt_cap = |idx_c: usize, c: Option<crate::donate::card::CapacityProgress>| match c {
+            Some(p) => format!("{}/{}", p.current, p.max),
+            None => match info.cap_clusters.get(idx_c) {
+                Some((_, _, raw)) if !raw.is_empty() => format!("?(raw={:?})", raw),
+                _ => "?".to_string(),
+            },
+        };
+        let req_desc: Vec<String> = info
+            .requested
+            .iter()
+            .map(|u| {
+                let qty = u
+                    .count
+                    .map(|n| format!("x{}", n))
+                    .unwrap_or_else(|| format!("x?(raw={:?})", u.raw_qty_ocr));
+                format!(
+                    "{} {}({:.2}@{:.2})",
+                    u.name, qty, u.match_confidence, u.match_scale
+                )
+            })
+            .collect();
+        card_summaries.push(format!(
+            "#{}[T:{} S:{} G:{} | req={:?}]",
+            idx,
+            fmt_cap(0, info.troops),
+            fmt_cap(1, info.spells),
+            fmt_cap(2, info.siege),
+            req_desc
+        ));
+    }
+
+    let _ = overlay.save(dbg_dir.join("donate_cards_overlay.png"));
+    Ok(format!(
+        "Screen={:?} | font({})={} | {} cards: {} | saved Logs/donate_crops/donate_cards_overlay.png & glyphs/",
+        step,
+        crate::donate::card::COC_DONATE_FONT,
+        if font_ready { "READY" } else { "EMPTY(cek glyphs/)" },
+        hits.len(),
+        card_summaries.join(" ; ")
+    ))
+}
