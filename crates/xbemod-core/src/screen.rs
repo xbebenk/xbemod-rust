@@ -353,10 +353,10 @@ impl Default for CoCScreenConfig {
             request_window_close: (300, 20, 500, 60),
 
             donate_window: [
-                PixelPoint::todo(0, 0), // TODO: DonateWindow header/border pixel 1
-                PixelPoint::todo(0, 0), // TODO: DonateWindow header/border pixel 2
+                PixelPoint::rgb(421, 60, 0x21, 0x1E, 0x1D),  // dimmed chat border top
+                PixelPoint::rgb(421, 695, 0x21, 0x1E, 0x1D), // dimmed chat border bottom
             ],
-            donate_window_close: (0, 0, 0, 0), // TODO: DonateWindow close / click-away rect
+            donate_window_close: (125, 125, 125, 500), // click-away on dimmed left chat area
             donate_troop_offset_rect: (-19, 78, 570, 195), // (dx, dy, w, h) relative to donate_window_anchor top-left
             donate_spell_offset_rect: (-19, 323, 570, 85), // (dx, dy, w, h) relative to donate_window_anchor top-left
 
