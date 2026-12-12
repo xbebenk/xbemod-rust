@@ -277,7 +277,7 @@ impl Default for CoCScreenConfig {
             ],
             main_mode: PixelPoint::todo(1060, 60),
             builder_mode: PixelPoint::todo(1060, 60),
-            main_shield_rect: (1025, 122, 55, 86),
+            main_shield_rect: (980, 140, 100, 96),
             main_shield_confidence: 0.80,
 
             welcome: [
@@ -1023,37 +1023,108 @@ pub fn detect_main_kind_in_dir(
             files.sort();
 
             if !files.is_empty() {
-                let region = (rx, ry, rx + rw as i32, ry + rh as i32);
-                if let Some(cache) = TemplateMatcher::prepare_region_cache(img, region) {
-                    let matcher = TemplateMatcher {
-                        scales: vec![1.0],
-                        min_confidence: 0.0,
-                        ..Default::default()
-                    };
+                if let Some(crop) = crop_problem_image(img, cfg.main_shield_rect) {
+                    let cw = crop.width() as usize;
+                    let ch = crop.height() as usize;
+                    let crop_raw = crop.as_raw();
                     let mut loaded_any = false;
                     let mut best: Option<(String, i32, i32, f32)> = None;
+
                     for path in files {
                         let Ok(tmpl) = Template::load(&path) else {
                             continue;
                         };
+                        let (tw, th) = tmpl.image.dimensions();
+                        let nw = tw as usize;
+                        let nh = th as usize;
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("shield")
+                            .to_string();
+                        if nw == 0 || nh == 0 || nw > cw || nh > ch {
+                            tracing::debug!(
+                                "detect_main_kind shield[{}]: ukuran {}x{} melebihi ROI {}x{}, skip",
+                                name, nw, nh, cw, ch
+                            );
+                            continue;
+                        }
                         loaded_any = true;
-                        let tmpl = tmpl.with_scales(vec![1.0]);
-                        if let Some(m) = matcher.find_best_cached(&cache, &tmpl) {
-                            let name = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("shield")
-                                .to_string();
-                            if best.as_ref().map_or(true, |b| m.confidence > b.3) {
-                                best = Some((name, m.x, m.y, m.confidence));
+
+                        let n_raw = tmpl.image.as_raw();
+                        let area_c = (nw * nh * 3) as f64;
+                        let mut sum_n = 0u64;
+                        for px in n_raw.chunks_exact(4) {
+                            sum_n += px[0] as u64 + px[1] as u64 + px[2] as u64;
+                        }
+                        let n_mean = (sum_n as f64 / area_c) as f32;
+                        let mut n_vec = Vec::with_capacity(nw * nh * 3);
+                        let mut n_norm_sq = 0.0f64;
+                        for px in n_raw.chunks_exact(4) {
+                            let r = px[0] as f32 - n_mean;
+                            let g = px[1] as f32 - n_mean;
+                            let b = px[2] as f32 - n_mean;
+                            n_vec.push(r);
+                            n_vec.push(g);
+                            n_vec.push(b);
+                            n_norm_sq += (r as f64) * (r as f64)
+                                + (g as f64) * (g as f64)
+                                + (b as f64) * (b as f64);
+                        }
+                        let n_norm = n_norm_sq.sqrt();
+                        if n_norm < 1e-6 {
+                            continue;
+                        }
+
+                        let mut tmpl_best: Option<(i32, i32, f32)> = None;
+                        for y in 0..=(ch - nh) {
+                            for x in 0..=(cw - nw) {
+                                let mut sum_x = 0.0f64;
+                                let mut sum_x2 = 0.0f64;
+                                let mut sum_xy = 0.0f64;
+                                let mut ni = 0usize;
+                                for dy in 0..nh {
+                                    let row_start = ((y + dy) * cw + x) * 4;
+                                    let row = &crop_raw[row_start..row_start + nw * 4];
+                                    for px in row.chunks_exact(4) {
+                                        let r = px[0] as f64;
+                                        let g = px[1] as f64;
+                                        let b = px[2] as f64;
+                                        sum_x += r + g + b;
+                                        sum_x2 += r * r + g * g + b * b;
+                                        sum_xy += r * (n_vec[ni] as f64)
+                                            + g * (n_vec[ni + 1] as f64)
+                                            + b * (n_vec[ni + 2] as f64);
+                                        ni += 3;
+                                    }
+                                }
+                                let x_var = (sum_x2 - (sum_x * sum_x) / area_c).max(0.0);
+                                if x_var < 1e-6 {
+                                    continue;
+                                }
+                                let conf = ((sum_xy / (x_var.sqrt() * n_norm)).clamp(-1.0, 1.0)) as f32;
+                                if tmpl_best.map_or(true, |b| conf > b.2) {
+                                    tmpl_best = Some((rx + x as i32, ry + y as i32, conf));
+                                }
+                            }
+                        }
+
+                        if let Some((mx, my, conf)) = tmpl_best {
+                            tracing::debug!(
+                                "detect_main_kind shield[{}]: best at ({},{}) conf={:.3} ({}x{})",
+                                name, mx, my, conf, nw, nh
+                            );
+                            if best.as_ref().map_or(true, |b| conf > b.3) {
+                                best = Some((name, mx, my, conf));
                             }
                         }
                     }
+
                     if loaded_any {
                         if let Some((name, mx, my, conf)) = &best {
                             let matched = *conf >= cfg.main_shield_confidence;
                             tracing::debug!(
-                                "detect_main_kind shield: best={} at ({},{}) conf={:.3} (min={:.2}) match={}",
+                                "detect_main_kind shield RESULT: best={} at ({},{}) conf={:.3} (min={:.2}) match={}",
                                 name,
                                 mx,
                                 my,
@@ -1213,6 +1284,28 @@ pub fn matching_screens(
     hits
 }
 
+pub const SCREEN_CROPS_DIR: &str = "Logs/screen_crops";
+
+/// Save top-right bar crop, `main_shield_rect` crop, and overlay to `Logs/screen_crops/`.
+pub fn save_shield_debug_crops(img: &Image, cfg: &CoCScreenConfig) {
+    let dbg_dir = Path::new(SCREEN_CROPS_DIR);
+    let _ = std::fs::create_dir_all(dbg_dir);
+
+    if let Some(roi) = crop_problem_image(img, cfg.main_shield_rect) {
+        let _ = roi.save(dbg_dir.join("shield_roi.png"));
+    }
+    if let Some(top_right) = crop_problem_image(img, (950, 0, 130, 245)) {
+        let _ = top_right.save(dbg_dir.join("top_right_bars.png"));
+    }
+
+    let mut overlay = img.clone();
+    let (rx, ry, rw, rh) = cfg.main_shield_rect;
+    if rw > 0 && rh > 0 {
+        crate::helpers::pixels::draw_rect(&mut overlay, rx, ry, rw, rh, (0, 220, 255, 255), 2);
+    }
+    let _ = overlay.save(dbg_dir.join("shield_overlay.png"));
+}
+
 /// Inspect a captured frame for GUI Vision Tester and diagnostics.
 pub fn inspect_screen(
     img: &Image,
@@ -1233,6 +1326,7 @@ pub fn inspect_screen(
         save_problem_debug_crops(img, cfg, "inspect");
     }
     let kind = if step == ScreenStep::MainScreen {
+        save_shield_debug_crops(img, cfg);
         detect_main_kind(&analyzer, img, cfg)
     } else {
         MainKind::Unknown
@@ -2286,12 +2380,12 @@ mod tests {
 
         // Row 4 (< TH7)
         let mut row4 = img_with(&cfg.main);
-        image::imageops::overlay(&mut row4, &tmpl_img, 1045, 136);
+        image::imageops::overlay(&mut row4, &tmpl_img, 1045, 152);
         assert_eq!(detect_main_kind_in_dir(&analyzer, &row4, &cfg, &tmp), MainKind::Normal);
 
         // Row 5 (>= TH7)
         let mut row5 = img_with(&cfg.main);
-        image::imageops::overlay(&mut row5, &tmpl_img, 1045, 174);
+        image::imageops::overlay(&mut row5, &tmpl_img, 1045, 198);
         assert_eq!(detect_main_kind_in_dir(&analyzer, &row5, &cfg, &tmp), MainKind::Normal);
 
         // Builder Base (no shield in ROI)

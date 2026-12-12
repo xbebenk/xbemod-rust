@@ -110,9 +110,21 @@ fn load_templates(
     out
 }
 
-fn match_with_hint(
+const FALLBACK_SCALES: [f32; 6] = [0.93, 0.96, 1.04, 0.90, 1.07, 1.10];
+const FALLBACK_TOP_K: usize = 5;
+
+fn scale_template_bilinear(tmpl: &Template, scale: f32) -> Template {
+    let (w, h) = tmpl.image.dimensions();
+    let nw = ((w as f32 * scale).round() as u32).max(1);
+    let nh = ((h as f32 * scale).round() as u32).max(1);
+    let resized = image::imageops::resize(&tmpl.image, nw, nh, image::imageops::FilterType::Triangle);
+    Template::from_image(resized).with_scales(vec![1.0])
+}
+
+fn match_with_hint_cached(
     matcher: &TemplateMatcher,
     screen: &Image,
+    full_cache: &xbemod_vision::template::RegionCache,
     tmpl: &Template,
     hint: Option<(i32, i32)>,
     full_region: (i32, i32, i32, i32),
@@ -128,131 +140,140 @@ fn match_with_hint(
             (hy + th as i32 + pad).min(full_region.3),
         );
         if let Some(m) = matcher.find_best_region(screen, tmpl, local_region) {
-            if m.confidence >= expected_conf {
-                return Some(m);
-            }
+            if m.confidence >= expected_conf { return Some(m); }
         }
     }
-    matcher.find_best_region(screen, tmpl, full_region)
+    matcher.find_best_cached(full_cache, tmpl)
 }
 
-/// Cari batu untuk desa sendiri (hanya 7 scenery gratis: Classic, Jungle, Magic, Builder Base).
+fn match_fallback_scales_cached(
+    matcher: &TemplateMatcher,
+    full_cache: &xbemod_vision::template::RegionCache,
+    tmpl: &Template,
+) -> Option<xbemod_vision::Match> {
+    let mut best: Option<xbemod_vision::Match> = None;
+    for &sc in &FALLBACK_SCALES {
+        let scaled = scale_template_bilinear(tmpl, sc);
+        if let Some(mut m) = matcher.find_best_cached(full_cache, &scaled) {
+            m.scale = sc;
+            if best.as_ref().map_or(true, |b| m.confidence > b.confidence) { best = Some(m); }
+        }
+    }
+    best
+}
+
 pub fn find_stone(screen: &Image) -> StoneResult {
     find_stone_with_scope(screen, ScanScope::HomeVillage)
 }
 
-/// Cari batu dengan cakupan tertentu (`HomeVillage` atau `AllSceneries` saat attack).
 pub fn find_stone_with_scope(screen: &Image, scope: ScanScope) -> StoneResult {
     let base = resolve_villagesize_dir();
     let stones = load_templates(&base.join("stone"), "stone", scope);
     tracing::info!("find_stone ({:?}): loaded {} stone templates", scope, stones.len());
-    if stones.is_empty() {
-        return StoneResult::default();
-    }
+    if stones.is_empty() { return StoneResult::default(); }
 
     let (x0, y0, x1, y1) = STONE_REGION;
-    let crop = image::imageops::crop_imm(
-        screen,
-        x0 as u32,
-        y0 as u32,
-        (x1 - x0) as u32,
-        (y1 - y0) as u32,
-    )
-    .to_image();
+    let crop = image::imageops::crop_imm(screen, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
     let dbg = Path::new("Logs").join("village_crops");
     let _ = std::fs::create_dir_all(&dbg);
     let _ = crop.save(dbg.join("stone_region.png"));
 
-    let matcher = TemplateMatcher {
-        min_confidence: 0.0,
-        ..Default::default()
+    let Some(full_cache) = TemplateMatcher::prepare_region_cache(screen, STONE_REGION) else {
+        return StoneResult::default();
     };
+    let matcher = TemplateMatcher { min_confidence: 0.0, ..Default::default() };
 
     let mut best: Option<StoneResult> = None;
-    for (code, hint_pos, tmpl, expected_conf) in &stones {
-        match match_with_hint(&matcher, screen, tmpl, *hint_pos, STONE_REGION, *expected_conf) {
+    let mut skipped: Vec<(usize, xbemod_vision::Match)> = Vec::new();
+    for (idx, (code, hint_pos, tmpl, expected_conf)) in stones.iter().enumerate() {
+        match match_with_hint_cached(&matcher, screen, &full_cache, tmpl, *hint_pos, STONE_REGION, *expected_conf) {
             Some(m) => {
                 let (cx, cy) = m.center();
                 if m.confidence >= *expected_conf {
-                    tracing::info!(
-                        "find_stone: [MATCH] {} -> ({},{}) conf={:.3} >= expected {:.2}",
-                        code, cx, cy, m.confidence, expected_conf
-                    );
-                    let better = best.as_ref().map_or(true, |b| m.confidence > b.confidence);
-                    if better {
-                        best = Some(StoneResult {
-                            scenery: code.clone(),
-                            x: cx,
-                            y: cy,
-                            confidence: m.confidence,
-                            template: code.clone(),
-                            reference: *hint_pos,
-                        });
+                    tracing::info!("find_stone: [MATCH] {} -> ({},{}) conf={:.3} >= expected {:.2}", code, cx, cy, m.confidence, expected_conf);
+                    if best.as_ref().map_or(true, |b| m.confidence > b.confidence) {
+                        best = Some(StoneResult { scenery: code.clone(), x: cx, y: cy, confidence: m.confidence, template: code.clone(), reference: *hint_pos });
                     }
-                    if m.confidence >= (*expected_conf + 0.03).min(0.97) {
-                        break;
-                    }
+                    if m.confidence >= (*expected_conf + 0.03).min(0.97) { break; }
                 } else {
-                    tracing::info!(
-                        "find_stone: [SKIP]  {} -> ({},{}) conf={:.3} < expected {:.2}",
-                        code, cx, cy, m.confidence, expected_conf
-                    );
+                    tracing::info!("find_stone: [SKIP]  {} -> ({},{}) conf={:.3} < expected {:.2}", code, cx, cy, m.confidence, expected_conf);
+                    skipped.push((idx, m));
                 }
             }
-            None => {
-                tracing::info!("find_stone: [NONE]  {} -> ditolak pre-filter / di luar region", code);
-            }
+            None => tracing::info!("find_stone: [NONE]  {} -> ditolak pre-filter / di luar region", code),
         }
     }
+    if let Some(res) = best { return res; }
 
-    best.unwrap_or_default()
+    if !skipped.is_empty() {
+        skipped.sort_by(|a, b| b.1.confidence.total_cmp(&a.1.confidence));
+        skipped.truncate(FALLBACK_TOP_K);
+        let top_desc: Vec<String> = skipped.iter().map(|(i, m)| format!("{}({:.3})", stones[*i].0, m.confidence)).collect();
+        tracing::info!("find_stone: fallback multi-scale Top-{} {:?}...", skipped.len(), top_desc);
+        let mut scaled_best: Option<StoneResult> = None;
+        for (idx, _) in skipped {
+            let (code, hint_pos, tmpl, expected_conf) = &stones[idx];
+            if let Some(m) = match_fallback_scales_cached(&matcher, &full_cache, tmpl) {
+                let (cx, cy) = m.center();
+                if m.confidence >= *expected_conf {
+                    tracing::info!("find_stone: [MATCH-SCALE] {} scale={:.2} -> ({},{}) conf={:.3} >= expected {:.2}", code, m.scale, cx, cy, m.confidence, expected_conf);
+                    if scaled_best.as_ref().map_or(true, |b| m.confidence > b.confidence) {
+                        scaled_best = Some(StoneResult { scenery: code.clone(), x: cx, y: cy, confidence: m.confidence, template: code.clone(), reference: *hint_pos });
+                    }
+                } else {
+                    tracing::info!("find_stone: [SKIP-SCALE]  {} best_scale={:.2} -> ({},{}) conf={:.3} < expected {:.2}", code, m.scale, cx, cy, m.confidence, expected_conf);
+                }
+            }
+        }
+        if let Some(res) = scaled_best { return res; }
+    }
+    StoneResult::default()
 }
-
-/// Kumpulkan kandidat batu dengan confidence >= `min_conf`, urut tertinggi, maksimal `top_n`.
-pub fn find_stone_candidates_with_scope(
-    screen: &Image,
-    scope: ScanScope,
-    min_conf: f32,
-    top_n: usize,
-) -> Vec<StoneResult> {
+pub fn find_stone_candidates_with_scope(screen: &Image, scope: ScanScope, min_conf: f32, top_n: usize) -> Vec<StoneResult> {
     let base = resolve_villagesize_dir();
     let stones = load_templates(&base.join("stone"), "stone", scope);
-    if stones.is_empty() {
-        return Vec::new();
-    }
+    if stones.is_empty() { return Vec::new(); }
+    let Some(full_cache) = TemplateMatcher::prepare_region_cache(screen, STONE_REGION) else { return Vec::new(); };
+    let matcher = TemplateMatcher { min_confidence: 0.0, ..Default::default() };
 
-    let matcher = TemplateMatcher {
-        min_confidence: 0.0,
-        ..Default::default()
-    };
-
-    let mut all: Vec<StoneResult> = Vec::new();
-    for (code, hint_pos, tmpl, expected_conf) in &stones {
-        if let Some(m) = match_with_hint(&matcher, screen, tmpl, *hint_pos, STONE_REGION, *expected_conf) {
+    let mut has_expected = false;
+    let mut raw_hits: Vec<(usize, xbemod_vision::Match)> = Vec::with_capacity(stones.len());
+    for (idx, (code, hint_pos, tmpl, expected_conf)) in stones.iter().enumerate() {
+        if let Some(m) = match_with_hint_cached(&matcher, screen, &full_cache, tmpl, *hint_pos, STONE_REGION, *expected_conf) {
+            if m.confidence >= *expected_conf { has_expected = true; }
             if m.confidence >= min_conf {
                 let (cx, cy) = m.center();
-                tracing::info!(
-                    "find_stone_candidates: [CAND] {} -> ({},{}) conf={:.3}",
-                    code, cx, cy, m.confidence
-                );
-                all.push(StoneResult {
-                    scenery: code.clone(),
-                    x: cx,
-                    y: cy,
-                    confidence: m.confidence,
-                    template: code.clone(),
-                    reference: *hint_pos,
-                });
+                tracing::info!("find_stone_candidates: [CAND] {} -> ({},{}) conf={:.3}", code, cx, cy, m.confidence);
+            }
+            raw_hits.push((idx, m));
+        }
+    }
+    if !has_expected && !raw_hits.is_empty() {
+        raw_hits.sort_by(|a, b| b.1.confidence.total_cmp(&a.1.confidence));
+        let top_indices: Vec<usize> = raw_hits.iter().take(FALLBACK_TOP_K).map(|(i, _)| *i).collect();
+        for idx in top_indices {
+            let (code, _, tmpl, _) = &stones[idx];
+            if let Some(sm) = match_fallback_scales_cached(&matcher, &full_cache, tmpl) {
+                if let Some((_, cur)) = raw_hits.iter_mut().find(|(i, _)| *i == idx) {
+                    if sm.confidence > cur.confidence {
+                        let (cx, cy) = sm.center();
+                        tracing::info!("find_stone_candidates: [SCALE] {} scale={:.2} -> ({},{}) conf={:.3} (was {:.3})", code, sm.scale, cx, cy, sm.confidence, cur.confidence);
+                        *cur = sm;
+                    }
+                }
             }
         }
     }
-
-    all.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+    let mut all: Vec<StoneResult> = raw_hits.into_iter().filter(|(_, m)| m.confidence >= min_conf).map(|(idx, m)| {
+        let (cx, cy) = m.center();
+        let (code, hint_pos, _, _) = &stones[idx];
+        StoneResult { scenery: code.clone(), x: cx, y: cy, confidence: m.confidence, template: code.clone(), reference: *hint_pos }
+    }).collect();
+    all.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
     all.truncate(top_n);
     all
 }
 
-/// Versi HomeVillage dari `find_stone_candidates_with_scope`.
 pub fn find_stone_candidates(screen: &Image, min_conf: f32, top_n: usize) -> Vec<StoneResult> {
     find_stone_candidates_with_scope(screen, ScanScope::HomeVillage, min_conf, top_n)
 }
@@ -260,64 +281,49 @@ pub fn find_stone_candidates(screen: &Image, min_conf: f32, top_n: usize) -> Vec
 pub fn find_tree(screen: &Image, scenery: &str) -> TreeResult {
     let base = resolve_villagesize_dir();
     let trees = load_templates(&base.join("tree"), "tree", ScanScope::AllSceneries);
-
     let (x0, y0, x1, y1) = TREE_REGION;
-    let crop = image::imageops::crop_imm(
-        screen,
-        x0 as u32,
-        y0 as u32,
-        (x1 - x0) as u32,
-        (y1 - y0) as u32,
-    )
-    .to_image();
+    let crop = image::imageops::crop_imm(screen, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
     let dbg = Path::new("Logs").join("village_crops");
     let _ = std::fs::create_dir_all(&dbg);
     let _ = crop.save(dbg.join("tree_region.png"));
 
-    let matcher = TemplateMatcher {
-        min_confidence: 0.0,
-        ..Default::default()
-    };
+    let Some(full_cache) = TemplateMatcher::prepare_region_cache(screen, TREE_REGION) else { return TreeResult::default(); };
+    let matcher = TemplateMatcher { min_confidence: 0.0, ..Default::default() };
 
     let mut best: Option<TreeResult> = None;
-    for (code, hint_pos, tmpl, expected_conf) in &trees {
-        if code != scenery {
-            continue;
-        }
-        match match_with_hint(&matcher, screen, tmpl, *hint_pos, TREE_REGION, *expected_conf) {
+    let mut skipped: Vec<(usize, xbemod_vision::Match)> = Vec::new();
+    for (idx, (code, hint_pos, tmpl, expected_conf)) in trees.iter().enumerate() {
+        if code != scenery { continue; }
+        match match_with_hint_cached(&matcher, screen, &full_cache, tmpl, *hint_pos, TREE_REGION, *expected_conf) {
             Some(m) => {
                 let (cx, cy) = m.center();
                 if m.confidence >= *expected_conf {
-                    tracing::info!(
-                        "find_tree: [MATCH] {} -> ({},{}) conf={:.3} >= expected {:.2}",
-                        code, cx, cy, m.confidence, expected_conf
-                    );
-                    let better = best.as_ref().map_or(true, |b| m.confidence > b.confidence);
-                    if better {
-                        best = Some(TreeResult {
-                            x: cx,
-                            y: cy,
-                            confidence: m.confidence,
-                            template: code.clone(),
-                        });
+                    tracing::info!("find_tree: [MATCH] {} -> ({},{}) conf={:.3} >= expected {:.2}", code, cx, cy, m.confidence, expected_conf);
+                    if best.as_ref().map_or(true, |b| m.confidence > b.confidence) {
+                        best = Some(TreeResult { x: cx, y: cy, confidence: m.confidence, template: code.clone() });
                     }
-                    if m.confidence >= (*expected_conf + 0.03).min(0.97) {
-                        break;
-                    }
+                    if m.confidence >= (*expected_conf + 0.03).min(0.97) { break; }
                 } else {
-                    tracing::info!(
-                        "find_tree: [SKIP]  {} -> ({},{}) conf={:.3} < expected {:.2}",
-                        code, cx, cy, m.confidence, expected_conf
-                    );
+                    tracing::info!("find_tree: [SKIP]  {} -> ({},{}) conf={:.3} < expected {:.2}", code, cx, cy, m.confidence, expected_conf);
+                    skipped.push((idx, m));
                 }
             }
-            None => {
-                tracing::info!("find_tree: [NONE]  {} -> ditolak pre-filter / di luar region", code);
-            }
+            None => tracing::info!("find_tree: [NONE]  {} -> ditolak pre-filter / di luar region", code),
         }
     }
-
-    best.unwrap_or_default()
+    if let Some(res) = best { return res; }
+    for (idx, _) in skipped {
+        let (code, _, tmpl, expected_conf) = &trees[idx];
+        if let Some(m) = match_fallback_scales_cached(&matcher, &full_cache, tmpl) {
+            let (cx, cy) = m.center();
+            if m.confidence >= *expected_conf {
+                tracing::info!("find_tree: [MATCH-SCALE] {} scale={:.2} -> ({},{}) conf={:.3} >= expected {:.2}", code, m.scale, cx, cy, m.confidence, expected_conf);
+                return TreeResult { x: cx, y: cy, confidence: m.confidence, template: code.clone() };
+            }
+            tracing::info!("find_tree: [SKIP-SCALE]  {} best_scale={:.2} -> ({},{}) conf={:.3} < expected {:.2}", code, m.scale, cx, cy, m.confidence, expected_conf);
+        }
+    }
+    TreeResult::default()
 }
 #[derive(Debug, Clone, Default)]
 pub struct SceneryAuditReport {

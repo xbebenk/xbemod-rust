@@ -19,7 +19,9 @@ pub struct VillageSizeResult {
 
 /// Hitung ukuran desa sendiri (memakai `ScanScope::HomeVillage` agar super cepat).
 pub fn get_village_size(screen: &Image) -> VillageSizeResult {
-    get_village_size_with_scope(screen, ScanScope::HomeVillage)
+    let res = get_village_size_with_scope(screen, ScanScope::HomeVillage);
+    if res.scenery == "DS_FALLBACK" { return get_village_size_with_scope(screen, ScanScope::AllSceneries); }
+    res
 }
 
 /// Hitung ukuran desa (stone + tree + rasio zoom + batas DiamondInner 1080x760).
