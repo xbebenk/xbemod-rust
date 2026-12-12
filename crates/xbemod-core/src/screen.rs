@@ -62,10 +62,15 @@ pub struct CoCScreenConfig {
     pub loading: [PixelPoint; 2],
     /// Main screen: cyan profile button, silver chat tab.
     pub main: [PixelPoint; 2],
-    /// Main-screen discriminator: normal village color at (1060,60).
+    /// Main-screen discriminator: optional pixel override for normal village.
     pub main_mode: PixelPoint,
-    /// Main-screen discriminator: builder base color at (1060,60).
+    /// Main-screen discriminator: optional pixel override for builder base.
     pub builder_mode: PixelPoint,
+    /// ROI `(x, y, w, h)` in top-right resource bar covering Shield icon (Row 4 & Row 5)
+    /// used with `assets/templates/screen/shield*.png` for Normal vs Builder detection.
+    pub main_shield_rect: Rect,
+    /// Minimum template-matching confidence for `shield*.png` (default 0.80).
+    pub main_shield_confidence: f32,
 
     /// "Welcome Back" window: red title bar, white window bar.
     pub welcome: [PixelPoint; 2],
@@ -270,8 +275,10 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(31, 20, 0x1F, 0xDC, 0xFE),  // check cyan di profile button
                 PixelPoint::rgb(60, 340, 0xF7, 0xEF, 0xD0), // check silver di chat tab
             ],
-            main_mode: PixelPoint::rgb(1060, 60, 0xB8, 0x30, 0xD1), // purple normal village
-            builder_mode: PixelPoint::rgb(1060, 60, 0xA7, 0x44, 0xF5), // purple builder base
+            main_mode: PixelPoint::todo(1060, 60),
+            builder_mode: PixelPoint::todo(1060, 60),
+            main_shield_rect: (1025, 122, 55, 86),
+            main_shield_confidence: 0.80,
 
             welcome: [
                 PixelPoint::rgb(812, 162, 0xC3, 0x37, 0x26), // check red window title
@@ -616,6 +623,7 @@ enum ProblemAction {
     WaitedCooldown(Duration),
 }
 
+pub const SCREEN_TEMPLATES_DIR: &str = "assets/templates/screen";
 pub const PROBLEM_TEMPLATES_DIR: &str = "assets/templates/problem";
 pub const PROBLEM_CROPS_DIR: &str = "Logs/problem_crops";
 
@@ -959,6 +967,17 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
 
 /// Determine which main screen is showing (normal village vs builder base).
 pub fn detect_main_kind(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> MainKind {
+    detect_main_kind_in_dir(analyzer, img, cfg, Path::new(SCREEN_TEMPLATES_DIR))
+}
+
+/// Determine which main screen is showing using `shield*.png` templates in `templates_dir`
+/// (falling back to calibrated `main_mode` / `builder_mode` pixel overrides when set).
+pub fn detect_main_kind_in_dir(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    templates_dir: &Path,
+) -> MainKind {
     if cfg.main_mode.is_calibrated()
         && analyzer.color_at(
             img,
@@ -968,8 +987,9 @@ pub fn detect_main_kind(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCo
             cfg.tolerance,
         )
     {
-        MainKind::Normal
-    } else if cfg.builder_mode.is_calibrated()
+        return MainKind::Normal;
+    }
+    if cfg.builder_mode.is_calibrated()
         && analyzer.color_at(
             img,
             cfg.builder_mode.x,
@@ -978,10 +998,86 @@ pub fn detect_main_kind(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCo
             cfg.tolerance,
         )
     {
-        MainKind::Builder
-    } else {
-        MainKind::Unknown
+        return MainKind::Builder;
     }
+
+    let (rx, ry, rw, rh) = cfg.main_shield_rect;
+    if rw > 0 && rh > 0 {
+        if let Ok(entries) = xbemod_vision::assets::list_files(templates_dir) {
+            let mut files: Vec<std::path::PathBuf> = entries
+                .into_iter()
+                .filter(|p| {
+                    let is_png = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("png"))
+                        .unwrap_or(false);
+                    let is_shield = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase().starts_with("shield"))
+                        .unwrap_or(false);
+                    is_png && is_shield
+                })
+                .collect();
+            files.sort();
+
+            if !files.is_empty() {
+                let region = (rx, ry, rx + rw as i32, ry + rh as i32);
+                if let Some(cache) = TemplateMatcher::prepare_region_cache(img, region) {
+                    let matcher = TemplateMatcher {
+                        scales: vec![1.0],
+                        min_confidence: 0.0,
+                        ..Default::default()
+                    };
+                    let mut loaded_any = false;
+                    let mut best: Option<(String, i32, i32, f32)> = None;
+                    for path in files {
+                        let Ok(tmpl) = Template::load(&path) else {
+                            continue;
+                        };
+                        loaded_any = true;
+                        let tmpl = tmpl.with_scales(vec![1.0]);
+                        if let Some(m) = matcher.find_best_cached(&cache, &tmpl) {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("shield")
+                                .to_string();
+                            if best.as_ref().map_or(true, |b| m.confidence > b.3) {
+                                best = Some((name, m.x, m.y, m.confidence));
+                            }
+                        }
+                    }
+                    if loaded_any {
+                        if let Some((name, mx, my, conf)) = &best {
+                            let matched = *conf >= cfg.main_shield_confidence;
+                            tracing::debug!(
+                                "detect_main_kind shield: best={} at ({},{}) conf={:.3} (min={:.2}) match={}",
+                                name,
+                                mx,
+                                my,
+                                conf,
+                                cfg.main_shield_confidence,
+                                matched
+                            );
+                            if matched {
+                                return MainKind::Normal;
+                            }
+                        } else {
+                            tracing::debug!(
+                                "detect_main_kind shield: no match in {:?}",
+                                cfg.main_shield_rect
+                            );
+                        }
+                        return MainKind::Builder;
+                    }
+                }
+            }
+        }
+    }
+
+    MainKind::Unknown
 }
 
 /// Classify the current screen in Z-order priority (topmost overlays/modals first).
@@ -2074,13 +2170,16 @@ mod tests {
             ScreenStep::MagicItemWindow
         );
 
-        let mut main_img = img_with(&cfg.main);
-        main_img.put_pixel(cfg.main_mode.x, cfg.main_mode.y, cfg.main_mode.color);
-        assert_eq!(detect_main_kind(&analyzer, &main_img, &cfg), MainKind::Normal);
+        let mut mode_cfg = cfg.clone();
+        mode_cfg.main_mode = PixelPoint::rgb(1060, 60, 0xB8, 0x30, 0xD1);
+        mode_cfg.builder_mode = PixelPoint::rgb(1060, 60, 0xA7, 0x44, 0xF5);
+        let mut main_img = img_with(&mode_cfg.main);
+        main_img.put_pixel(mode_cfg.main_mode.x, mode_cfg.main_mode.y, mode_cfg.main_mode.color);
+        assert_eq!(detect_main_kind(&analyzer, &main_img, &mode_cfg), MainKind::Normal);
 
-        let mut builder_img = img_with(&cfg.main);
-        builder_img.put_pixel(cfg.builder_mode.x, cfg.builder_mode.y, cfg.builder_mode.color);
-        assert_eq!(detect_main_kind(&analyzer, &builder_img, &cfg), MainKind::Builder);
+        let mut builder_img = img_with(&mode_cfg.main);
+        builder_img.put_pixel(mode_cfg.builder_mode.x, mode_cfg.builder_mode.y, mode_cfg.builder_mode.color);
+        assert_eq!(detect_main_kind(&analyzer, &builder_img, &mode_cfg), MainKind::Builder);
 
         let unknown = ImageBuf::from_pixel(1080, 760, Rgba([1, 2, 3, 255]));
         assert_eq!(detect_screen(&analyzer, &unknown, &cfg), ScreenStep::Unknown);
@@ -2158,6 +2257,46 @@ mod tests {
         let blank = ImageBuf::from_pixel(1080, 760, Rgba([0x1C, 0x1B, 0x1B, 255]));
         let cls_blank = classify_problem_kind_in_dir(&blank, &cfg, &tmp);
         assert_eq!(cls_blank.kind, ProblemKind::Unknown);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn main_kind_shield_template_detection() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xbemod_shield_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut tmpl_img = ImageBuf::from_pixel(18, 12, Rgba([0, 0, 0, 255]));
+        for y in 0..12u32 {
+            for x in 0..18u32 {
+                let r = (((x * 19 + y * 31) % 200) + 30) as u8;
+                let g = (((x * 11 + y * 43) % 200) + 30) as u8;
+                let b = (((x * 23 + y * 17) % 200) + 30) as u8;
+                tmpl_img.put_pixel(x, y, Rgba([r, g, b, 255]));
+            }
+        }
+        tmpl_img.save(tmp.join("shield.png")).unwrap();
+
+        let cfg = CoCScreenConfig::default();
+        let analyzer = ColorAnalyzer::new();
+
+        // Row 4 (< TH7)
+        let mut row4 = img_with(&cfg.main);
+        image::imageops::overlay(&mut row4, &tmpl_img, 1045, 136);
+        assert_eq!(detect_main_kind_in_dir(&analyzer, &row4, &cfg, &tmp), MainKind::Normal);
+
+        // Row 5 (>= TH7)
+        let mut row5 = img_with(&cfg.main);
+        image::imageops::overlay(&mut row5, &tmpl_img, 1045, 174);
+        assert_eq!(detect_main_kind_in_dir(&analyzer, &row5, &cfg, &tmp), MainKind::Normal);
+
+        // Builder Base (no shield in ROI)
+        let builder = img_with(&cfg.main);
+        assert_eq!(detect_main_kind_in_dir(&analyzer, &builder, &cfg, &tmp), MainKind::Builder);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
