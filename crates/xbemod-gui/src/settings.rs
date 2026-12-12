@@ -1214,6 +1214,29 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(6.0);
 
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Hero Ability Delay:").color(TEXT_SECONDARY));
+                    ui.add(
+                        egui::DragValue::new(&mut s.config.attack.hero_ability_delay_secs)
+                            .range(1..=60)
+                            .suffix("s"),
+                    );
+                });
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Seconds after each hero is dropped before activating its ability.",
+                        )
+                        .small()
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.attack.smart_zap,

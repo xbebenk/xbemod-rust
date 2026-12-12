@@ -219,6 +219,8 @@ pub struct AttackConfig {
     pub csv_file: Option<String>,
     /// Enable emergency 46-49% Lightning rescue zap when stuck at 0 stars.
     pub smart_zap: bool,
+    /// Seconds after each hero is dropped before triggering its ability (1..=60).
+    pub hero_ability_delay_secs: u64,
     /// Use an in-game saved army slot (placeholder; training logic pending).
     pub use_saved_army: bool,
     /// Saved army slot number (1..=3).
@@ -233,6 +235,7 @@ impl Default for AttackConfig {
             strategy: "SmartFarm".to_string(),
             csv_file: None,
             smart_zap: false,
+            hero_ability_delay_secs: 12,
             use_saved_army: false,
             saved_army_slot: 1,
             end_battle: EndBattleConfig::default(),

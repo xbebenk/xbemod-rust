@@ -28,10 +28,11 @@ pub enum SpellKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SpellGroup {
+pub enum SpellGroup {
     Boost,
     Heal,
     Control,
+    Poison,
     Zap,
 }
 
@@ -57,26 +58,44 @@ pub struct TroopCluster {
     pub damaged_count: usize,
 }
 
-#[derive(Debug, Clone)]
 pub struct SpellBattleContext {
     pub diamond: (i32, i32, i32, i32),
     pub primary_side: Side4,
     pub sides: Vec<Side4>,
     pub initial_troops: u32,
+    pub enemy_th: Option<(u8, i32, i32)>,
+    pub army_style: ArmyStyle,
     pub used_points: Vec<(i32, i32, SpellGroup)>,
+    pub freeze_history: Vec<(i32, i32, Instant)>,
+    pub freeze_templates: Vec<Template>,
     pub last_cast: Option<Instant>,
 }
 
 impl SpellBattleContext {
     pub fn new(diamond: (i32, i32, i32, i32), sides: &[Side4], initial_troops: u32) -> Self {
+        let freeze_dir = Path::new("assets").join("templates").join("spells").join("freeze");
         Self {
             diamond,
             primary_side: sides.first().copied().unwrap_or(Side4::TopLeft),
             sides: sides.to_vec(),
             initial_troops,
+            enemy_th: None,
+            army_style: ArmyStyle::Mixed,
             used_points: Vec::new(),
+            freeze_history: Vec::new(),
+            freeze_templates: load_templates_in_dir(&freeze_dir),
             last_cast: None,
         }
+    }
+
+    pub fn with_enemy_th(mut self, enemy_th: Option<(u8, i32, i32)>) -> Self {
+        self.enemy_th = enemy_th;
+        self
+    }
+
+    pub fn with_army_style(mut self, army_style: ArmyStyle) -> Self {
+        self.army_style = army_style;
+        self
     }
 }
 
@@ -103,7 +122,8 @@ fn spell_group(kind: SpellKind) -> SpellGroup {
     match kind {
         SpellKind::Rage | SpellKind::Haste => SpellGroup::Boost,
         SpellKind::Heal => SpellGroup::Heal,
-        SpellKind::Freeze | SpellKind::Poison => SpellGroup::Control,
+        SpellKind::Freeze => SpellGroup::Control,
+        SpellKind::Poison => SpellGroup::Poison,
         _ => SpellGroup::Zap,
     }
 }
@@ -194,11 +214,32 @@ pub fn compute_earthquake_targets(
     eq_count: u32,
     bounds: (i32, i32, i32, i32),
 ) -> Vec<(i32, i32)> {
-    if eq_count < 4 {
+    compute_earthquake_targets_for_sides(diamond, &[side], eq_count, bounds)
+}
+
+/// Compute 1 or 2 wall-break Earthquake targets across 1 or 2 chosen attack sides.
+pub fn compute_earthquake_targets_for_sides(
+    diamond: (i32, i32, i32, i32),
+    sides: &[Side4],
+    eq_count: u32,
+    bounds: (i32, i32, i32, i32),
+) -> Vec<(i32, i32)> {
+    if eq_count < 4 || sides.is_empty() {
         return Vec::new();
     }
-    let (s, e) = edge_from_diamond(diamond, side, 0, bounds);
     let center = diamond_center(diamond);
+    if eq_count >= 8 && sides.len() >= 2 {
+        return sides
+            .iter()
+            .take(2)
+            .map(|&side| {
+                let (s, e) = edge_from_diamond(diamond, side, 0, bounds);
+                let on_edge = lerp_point(s, e, 0.5);
+                clamp_bounds(lerp_point(on_edge, center, 0.22), bounds)
+            })
+            .collect();
+    }
+    let (s, e) = edge_from_diamond(diamond, sides[0], 0, bounds);
     let ts: &[f32] = if eq_count >= 8 { &[0.33, 0.67] } else { &[0.5] };
     ts.iter()
         .map(|&t| {
@@ -253,7 +294,7 @@ pub async fn deploy_pre_troop_spells(
     if style != ArmyStyle::Air {
         if let Some(eq_idx) = find_spell_slot_idx(bar, SpellKind::Earthquake) {
             let eq_amt = bar.slots[eq_idx].amount;
-            let targets = compute_earthquake_targets(diamond, primary_side, eq_amt, bounds);
+            let targets = compute_earthquake_targets_for_sides(diamond, sides, eq_amt, bounds);
             if !targets.is_empty() {
                 let (tap_x, tap_y, name) = {
                     let s = &bar.slots[eq_idx];
@@ -305,16 +346,18 @@ pub async fn deploy_pre_troop_spells(
                     diamond.3.min(initial_img.height() as i32),
                 );
                 let mut hits: Vec<(i32, i32, f32)> = Vec::new();
-                for tmpl in &templates {
-                    for m in matcher.find_all_region(initial_img, tmpl, region) {
-                        let (cx, cy) = m.center();
-                        if !is_inside_diamond(cx, cy, diamond) {
-                            continue;
+                if let Some(cache) = TemplateMatcher::prepare_region_cache(initial_img, region) {
+                    for tmpl in &templates {
+                        for m in matcher.find_all_region_cached(&cache, tmpl) {
+                            let (cx, cy) = m.center();
+                            if !is_inside_diamond(cx, cy, diamond) {
+                                continue;
+                            }
+                            if hits.iter().any(|&(px, py, _)| (px - cx).abs() < 30 && (py - cy).abs() < 30) {
+                                continue;
+                            }
+                            hits.push((cx, cy, m.confidence));
                         }
-                        if hits.iter().any(|&(px, py, _)| (px - cx).abs() < 30 && (py - cy).abs() < 30) {
-                            continue;
-                        }
-                        hits.push((cx, cy, m.confidence));
                     }
                 }
                 if !hits.is_empty() {
@@ -326,6 +369,8 @@ pub async fn deploy_pre_troop_spells(
                         dx * dx + dy * dy
                     });
 
+                    let reserve = u32::from(bot.config.attack.smart_zap);
+                    let max_ads = ((l_amt.saturating_sub(reserve)) / 3).max(1) as usize;
                     let (tap_x, tap_y, name) = {
                         let s = &bar.slots[l_idx];
                         (s.tap_x, s.tap_y, s.name.clone())
@@ -334,7 +379,7 @@ pub async fn deploy_pre_troop_spells(
                     bot.emulator.tap(tap_x, tap_y).await?;
                     sleep_control(Duration::from_millis(160)).await?;
 
-                    for (ad_i, (ax, ay, conf)) in hits.into_iter().take(1).enumerate() {
+                    for (ad_i, (ax, ay, conf)) in hits.into_iter().take(max_ads).enumerate() {
                         if bar.slots[l_idx].amount < 3 {
                             break;
                         }
@@ -544,9 +589,10 @@ fn find_best_troop_cluster_with_center(
             continue;
         }
 
+        let undamaged_count = count.saturating_sub(damaged_count);
         let score = if let Some((tx, ty)) = prefer_center {
             let dist = (((cx - tx) as f32).hypot((cy - ty) as f32)).round() as i32;
-            (count as i32) * 250 - dist
+            (count as i32) * 220 + (undamaged_count as i32) * 140 - dist
         } else {
             (count as i32) * 250 + damaged_count as i32
         };
@@ -568,11 +614,13 @@ fn find_best_troop_cluster_with_center(
     best.map(|(c, _)| c)
 }
 
-fn is_in_attack_corridor(
+fn is_in_attack_corridor_with_limits(
     pt: (i32, i32),
     diamond: (i32, i32, i32, i32),
     sides: &[Side4],
     bounds: (i32, i32, i32, i32),
+    max_t: f32,
+    max_perp: f32,
 ) -> bool {
     if sides.is_empty() {
         return true;
@@ -592,11 +640,21 @@ fn is_in_attack_corridor(
         let py = (pt.1 - mid.1) as f32;
         let t = (px * vx + py * vy) / len2;
         let perp = (px * (-vy) + py * vx).abs() / len;
-        if (0.05..=0.90).contains(&t) && perp <= 220.0 {
+        if (0.05..=max_t).contains(&t) && perp <= max_perp {
             return true;
         }
     }
     false
+}
+
+fn is_in_attack_corridor(
+    pt: (i32, i32),
+    diamond: (i32, i32, i32, i32),
+    sides: &[Side4],
+    bounds: (i32, i32, i32, i32),
+) -> bool {
+    let max_perp = if sides.len() >= 2 { 145.0 } else { 190.0 };
+    is_in_attack_corridor_with_limits(pt, diamond, sides, bounds, 0.90, max_perp)
 }
 
 fn fallback_boost_target(
@@ -610,7 +668,7 @@ fn fallback_boost_target(
     } else {
         ctx.sides.clone()
     };
-    for depth in [0.35_f32, 0.60_f32] {
+    for depth in [0.28_f32, 0.48_f32] {
         for &side in &sides {
             let (es, ee) = edge_from_diamond(ctx.diamond, side, 0, bounds);
             let edge_mid = lerp_point(es, ee, 0.5);
@@ -715,7 +773,7 @@ pub async fn step_mid_battle_spells(
     }
     if ctx
         .last_cast
-        .map_or(false, |t| t.elapsed() < Duration::from_millis(2500))
+        .map_or(false, |t| t.elapsed() < Duration::from_millis(1600))
     {
         return Ok(false);
     }
@@ -749,19 +807,30 @@ pub async fn step_mid_battle_spells(
         }
     }
 
-    let boost_lead_px = (bot.attack_roi.tile_px.max(14) as f32) * 2.5;
+    let boost_lead_px = (bot.attack_roi.tile_px.max(14) as f32) * 1.5;
     let boost_sides: Vec<Side4> = if ctx.sides.is_empty() {
         vec![ctx.primary_side]
     } else {
         ctx.sides.clone()
     };
+    let boost_max_t = if elapsed < Duration::from_secs(14) { 0.68 } else { 0.88 };
+    let boost_max_perp = if boost_sides.len() >= 2 { 135.0 } else { 185.0 };
     let boost_hits: Vec<HealthBarHit> = hits
         .iter()
         .copied()
-        .filter(|h| is_in_attack_corridor((h.x, h.y), ctx.diamond, &boost_sides, bounds))
+        .filter(|h| {
+            is_in_attack_corridor_with_limits(
+                (h.x, h.y),
+                ctx.diamond,
+                &boost_sides,
+                bounds,
+                boost_max_t,
+                boost_max_perp,
+            )
+        })
         .collect();
 
-    // 2. Rage or Haste: inner-biased cluster (4.8 tiles lead) -> single bar (>=12s) -> geometric path (>=14s)
+    // 2. Rage or Haste: inner-biased cluster (~1.5 tiles lead) -> single bar (>=12s) -> geometric path (>=14s)
     for kind in [SpellKind::Rage, SpellKind::Haste] {
         if let Some(s_idx) = find_spell_slot_idx(bar, kind) {
             let target_opt = if let Some(cl) = find_best_troop_cluster_with_center(
@@ -823,13 +892,38 @@ pub async fn step_mid_battle_spells(
         }
     }
 
-    // 3. Freeze heavy defenses (Inferno / Monolith / Eagle / Scatter) near active troops
-    // Only runs when templates exist in `assets/templates/spells/freeze` (no blind waste).
+    // 3. Freeze heavy defenses (Inferno / Monolith / Eagle / Scatter) + Weaponized TH (TH12+)
     if elapsed >= Duration::from_secs(6) && !hits.is_empty() {
         if let Some(f_idx) = find_spell_slot_idx(bar, SpellKind::Freeze) {
-            let freeze_dir = Path::new("assets").join("templates").join("spells").join("freeze");
-            let freeze_templates = load_templates_in_dir(&freeze_dir);
-            if !freeze_templates.is_empty() {
+            let mut candidates: Vec<(i32, i32, usize, i32, &'static str)> = Vec::new();
+
+            // 3a. Weaponized Town Hall (TH12+ Giga Tesla / Giga Inferno / Artillery)
+            if let Some((th_lvl, tx, ty)) = ctx.enemy_th {
+                if th_lvl >= 12 {
+                    let recently_frozen = ctx.freeze_history.iter().any(|&(ux, uy, t)| {
+                        (ux - tx).abs() < 65 && (uy - ty).abs() < 65 && t.elapsed() < Duration::from_secs(7)
+                    });
+                    if !recently_frozen {
+                        let mut near_troops = 0usize;
+                        let mut min_d2 = i32::MAX;
+                        for h in &hits {
+                            let d2 = (h.x - tx) * (h.x - tx) + (h.y - ty) * (h.y - ty);
+                            if d2 <= 170 * 170 {
+                                near_troops += 1;
+                                if d2 < min_d2 {
+                                    min_d2 = d2;
+                                }
+                            }
+                        }
+                        if near_troops > 0 {
+                            candidates.push((tx, ty, near_troops + 1, min_d2, "WeaponizedTH"));
+                        }
+                    }
+                }
+            }
+
+            // 3b. Heavy defense templates cached in SpellBattleContext via RegionCache
+            if !ctx.freeze_templates.is_empty() {
                 let matcher = TemplateMatcher {
                     min_confidence: 0.78,
                     scales: vec![1.0],
@@ -841,48 +935,81 @@ pub async fn step_mid_battle_spells(
                     ctx.diamond.1.min(img.width() as i32),
                     ctx.diamond.3.min(img.height() as i32),
                 );
-                let mut best_def: Option<(i32, i32, usize, i32)> = None;
-                for tmpl in &freeze_templates {
-                    for m in matcher.find_all_region(img, tmpl, region) {
-                        let (dx, dy) = m.center();
-                        if !is_inside_diamond(dx, dy, ctx.diamond) {
-                            continue;
-                        }
-                        let already_frozen = ctx.used_points.iter().any(|&(ux, uy, ug)| {
-                            ug == SpellGroup::Control && (ux - dx).abs() < 65 && (uy - dy).abs() < 65
-                        });
-                        if already_frozen {
-                            continue;
-                        }
-                        let mut near_troops = 0usize;
-                        let mut min_d2 = i32::MAX;
-                        for h in &hits {
-                            let d2 = (h.x - dx) * (h.x - dx) + (h.y - dy) * (h.y - dy);
-                            if d2 <= 170 * 170 {
-                                near_troops += 1;
-                                if d2 < min_d2 {
-                                    min_d2 = d2;
+                if let Some(cache) = TemplateMatcher::prepare_region_cache(img, region) {
+                    for tmpl in &ctx.freeze_templates {
+                        for m in matcher.find_all_region_cached(&cache, tmpl) {
+                            let (dx, dy) = m.center();
+                            if !is_inside_diamond(dx, dy, ctx.diamond) {
+                                continue;
+                            }
+                            let recently_frozen = ctx.freeze_history.iter().any(|&(ux, uy, t)| {
+                                (ux - dx).abs() < 65 && (uy - dy).abs() < 65 && t.elapsed() < Duration::from_secs(7)
+                            });
+                            if recently_frozen {
+                                continue;
+                            }
+                            let mut near_troops = 0usize;
+                            let mut min_d2 = i32::MAX;
+                            for h in &hits {
+                                let d2 = (h.x - dx) * (h.x - dx) + (h.y - dy) * (h.y - dy);
+                                if d2 <= 170 * 170 {
+                                    near_troops += 1;
+                                    if d2 < min_d2 {
+                                        min_d2 = d2;
+                                    }
                                 }
                             }
-                        }
-                        if near_troops == 0 {
-                            continue;
-                        }
-                        let better = best_def.map_or(true, |(_, _, bn, bd2)| {
-                            near_troops > bn || (near_troops == bn && min_d2 < bd2)
-                        });
-                        if better {
-                            best_def = Some((dx, dy, near_troops, min_d2));
+                            if near_troops > 0 {
+                                candidates.push((dx, dy, near_troops, min_d2, "HeavyDefense"));
+                            }
                         }
                     }
                 }
-                if let Some((fx, fy, _, _)) = best_def {
-                    let target = clamp_bounds((fx, fy), bounds);
+            }
+
+            if let Some((fx, fy, _, _, label)) = candidates
+                .into_iter()
+                .max_by(|a, b| a.2.cmp(&b.2).then_with(|| b.3.cmp(&a.3)))
+            {
+                let target = clamp_bounds((fx, fy), bounds);
+                tracing::info!("SmartFarm Spell: Freeze {} di ({},{})", label, target.0, target.1);
+                cast_spell_at(
+                    bot,
+                    bar,
+                    f_idx,
+                    SpellKind::Freeze,
+                    target,
+                    ctx,
+                    &hits,
+                    elapsed.as_secs(),
+                    save_debug,
+                    img,
+                )
+                .await?;
+                ctx.freeze_history.push((target.0, target.1, Instant::now()));
+                return Ok(true);
+            }
+        }
+    }
+
+    // 4. Poison on active fighting troop cluster (CC / enemy Heroes engagement)
+    if elapsed >= Duration::from_secs(8) && !hits.is_empty() {
+        if let Some(p_idx) = find_spell_slot_idx(bar, SpellKind::Poison) {
+            if let Some(cl) = find_best_troop_cluster(
+                &boost_hits,
+                &ctx.used_points,
+                SpellGroup::Poison,
+                min_bars,
+                bounds,
+            ) {
+                if cl.damaged_count >= 1 {
+                    let lead_px = (bot.attack_roi.tile_px.max(14) as f32) * 1.0;
+                    let target = push_toward_center((cl.x, cl.y), center, lead_px, bounds);
                     cast_spell_at(
                         bot,
                         bar,
-                        f_idx,
-                        SpellKind::Freeze,
+                        p_idx,
+                        SpellKind::Poison,
                         target,
                         ctx,
                         &hits,
@@ -1069,6 +1196,21 @@ mod tests {
         )
         .unwrap();
         assert!(cl.x > 400);
+    }
+
+    #[test]
+    fn earthquake_splits_across_two_sides_when_8_plus() {
+        let diamond = (99, 903, 59, 672);
+        let bounds = (18, 1062, 58, 588);
+        let pts = compute_earthquake_targets_for_sides(
+            diamond,
+            &[Side4::TopLeft, Side4::TopRight],
+            8,
+            bounds,
+        );
+        assert_eq!(pts.len(), 2);
+        assert!(pts[0].0 < 501);
+        assert!(pts[1].0 > 501);
     }
 
     #[test]

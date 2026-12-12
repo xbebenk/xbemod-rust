@@ -101,3 +101,51 @@ pub fn draw_rect(
         }
     }
 }
+
+/// Draw a line segment between p0 and p1 on an RGBA image with configurable thickness.
+pub fn draw_line(
+    img: &mut Image,
+    p0: (i32, i32),
+    p1: (i32, i32),
+    rgba: (u8, u8, u8, u8),
+    thickness: i32,
+) {
+    let (iw, ih) = img.dimensions();
+    if iw == 0 || ih == 0 || thickness <= 0 {
+        return;
+    }
+    let color = Rgba([rgba.0, rgba.1, rgba.2, rgba.3]);
+    let radius = (thickness - 1) / 2;
+    let mut x0 = p0.0;
+    let mut y0 = p0.1;
+    let (x1, y1) = p1;
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+
+    loop {
+        for oy in -radius..=radius {
+            for ox in -radius..=radius {
+                let px = x0 + ox;
+                let py = y0 + oy;
+                if px >= 0 && py >= 0 && (px as u32) < iw && (py as u32) < ih {
+                    img.put_pixel(px as u32, py as u32, color);
+                }
+            }
+        }
+        if x0 == x1 && y0 == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x0 += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}

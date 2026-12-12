@@ -5,14 +5,18 @@ use crate::attack::bar::refresh_remaining_bar;
 use crate::attack::models::{AttackBar, AttackSummary, LootInfo, UnitKind};
 use crate::attack::roi::AttackRoiConfig;
 use crate::attack::search::{end_battle_and_return_home_with_report, read_enemy_loot, read_return_home_loot};
-use crate::attack::spells::{deploy_pre_troop_spells, step_mid_battle_spells, SpellBattleContext};
+use crate::attack::spells::{
+    deploy_pre_troop_spells, detect_army_style, detect_troop_health_bars,
+    step_mid_battle_spells, ArmyStyle, SpellBattleContext,
+};
 use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
 use crate::helpers::click::{rand_range, tap};
-use crate::helpers::pixels::draw_rect;
+use crate::helpers::pixels::{draw_line, draw_rect};
 use crate::screen::{capture_screen, detect_screen, dismiss_screen_step, ScreenStep};
 use crate::village::scenery::{expand_diamond_tiles, is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
+use crate::village::townhall::{detect_enemy_th_in_cache, ThMatch};
 use anyhow::Result;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -138,19 +142,12 @@ fn load_pngs_with_weight(dir: &Path, weight: u32, out: &mut Vec<(String, Templat
     }
 }
 
-fn load_smartfarm_templates(dir: &Path) -> Vec<(String, Template, u32)> {
+fn load_smartfarm_building_templates(dir: &Path) -> Vec<(String, Template, u32)> {
     let mut out = Vec::new();
-    // Backward-compatible flat PNGs in smartfarm/ + weighted category subfolders
+    // Flat PNGs in smartfarm/ + weighted collector/storage subfolders (TH is scanned separately once)
     load_pngs_with_weight(dir, 1, &mut out);
     load_pngs_with_weight(&dir.join("collector"), 1, &mut out);
     load_pngs_with_weight(&dir.join("storage"), 2, &mut out);
-    // Single shared source for TH templates (`assets/templates/townhall/`), plus legacy fallback
-    let shared_th = Path::new(crate::village::townhall::TOWNHALL_TEMPLATES_DIR);
-    let prev_len = out.len();
-    load_pngs_with_weight(shared_th, 4, &mut out);
-    if out.len() == prev_len {
-        load_pngs_with_weight(&dir.join("townhall"), 4, &mut out);
-    }
     out
 }
 
@@ -248,28 +245,92 @@ pub fn choose_sides_from_scores(
     }
 }
 
-/// Analyze enemy village diamond + optional weighted templates to choose 1 or 2 adjacent SmartFarm sides.
-fn plan_smart_farm_sides(
+struct SmartFarmPlan {
+    raw_diamond: (i32, i32, i32, i32),
+    small_diamond: (i32, i32, i32, i32),
+    sides: Vec<Side4>,
+    enemy_th: Option<ThMatch>,
+    detected_pts: Vec<(i32, i32, bool, u32)>,
+}
+
+fn draw_diamond_outline(img: &mut Image, d: (i32, i32, i32, i32), rgba: (u8, u8, u8, u8), thick: i32) {
+    let mid_x = (d.0 + d.1) / 2;
+    let mid_y = (d.2 + d.3) / 2;
+    let top = (mid_x, d.2);
+    let right = (d.1, mid_y);
+    let bottom = (mid_x, d.3);
+    let left = (d.0, mid_y);
+    draw_line(img, left, top, rgba, thick);
+    draw_line(img, top, right, rgba, thick);
+    draw_line(img, right, bottom, rgba, thick);
+    draw_line(img, bottom, left, rgba, thick);
+}
+
+fn save_smartfarm_debug_overlay(
     screen: &Image,
-    roi: &AttackRoiConfig,
-    save_debug: bool,
-) -> ((i32, i32, i32, i32), Vec<Side4>) {
+    plan: &SmartFarmPlan,
+    deploy_diamond: (i32, i32, i32, i32),
+    bounds: (i32, i32, i32, i32),
+    extra_markers: &[((i32, i32), (u8, u8, u8, u8))],
+) {
+    let mut ov = screen.clone();
+    // 1. Detected village diamond (cyan), inner 16% diamond (yellow), expanded deploy diamond (light blue)
+    draw_diamond_outline(&mut ov, plan.raw_diamond, (0, 220, 255, 255), 2);
+    draw_diamond_outline(&mut ov, plan.small_diamond, (255, 230, 60, 255), 1);
+    draw_diamond_outline(&mut ov, deploy_diamond, (160, 200, 255, 255), 1);
+
+    // 2. Detected buildings (magenta=TH, orange=storage, red=in-collector, cyan=out-collector)
+    for &(px, py, is_in, w) in &plan.detected_pts {
+        let color = if w >= 4 {
+            (255, 0, 255, 255)
+        } else if w >= 2 {
+            (255, 165, 0, 255)
+        } else if is_in {
+            (255, 60, 60, 255)
+        } else {
+            (0, 255, 255, 255)
+        };
+        let thick = if w >= 4 { 3 } else { 2 };
+        draw_rect(&mut ov, px - 6, py - 6, 12, 12, color, thick);
+    }
+    if let Some(ref th) = plan.enemy_th {
+        draw_rect(
+            &mut ov,
+            th.rect.0,
+            th.rect.1,
+            th.rect.2,
+            th.rect.3,
+            (255, 0, 255, 255),
+            3,
+        );
+    }
+
+    // 3. Planned deploy lines + exact drop points (bright green)
+    for &side in &plan.sides {
+        let (start, end) = edge_from_diamond(deploy_diamond, side, 1, bounds);
+        draw_line(&mut ov, start, end, (40, 255, 80, 255), 2);
+        for (px, py) in interpolate_points(start, end, 10) {
+            draw_rect(&mut ov, px - 3, py - 3, 7, 7, (0, 255, 0, 255), 2);
+        }
+    }
+
+    // 4. Special hero funnel/solo drop markers
+    for &((mx, my), color) in extra_markers {
+        draw_rect(&mut ov, mx - 5, my - 5, 11, 11, color, 2);
+    }
+
+    let dir = Path::new("Logs").join("attack_crops");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = ov.save(dir.join("smartfarm_debug.png"));
+}
+
+/// Analyze enemy village diamond + weighted buildings + single best Enemy TH to choose 1 or 2 adjacent sides.
+fn plan_smart_farm_sides(screen: &Image, roi: &AttackRoiConfig) -> SmartFarmPlan {
     let vs = get_village_size_with_scope(screen, ScanScope::AllSceneries);
     let diamond = vs.diamond.unwrap_or((99, 903, 59, 672));
     let small_diamond = inner_diamond(diamond);
 
-    let templates = load_smartfarm_templates(&roi.smartfarm_templates_dir);
-    if templates.is_empty() {
-        let chosen = fallback_adjacent_sides(roi.smartfarm_max_sides);
-        tracing::info!(
-            "SmartFarm: scenery={} diamond={:?} (tanpa template {:?} -> serang {:?})",
-            vs.scenery,
-            diamond,
-            roi.smartfarm_templates_dir,
-            chosen.iter().map(|s| s.as_str()).collect::<Vec<_>>()
-        );
-        return (diamond, chosen);
-    }
+    let templates = load_smartfarm_building_templates(&roi.smartfarm_templates_dir);
 
     let matcher = TemplateMatcher {
         min_confidence: roi.smartfarm_min_confidence,
@@ -285,7 +346,14 @@ fn plan_smart_farm_sides(
     );
 
     let Some(cache) = TemplateMatcher::prepare_region_cache(screen, region) else {
-        return (diamond, fallback_adjacent_sides(roi.smartfarm_max_sides));
+        let chosen = fallback_adjacent_sides(roi.smartfarm_max_sides);
+        return SmartFarmPlan {
+            raw_diamond: diamond,
+            small_diamond,
+            sides: chosen,
+            enemy_th: None,
+            detected_pts: Vec::new(),
+        };
     };
 
     let mut scores = [0u32; 4]; // TL, TR, BL, BR
@@ -293,6 +361,22 @@ fn plan_smart_farm_sides(
     let mut out_count = 0u32;
     let mut detected_pts: Vec<(i32, i32, bool, u32)> = Vec::new();
 
+    // 1. Detect single best Enemy TH once using the shared RegionCache
+    let enemy_th = detect_enemy_th_in_cache(&cache, diamond, &vs.scenery, roi.smartfarm_min_confidence);
+    if let Some(ref th) = enemy_th {
+        let (cx, cy) = th.center;
+        let is_in = is_inside_diamond(cx, cy, small_diamond);
+        if is_in {
+            in_count += 1;
+        } else {
+            out_count += 1;
+        }
+        let s = classify_side(cx, cy, diamond);
+        scores[side_idx(s)] += 4;
+        detected_pts.push((cx, cy, is_in, 4));
+    }
+
+    // 2. Scan collector/storage/flat SmartFarm templates
     for (_name, tmpl, weight) in &templates {
         for m in matcher.find_all_region_cached(&cache, tmpl) {
             let (cx, cy) = m.center();
@@ -325,29 +409,16 @@ fn plan_smart_farm_sides(
         roi.smartfarm_max_sides,
     );
 
-    if save_debug {
-        let mut ov = screen.clone();
-        for &(px, py, is_in, w) in &detected_pts {
-            let color = if w >= 4 {
-                (255, 0, 255, 255)
-            } else if w >= 2 {
-                (255, 165, 0, 255)
-            } else if is_in {
-                (255, 60, 60, 255)
-            } else {
-                (0, 255, 255, 255)
-            };
-            let thick = if w >= 4 { 3 } else { 2 };
-            draw_rect(&mut ov, px - 6, py - 6, 12, 12, color, thick);
-        }
-        let dir = Path::new("Logs").join("attack_crops");
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = ov.save(dir.join("smartfarm_debug.png"));
-    }
+    let th_desc = enemy_th
+        .as_ref()
+        .map(|t| format!("TH{}@({},{})[{:.2}]", t.level, t.center.0, t.center.1, t.confidence))
+        .unwrap_or_else(|| "none".to_string());
 
     tracing::info!(
-        "SmartFarm: scenery={} scores(TL={} TR={} BL={} BR={}) In={}/Out={} -> pilih sisi {:?}",
+        "SmartFarm: scenery={} diamond={:?} enemy={} scores(TL={} TR={} BL={} BR={}) In={}/Out={} -> pilih sisi {:?}",
         vs.scenery,
+        diamond,
+        th_desc,
         scores[0],
         scores[1],
         scores[2],
@@ -356,7 +427,14 @@ fn plan_smart_farm_sides(
         out_count,
         chosen.iter().map(|s| s.as_str()).collect::<Vec<_>>()
     );
-    (diamond, chosen)
+
+    SmartFarmPlan {
+        raw_diamond: diamond,
+        small_diamond,
+        sides: chosen,
+        enemy_th,
+        detected_pts,
+    }
 }
 
 /// Tactical deploy wave priority (lower = deployed first, mirroring AutoIt `$listInfoDeploy`).
@@ -371,12 +449,14 @@ fn troop_deploy_priority(name: &str) -> (u8, usize) {
         ("SGiant", 2),
         ("RootR", 2),
         ("GSkel", 2),
+        ("SQGiwiz", 2),
         ("Drag", 3),
         ("SDrag", 3),
         ("Ball", 3),
         ("RBall", 3),
         ("EDrag", 3),
         ("RDrag", 3),
+        ("DragR", 3),
         ("ETitan", 3),
         ("BabyD", 3),
         ("InfernoD", 3),
@@ -389,21 +469,28 @@ fn troop_deploy_priority(name: &str) -> (u8, usize) {
         ("Mine", 3),
         ("Wall", 4),
         ("SWall", 4),
+        ("SQWall", 4),
         ("Barb", 5),
         ("SBarb", 5),
+        ("SQBarch", 5),
         ("Arch", 5),
         ("SArch", 5),
         ("Wiza", 5),
         ("SWiza", 5),
         ("PWiza", 5),
         ("IWiza", 5),
+        ("IceWizard", 5),
+        ("Furn", 5),
         ("Mini", 5),
         ("SMini", 5),
+        ("SQMini", 5),
         ("Witc", 5),
         ("SWitc", 5),
+        ("RuinWitch", 5),
         ("Gobl", 5),
         ("SGobl", 5),
         ("Heal", 6),
+        ("Druid", 6),
         ("Pekk", 6),
         ("Hunt", 6),
         ("AppWard", 6),
@@ -437,6 +524,15 @@ pub(crate) fn interpolate_points(
     pts
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct DroppedHero {
+    pub name: String,
+    pub tap_x: i32,
+    pub tap_y: i32,
+    pub dropped_at: Instant,
+    pub activated: bool,
+}
+
 async fn dismiss_battle_card_if_present(bot: &mut Bot) -> Result<bool> {
     if !bot
         .screen_cfg
@@ -449,16 +545,78 @@ async fn dismiss_battle_card_if_present(bot: &mut Bot) -> Result<bool> {
     let analyzer = ColorAnalyzer::new();
     let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     if detect_screen(&analyzer, &img, &bot.screen_cfg) == ScreenStep::BattleCardChoice {
-        tracing::info!("SmartFarm: BattleCardChoice popup terdeteksi saat deploy, memilih kartu...");
+        tracing::info!("SmartFarm: BattleCardChoice popup terdeteksi, tunggu animasi 1.2s lalu pilih kartu...");
+        sleep_control(Duration::from_millis(1200)).await?;
         let acted =
             dismiss_screen_step(&*bot.emulator, ScreenStep::BattleCardChoice, &bot.screen_cfg)
                 .await?;
         if acted {
-            sleep_control(Duration::from_millis(2500)).await?;
+            sleep_control(Duration::from_millis(2800)).await?;
         }
         return Ok(acted);
     }
     Ok(false)
+}
+
+async fn deploy_slot_at_points(
+    bot: &mut Bot,
+    slot_name: &str,
+    slot_tap: (i32, i32),
+    pts: &[(i32, i32)],
+    total_amount: u32,
+    last_card_check: &mut Instant,
+) -> Result<u32> {
+    if total_amount == 0 || pts.is_empty() {
+        return Ok(0);
+    }
+    check_control().await?;
+    bot.emulator.tap(slot_tap.0, slot_tap.1).await?;
+    sleep_control(Duration::from_millis(180)).await?;
+
+    let mut remaining = total_amount;
+    let mut deployed = 0u32;
+    let drop_n = pts.len();
+    let base_taps = (total_amount as usize) / drop_n;
+    let extra_taps = (total_amount as usize) % drop_n;
+
+    for (pt_idx, &(px, py)) in pts.iter().enumerate() {
+        let taps_here = (base_taps + usize::from(pt_idx < extra_taps)).max(usize::from(drop_n == 1));
+        for _ in 0..taps_here {
+            if remaining == 0 {
+                break;
+            }
+            check_control().await?;
+            let jx = (px + rand_range(-1, 1)).clamp(
+                bot.attack_roi.deploy_bounds.0,
+                bot.attack_roi.deploy_bounds.1,
+            );
+            let jy = (py + rand_range(-1, 1)).clamp(
+                bot.attack_roi.deploy_bounds.2,
+                bot.attack_roi.deploy_bounds.3,
+            );
+            if last_card_check.elapsed() >= Duration::from_millis(1500) {
+                if dismiss_battle_card_if_present(bot).await? {
+                    check_control().await?;
+                    bot.emulator.tap(slot_tap.0, slot_tap.1).await?;
+                    sleep_control(Duration::from_millis(180)).await?;
+                }
+                *last_card_check = Instant::now();
+            }
+            tracing::debug!(
+                "  -> {} select ({},{}) -> tap ({},{})",
+                slot_name,
+                slot_tap.0,
+                slot_tap.1,
+                jx,
+                jy
+            );
+            bot.emulator.tap(jx, jy).await?;
+            remaining -= 1;
+            deployed += 1;
+            sleep_control(Duration::from_millis(65)).await?;
+        }
+    }
+    Ok(deployed)
 }
 
 async fn deploy_slot_along_diamond(
@@ -469,13 +627,15 @@ async fn deploy_slot_along_diamond(
     diamond: (i32, i32, i32, i32),
     sides: &[Side4],
     max_points_per_edge: usize,
+    last_card_check: &mut Instant,
 ) -> Result<u32> {
     if amount == 0 || sides.is_empty() {
         return Ok(0);
     }
 
-    if dismiss_battle_card_if_present(bot).await? {
-        sleep_control(Duration::from_millis(150)).await?;
+    if last_card_check.elapsed() >= Duration::from_millis(1500) {
+        let _ = dismiss_battle_card_if_present(bot).await?;
+        *last_card_check = Instant::now();
     }
 
     check_control().await?;
@@ -484,7 +644,6 @@ async fn deploy_slot_along_diamond(
 
     let mut remaining = amount;
     let mut deployed = 0u32;
-    let mut last_card_check = Instant::now();
 
     for (edge_idx, &side) in sides.iter().enumerate() {
         if remaining == 0 {
@@ -519,14 +678,14 @@ async fn deploy_slot_along_diamond(
                     bot.attack_roi.deploy_bounds.2,
                     bot.attack_roi.deploy_bounds.3,
                 );
-                tracing::info!("  -> {} select ({},{}) -> tap {} ({},{})", slot_name, slot_tap.0, slot_tap.1, side.as_str(), jx, jy);
+                tracing::debug!("  -> {} select ({},{}) -> tap {} ({},{})", slot_name, slot_tap.0, slot_tap.1, side.as_str(), jx, jy);
                 if last_card_check.elapsed() >= Duration::from_millis(1500) {
                     if dismiss_battle_card_if_present(bot).await? {
                         check_control().await?;
                         bot.emulator.tap(slot_tap.0, slot_tap.1).await?;
                         sleep_control(Duration::from_millis(180)).await?;
                     }
-                    last_card_check = Instant::now();
+                    *last_card_check = Instant::now();
                 }
                 bot.emulator.tap(jx, jy).await?;
                 remaining -= 1;
@@ -546,7 +705,7 @@ async fn deploy_slot_along_diamond(
         let mid = ((start.0 + end.0) / 2, (start.1 + end.1) / 2);
         for _ in 0..remaining {
             check_control().await?;
-            tracing::info!("  -> {} select ({},{}) -> tap {} ({},{})", slot_name, slot_tap.0, slot_tap.1, sides[0].as_str(), mid.0, mid.1);
+            tracing::debug!("  -> {} select ({},{}) -> tap {} ({},{})", slot_name, slot_tap.0, slot_tap.1, sides[0].as_str(), mid.0, mid.1);
             bot.emulator.tap(mid.0, mid.1).await?;
             deployed += 1;
             sleep_control(Duration::from_millis(55)).await?;
@@ -554,6 +713,119 @@ async fn deploy_slot_along_diamond(
     }
 
     Ok(deployed)
+}
+
+/// Shared 2-pass leftover troop sweep using `refresh_remaining_bar`:
+/// - Pass 1: drops remaining troops along `primary_side`
+/// - Pass 2: re-reads bar and drops any stragglers on safe left/right corner endpoints of `primary_side`
+pub(crate) async fn sweep_leftover_troops(
+    bot: &mut Bot,
+    bar: &mut AttackBar,
+    diamond: (i32, i32, i32, i32),
+    primary_side: Side4,
+    last_card_check: &mut Instant,
+) -> Result<u32> {
+    let mut total = 0u32;
+    let primary = [primary_side];
+
+    for pass in 1u8..=2u8 {
+        sleep_control(Duration::from_millis(if pass == 1 { 800 } else { 500 })).await?;
+        let mut img =
+            capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if detect_screen(&ColorAnalyzer::new(), &img, &bot.screen_cfg)
+            == ScreenStep::BattleCardChoice
+        {
+            tracing::info!("SmartFarm: BattleCardChoice terdeteksi sebelum leftover pass #{}, memilih kartu...", pass);
+            sleep_control(Duration::from_millis(1200)).await?;
+            if dismiss_screen_step(
+                &*bot.emulator,
+                ScreenStep::BattleCardChoice,
+                &bot.screen_cfg,
+            )
+            .await?
+            {
+                sleep_control(Duration::from_millis(2800)).await?;
+                img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
+                    .await?;
+            }
+        }
+
+        {
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            refresh_remaining_bar(&img, bar, &ocr, &bot.attack_roi);
+        }
+
+        let leftover_indices: Vec<usize> = bar
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == UnitKind::Troop && s.amount > 0)
+            .map(|(i, _)| i)
+            .collect();
+        if leftover_indices.is_empty() {
+            break;
+        }
+
+        if pass == 1 {
+            for idx in leftover_indices {
+                let (tap_pos, qty, name) = {
+                    let s = &bar.slots[idx];
+                    ((s.tap_x, s.tap_y), s.amount, s.name.clone())
+                };
+                tracing::info!("SmartFarm: leftover pass #1 {} x{} di sisi {}", name, qty, primary_side.as_str());
+                let n = deploy_slot_along_diamond(
+                    bot,
+                    &name,
+                    tap_pos,
+                    qty,
+                    diamond,
+                    &primary,
+                    4,
+                    last_card_check,
+                )
+                .await?;
+                total += n;
+                sleep_control(Duration::from_millis(120)).await?;
+            }
+        } else {
+            let safe_outward = (bot.attack_roi.tile_px / 2).max(4);
+            let (p_left, p_right) = edge_from_diamond(
+                diamond,
+                primary_side,
+                safe_outward,
+                bot.attack_roi.deploy_bounds,
+            );
+            let safe_corners = [p_left, p_right];
+            for idx in leftover_indices {
+                let (tap_pos, qty, name) = {
+                    let s = &bar.slots[idx];
+                    ((s.tap_x, s.tap_y), s.amount, s.name.clone())
+                };
+                tracing::info!(
+                    "SmartFarm: leftover pass #2 {} x{} ke pojok aman {} ({:?}, {:?})",
+                    name,
+                    qty,
+                    primary_side.as_str(),
+                    p_left,
+                    p_right
+                );
+                let n = deploy_slot_at_points(
+                    bot,
+                    &name,
+                    tap_pos,
+                    &safe_corners,
+                    qty,
+                    last_card_check,
+                )
+                .await?;
+                bar.slots[idx].amount = bar.slots[idx].amount.saturating_sub(n);
+                total += n;
+                sleep_control(Duration::from_millis(120)).await?;
+            }
+        }
+    }
+
+    Ok(total)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -742,7 +1014,17 @@ pub(crate) async fn monitor_battle_until_end(
     dropped_hero_taps: &[(String, i32, i32)],
     started: Instant,
 ) -> Result<BattleMonitorOutcome> {
-    monitor_battle_with_spells(bot, bar, target_loot, dropped_hero_taps, started, None).await
+    let heroes: Vec<DroppedHero> = dropped_hero_taps
+        .iter()
+        .map(|(name, x, y)| DroppedHero {
+            name: name.clone(),
+            tap_x: *x,
+            tap_y: *y,
+            dropped_at: started,
+            activated: false,
+        })
+        .collect();
+    monitor_battle_with_spells(bot, bar, target_loot, heroes, started, started, None).await
 }
 
 /// Shared battle monitoring loop with optional SmartFarm mid-battle spell deployment.
@@ -750,16 +1032,15 @@ pub(crate) async fn monitor_battle_with_spells(
     bot: &mut Bot,
     bar: &mut AttackBar,
     target_loot: &LootInfo,
-    dropped_hero_taps: &[(String, i32, i32)],
+    mut dropped_heroes: Vec<DroppedHero>,
     started: Instant,
+    deploy_started: Instant,
     mut spell_ctx: Option<SpellBattleContext>,
 ) -> Result<BattleMonitorOutcome> {
     let analyzer = ColorAnalyzer::new();
     let max_battle = Duration::from_secs(bot.attack_roi.max_battle_secs);
-    let hero_delay = Duration::from_secs(bot.attack_roi.hero_ability_delay_secs);
+    let hero_delay = Duration::from_secs(bot.config.attack.hero_ability_delay_secs.clamp(1, 60));
     let ebo = bot.config.attack.end_battle.clone();
-
-    let mut heroes_activated = false;
     let mut last_loot: Option<(u64, u64, u64)> = None;
     let mut last_loot_change = Instant::now();
     let mut zero_loot_ticks: u8 = 0;
@@ -814,21 +1095,26 @@ pub(crate) async fn monitor_battle_with_spells(
                 break;
             }
             ScreenStep::BattleCardChoice => {
-                tracing::info!("Battle monitor: popup 3-kartu event terdeteksi, memilih kartu...");
+                tracing::info!("Battle monitor: popup 3-kartu event terdeteksi, tunggu animasi 1.2s lalu pilih kartu...");
+                sleep_control(Duration::from_millis(1200)).await?;
                 if dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await? {
-                    sleep_control(Duration::from_millis(2500)).await?;
+                    sleep_control(Duration::from_millis(2800)).await?;
                     last_loot_change = Instant::now();
                     last_pct_change = Instant::now();
                     continue;
                 }
             }
             ScreenStep::AttackPage => {
-                if !heroes_activated && !dropped_hero_taps.is_empty() && elapsed >= hero_delay {
-                    for (hname, hx, hy) in dropped_hero_taps {
-                        tracing::info!("Battle: aktivasi ability Hero {}", hname);
-                        let _ = tap(&*bot.emulator, *hx, *hy).await;
+                for hero in &mut dropped_heroes {
+                    if !hero.activated && hero.dropped_at.elapsed() >= hero_delay {
+                        tracing::info!(
+                            "Battle: aktivasi ability Hero {} ({}s sejak turun)",
+                            hero.name,
+                            hero.dropped_at.elapsed().as_secs()
+                        );
+                        let _ = tap(&*bot.emulator, hero.tap_x, hero.tap_y).await;
+                        hero.activated = true;
                     }
-                    heroes_activated = true;
                 }
 
                 let (rem_units, cur_loot, cur_pct) = {
@@ -994,8 +1280,8 @@ pub(crate) async fn monitor_battle_with_spells(
                         bar,
                         &img,
                         sctx,
-                        elapsed,
-                        stars,
+                        deploy_started.elapsed(),
+                        last_stars,
                         cur_pct,
                         last_loot_change.elapsed(),
                     )
@@ -1053,28 +1339,230 @@ pub(crate) async fn monitor_battle_with_spells(
     })
 }
 
-/// Execute SmartFarm on `AttackPage`, deploy tank-first along diamond sides,
-/// drop leftovers, monitor battle/remaining loot, and return home cleanly.
+fn is_funnel_hero(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(), "king" | "queen")
+}
+
+fn is_solo_hero(name: &str) -> bool {
+    name.eq_ignore_ascii_case("duke")
+}
+
+fn is_cleanup_hero(name: &str) -> bool {
+    name.eq_ignore_ascii_case("champion")
+}
+
+fn is_air_siege(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "battleb" | "stones" | "skyw"
+    )
+}
+
+/// Right-hand outer corner point on `side` edge for King/Queen funneling.
+pub fn funnel_corner_point(
+    diamond: (i32, i32, i32, i32),
+    side: Side4,
+    bounds: (i32, i32, i32, i32),
+) -> (i32, i32) {
+    let (s, e) = edge_from_diamond(diamond, side, 1, bounds);
+    let (right_pt, other_pt) = if e.0 >= s.0 { (e, s) } else { (s, e) };
+    let x = (right_pt.0 as f32 + (other_pt.0 - right_pt.0) as f32 * 0.18).round() as i32;
+    let y = (right_pt.1 as f32 + (other_pt.1 - right_pt.1) as f32 * 0.18).round() as i32;
+    (x.clamp(bounds.0, bounds.1), y.clamp(bounds.2, bounds.3))
+}
+
+/// Choose an untouched corner on another side for solo flank hero (`Duke`).
+pub fn solo_flank_point(
+    diamond: (i32, i32, i32, i32),
+    sides: &[Side4],
+    bounds: (i32, i32, i32, i32),
+) -> (Side4, (i32, i32)) {
+    let ring = [
+        Side4::TopLeft,
+        Side4::TopRight,
+        Side4::BottomRight,
+        Side4::BottomLeft,
+    ];
+    let primary = sides.first().copied().unwrap_or(Side4::TopLeft);
+    let p_idx = ring.iter().position(|&s| s == primary).unwrap_or(0);
+    // Prefer an adjacent side not already in `sides`, otherwise opposite corner
+    let candidates = [
+        ring[(p_idx + 3) % 4],
+        ring[(p_idx + 1) % 4],
+        ring[(p_idx + 2) % 4],
+    ];
+    let solo_side = candidates
+        .iter()
+        .copied()
+        .find(|c| !sides.contains(c))
+        .unwrap_or(candidates[0]);
+    let (s, e) = edge_from_diamond(diamond, solo_side, 1, bounds);
+    let pt = (
+        (s.0 as f32 + (e.0 - s.0) as f32 * 0.25).round() as i32,
+        (s.1 as f32 + (e.1 - s.1) as f32 * 0.25).round() as i32,
+    );
+    (solo_side, (pt.0.clamp(bounds.0, bounds.1), pt.1.clamp(bounds.2, bounds.3)))
+}
+
+/// Execute SmartFarm on `AttackPage`, deploy tactical funnel/main/solo/cleanup waves
+/// along diamond sides, sweep leftovers (2 passes), monitor battle, and return home cleanly.
 pub async fn run_smart_farm(
     bot: &mut Bot,
     bar: &mut AttackBar,
     target_loot: &LootInfo,
 ) -> Result<AttackSummary> {
-    let started = Instant::now();
     let save_debug = bot.config.advanced.debug_images;
 
     let initial_img =
         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    let (raw_diamond, sides) = plan_smart_farm_sides(&initial_img, &bot.attack_roi, save_debug);
-    let diamond = expand_diamond_tiles(raw_diamond, 1.0);
+    let plan = plan_smart_farm_sides(&initial_img, &bot.attack_roi);
+    let sides = plan.sides.clone();
+    let primary_side = sides[0];
+    let diamond = expand_diamond_tiles(plan.raw_diamond, 1.5);
+    let bounds = bot.attack_roi.deploy_bounds;
     let initial_troops = bar.total_troops();
+    let army_style = detect_army_style(bar);
 
+    let funnel_pt = funnel_corner_point(diamond, primary_side, bounds);
+    let (duke_side, duke_pt) = solo_flank_point(diamond, &sides, bounds);
+
+    if save_debug {
+        let mut extra = Vec::new();
+        if bar.slots.iter().any(|s| s.kind == UnitKind::Hero && is_funnel_hero(&s.name) && s.amount > 0) {
+            extra.push((funnel_pt, (255, 215, 0, 255)));
+        }
+        if bar.slots.iter().any(|s| s.kind == UnitKind::Hero && is_solo_hero(&s.name) && s.amount > 0) {
+            extra.push((duke_pt, (0, 200, 255, 255)));
+        }
+        save_smartfarm_debug_overlay(&initial_img, &plan, diamond, bounds, &extra);
+    }
+
+    // Battle clock (`started`) begins at the VERY FIRST tap/drop (not before village scan).
+    let mut started: Option<Instant> = None;
+    let mut deploy_started: Option<Instant> = None;
     let mut units_deployed = 0u32;
+    let mut dropped_heroes: Vec<DroppedHero> = Vec::new();
+    let mut last_card_check = Instant::now() - Duration::from_secs(10);
 
     // 0. Pre-deploy spells (Earthquake wall-break / optional AirDef Lightning)
-    units_deployed += deploy_pre_troop_spells(bot, bar, &initial_img, diamond, &sides).await?;
+    let pre_spells = deploy_pre_troop_spells(bot, bar, &initial_img, diamond, &sides).await?;
+    if pre_spells > 0 {
+        let now = Instant::now();
+        started.get_or_insert(now);
+        deploy_started.get_or_insert(now);
+        units_deployed += pre_spells;
+    }
 
-    // 1. Deploy normal troops in tactical tank-first order
+    // Classify heroes & sieges for tactical deployment
+    let has_normal_troops = bar.slots.iter().any(|s| s.kind == UnitKind::Troop && s.amount > 0);
+    let hero_slots: Vec<(usize, String, (i32, i32))> = bar
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == UnitKind::Hero && s.amount > 0)
+        .map(|(i, s)| (i, s.name.clone(), (s.tap_x, s.tap_y)))
+        .collect();
+
+    // 1. Funnel Heroes: King (front) + Queen (behind) at primary right corner,
+    //    plus Ground Siege when army is Air (mismatched Siege funnels with King/Queen)
+    let mut funnel_heroes: Vec<(usize, String, (i32, i32))> = hero_slots
+        .iter()
+        .filter(|(_, n, _)| is_funnel_hero(n))
+        .cloned()
+        .collect();
+    // Ensure King drops before Queen
+    funnel_heroes.sort_by_key(|(_, n, _)| if n.eq_ignore_ascii_case("king") { 0u8 } else { 1u8 });
+
+    let mut funnel_deployed = false;
+    for (f_idx, (idx, name, tap_pos)) in funnel_heroes.into_iter().enumerate() {
+        let pt = if f_idx == 0 {
+            funnel_pt
+        } else {
+            let (s, e) = edge_from_diamond(diamond, primary_side, 1, bounds);
+            let mid = ((s.0 + e.0) / 2, (s.1 + e.1) / 2);
+            (
+                ((funnel_pt.0 * 3 + mid.0) / 4).clamp(bounds.0, bounds.1),
+                ((funnel_pt.1 * 3 + mid.1) / 4).clamp(bounds.2, bounds.3),
+            )
+        };
+        tracing::info!(
+            "SmartFarm Funnel: deploy Hero {} di pojok kanan {} ({},{})",
+            name,
+            primary_side.as_str(),
+            pt.0,
+            pt.1
+        );
+        let n = deploy_slot_at_points(bot, &name, tap_pos, &[pt], 1, &mut last_card_check).await?;
+        if n > 0 {
+            let now = Instant::now();
+            started.get_or_insert(now);
+            bar.slots[idx].amount = 0;
+            units_deployed += n;
+            funnel_deployed = true;
+            dropped_heroes.push(DroppedHero {
+                name,
+                tap_x: tap_pos.0,
+                tap_y: tap_pos.1,
+                dropped_at: now,
+                activated: false,
+            });
+            sleep_control(Duration::from_millis(320)).await?;
+        }
+    }
+
+    // Mismatched Siege (e.g. Air army + Ground Siege) joins King/Queen funnel
+    let mut siege_with_funnel_done = false;
+    if funnel_deployed && army_style == ArmyStyle::Air {
+        let ground_siege_indices: Vec<usize> = bar
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == UnitKind::Siege && s.amount > 0 && !is_air_siege(&s.name))
+            .map(|(i, _)| i)
+            .collect();
+        for idx in ground_siege_indices {
+            let (tap_pos, name) = {
+                let s = &bar.slots[idx];
+                ((s.tap_x, s.tap_y), s.name.clone())
+            };
+            tracing::info!(
+                "SmartFarm Funnel: deploy Siege darat {} ikut King/Queen di ({},{})",
+                name,
+                funnel_pt.0,
+                funnel_pt.1
+            );
+            let n = deploy_slot_at_points(bot, &name, tap_pos, &[funnel_pt], 1, &mut last_card_check).await?;
+            if n > 0 {
+                started.get_or_insert_with(Instant::now);
+                bar.slots[idx].amount = 0;
+                units_deployed += n;
+                siege_with_funnel_done = true;
+            }
+        }
+    }
+
+    if funnel_deployed && has_normal_troops {
+        const FUNNEL_WAIT_SECS: u64 = 12;
+        tracing::info!(
+            "SmartFarm Funnel: tunggu {}s agar King/Queen bersihkan pinggiran sebelum main troop...",
+            FUNNEL_WAIT_SECS
+        );
+        let wait_start = Instant::now();
+        while wait_start.elapsed() < Duration::from_secs(FUNNEL_WAIT_SECS) {
+            check_control().await?;
+            let hero_delay = Duration::from_secs(bot.config.attack.hero_ability_delay_secs.clamp(1, 60));
+            for hero in &mut dropped_heroes {
+                if !hero.activated && hero.dropped_at.elapsed() >= hero_delay {
+                    tracing::info!("SmartFarm Funnel: aktivasi ability Hero {}", hero.name);
+                    let _ = tap(&*bot.emulator, hero.tap_x, hero.tap_y).await;
+                    hero.activated = true;
+                }
+            }
+            sleep_control(Duration::from_millis(500)).await?;
+        }
+    }
+
+    // 2. Main normal troops in tactical tank-first order
     let mut troop_indices: Vec<(usize, (u8, usize))> = bar
         .slots
         .iter()
@@ -1097,13 +1585,28 @@ pub async fn run_smart_farm(
             tier,
             sides.len()
         );
-        let n = deploy_slot_along_diamond(bot, &name, tap_pos, qty, diamond, &sides, pts_per_edge).await?;
+        let n = deploy_slot_along_diamond(
+            bot,
+            &name,
+            tap_pos,
+            qty,
+            diamond,
+            &sides,
+            pts_per_edge,
+            &mut last_card_check,
+        )
+        .await?;
+        if n > 0 {
+            let now = Instant::now();
+            started.get_or_insert(now);
+            deploy_started.get_or_insert(now);
+        }
         units_deployed += n;
         sleep_control(Duration::from_millis(140)).await?;
     }
 
-    // 2. Deploy Clan Castle / Siege on primary chosen side
-    let primary_side = [sides[0]];
+    // 2b. Deploy Clan Castle / matching Siege with main troops on primary side
+    let primary_arr = [primary_side];
     let cc_indices: Vec<usize> = bar
         .slots
         .iter()
@@ -1112,86 +1615,178 @@ pub async fn run_smart_farm(
         .map(|(i, _)| i)
         .collect();
     for idx in cc_indices {
-        let (tap_pos, name) = {
+        let (tap_pos, name, kind) = {
             let s = &bar.slots[idx];
-            ((s.tap_x, s.tap_y), s.name.clone())
+            ((s.tap_x, s.tap_y), s.name.clone(), s.kind)
         };
-        tracing::info!("SmartFarm: deploy {} di sisi {}", name, primary_side[0].as_str());
-        units_deployed +=
-            deploy_slot_along_diamond(bot, &name, tap_pos, 1, diamond, &primary_side, 1).await?;
-    }
-
-    // 3. Deploy Heroes on primary side(s)
-    let mut dropped_hero_taps: Vec<(String, i32, i32)> = Vec::new();
-    let hero_indices: Vec<usize> = bar
-        .slots
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.kind == UnitKind::Hero && s.amount > 0)
-        .map(|(i, _)| i)
-        .collect();
-    for (k, idx) in hero_indices.into_iter().enumerate() {
-        let (tap_pos, name) = {
-            let s = &bar.slots[idx];
-            ((s.tap_x, s.tap_y), s.name.clone())
-        };
-        let hero_side = [sides[k % sides.len()]];
-        tracing::info!("SmartFarm: deploy Hero {} di sisi {}", name, hero_side[0].as_str());
-        units_deployed +=
-            deploy_slot_along_diamond(bot, &name, tap_pos, 1, diamond, &hero_side, 1).await?;
-        dropped_hero_taps.push((name, tap_pos.0, tap_pos.1));
-    }
-
-    // 4. Leftover sweep: re-check bar once and drop any remaining troops on primary side
-    sleep_control(Duration::from_millis(800)).await?;
-    let mut leftover_img =
-        capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    if detect_screen(&ColorAnalyzer::new(), &leftover_img, &bot.screen_cfg)
-        == ScreenStep::BattleCardChoice
-    {
-        tracing::info!("SmartFarm: BattleCardChoice terdeteksi sebelum leftover sweep, memilih kartu...");
-        if dismiss_screen_step(
-            &*bot.emulator,
-            ScreenStep::BattleCardChoice,
-            &bot.screen_cfg,
-        )
-        .await?
+        let cc_target_sides: Vec<Side4> = if kind == UnitKind::Siege
+            && army_style == ArmyStyle::Air
+            && !is_air_siege(&name)
+            && !siege_with_funnel_done
         {
-            sleep_control(Duration::from_millis(2500)).await?;
-            leftover_img =
-                capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            tracing::info!("SmartFarm: deploy Siege darat {} di pojok {}", name, primary_side.as_str());
+            let n = deploy_slot_at_points(bot, &name, tap_pos, &[funnel_pt], 1, &mut last_card_check).await?;
+            if n > 0 {
+                let now = Instant::now();
+                started.get_or_insert(now);
+                deploy_started.get_or_insert(now);
+                bar.slots[idx].amount = 0;
+                units_deployed += n;
+            }
+            continue;
+        } else {
+            primary_arr.to_vec()
+        };
+        tracing::info!("SmartFarm: deploy {} bareng troop di sisi {}", name, cc_target_sides[0].as_str());
+        let n = deploy_slot_along_diamond(
+            bot,
+            &name,
+            tap_pos,
+            1,
+            diamond,
+            &cc_target_sides,
+            1,
+            &mut last_card_check,
+        )
+        .await?;
+        if n > 0 {
+            let now = Instant::now();
+            started.get_or_insert(now);
+            deploy_started.get_or_insert(now);
+            bar.slots[idx].amount = 0;
+            units_deployed += n;
         }
     }
-    {
-        let ocr = bot.auto_upgrade_ocr.borrow();
-        refresh_remaining_bar(&leftover_img, bar, &ocr, &bot.attack_roi);
-    }
-    let leftover_indices: Vec<usize> = bar
-        .slots
+
+    // 2c. Core / Support Heroes (Warden, MinionP, etc.) enter WITH main troops
+    let support_heroes: Vec<(usize, String, (i32, i32))> = hero_slots
         .iter()
-        .enumerate()
-        .filter(|(_, s)| s.kind == UnitKind::Troop && s.amount > 0)
-        .map(|(i, _)| i)
+        .filter(|(_, n, _)| !is_funnel_hero(n) && !is_solo_hero(n) && !is_cleanup_hero(n))
+        .cloned()
         .collect();
-    for idx in leftover_indices {
-        let (tap_pos, qty, name) = {
-            let s = &bar.slots[idx];
-            ((s.tap_x, s.tap_y), s.amount, s.name.clone())
-        };
-        tracing::info!("SmartFarm: deploy sisa {} x{}", name, qty);
-        units_deployed +=
-            deploy_slot_along_diamond(bot, &name, tap_pos, qty, diamond, &primary_side, 4).await?;
-        sleep_control(Duration::from_millis(150)).await?;
+    for (k, (idx, name, tap_pos)) in support_heroes.into_iter().enumerate() {
+        let hero_side = [sides[k % sides.len()]];
+        tracing::info!("SmartFarm: deploy Hero {} bareng troop di sisi {}", name, hero_side[0].as_str());
+        let n = deploy_slot_along_diamond(
+            bot,
+            &name,
+            tap_pos,
+            1,
+            diamond,
+            &hero_side,
+            1,
+            &mut last_card_check,
+        )
+        .await?;
+        if n > 0 {
+            let now = Instant::now();
+            started.get_or_insert(now);
+            deploy_started.get_or_insert(now);
+            bar.slots[idx].amount = 0;
+            units_deployed += n;
+            dropped_heroes.push(DroppedHero {
+                name,
+                tap_x: tap_pos.0,
+                tap_y: tap_pos.1,
+                dropped_at: now,
+                activated: false,
+            });
+        }
     }
 
-    // 5. Monitor live battle (with SmartFarm mid-battle spell clustering)
-    let spell_ctx = SpellBattleContext::new(diamond, &sides, initial_troops);
+    // 3. Solo Flank Hero (Duke) on untouched corner
+    for (idx, name, tap_pos) in hero_slots.iter().filter(|(_, n, _)| is_solo_hero(n)).cloned() {
+        tracing::info!(
+            "SmartFarm Solo: deploy Hero {} di sisi {} ({},{})",
+            name,
+            duke_side.as_str(),
+            duke_pt.0,
+            duke_pt.1
+        );
+        let n = deploy_slot_at_points(bot, &name, tap_pos, &[duke_pt], 1, &mut last_card_check).await?;
+        if n > 0 {
+            let now = Instant::now();
+            started.get_or_insert(now);
+            deploy_started.get_or_insert(now);
+            bar.slots[idx].amount = 0;
+            units_deployed += n;
+            dropped_heroes.push(DroppedHero {
+                name,
+                tap_x: tap_pos.0,
+                tap_y: tap_pos.1,
+                dropped_at: now,
+                activated: false,
+            });
+        }
+    }
+
+    // 4. Shared 2-pass leftover sweep (pass 1 primary side, pass 2 safe corner points)
+    units_deployed += sweep_leftover_troops(bot, bar, diamond, primary_side, &mut last_card_check).await?;
+
+    // 5. Cleanup Hero (Champion) deployed LAST behind surviving troops
+    for (idx, name, tap_pos) in hero_slots.iter().filter(|(_, n, _)| is_cleanup_hero(n)).cloned() {
+        let rc_pt = {
+            let snap = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await;
+            if let Ok(ref simg) = snap {
+                let hits = detect_troop_health_bars(simg, diamond, bounds);
+                let (es, ee) = edge_from_diamond(diamond, primary_side, 1, bounds);
+                let edge_mid = ((es.0 + ee.0) / 2, (es.1 + ee.1) / 2);
+                if let Some(nearest) = hits.iter().min_by_key(|h| {
+                    let dx = h.x - edge_mid.0;
+                    let dy = h.y - edge_mid.1;
+                    dx * dx + dy * dy
+                }) {
+                    (
+                        ((edge_mid.0 * 3 + nearest.x) / 4).clamp(bounds.0, bounds.1),
+                        ((edge_mid.1 * 3 + nearest.y) / 4).clamp(bounds.2, bounds.3),
+                    )
+                } else {
+                    edge_mid
+                }
+            } else {
+                let (es, ee) = edge_from_diamond(diamond, primary_side, 1, bounds);
+                ((es.0 + ee.0) / 2, (es.1 + ee.1) / 2)
+            }
+        };
+        tracing::info!(
+            "SmartFarm Cleanup: deploy Hero {} paling belakang di sisi {} ({},{})",
+            name,
+            primary_side.as_str(),
+            rc_pt.0,
+            rc_pt.1
+        );
+        let n = deploy_slot_at_points(bot, &name, tap_pos, &[rc_pt], 1, &mut last_card_check).await?;
+        if n > 0 {
+            let now = Instant::now();
+            started.get_or_insert(now);
+            deploy_started.get_or_insert(now);
+            bar.slots[idx].amount = 0;
+            units_deployed += n;
+            dropped_heroes.push(DroppedHero {
+                name,
+                tap_x: tap_pos.0,
+                tap_y: tap_pos.1,
+                dropped_at: now,
+                activated: false,
+            });
+        }
+    }
+
+    let battle_started = started.unwrap_or_else(Instant::now);
+    let spell_deploy_started = deploy_started.unwrap_or(battle_started);
+
+    // 6. Monitor live battle (with SmartFarm mid-battle spell clustering + TH12+ Freeze)
+    let enemy_th_pos = plan.enemy_th.as_ref().map(|t| (t.level, t.center.0, t.center.1));
+    let spell_ctx = SpellBattleContext::new(diamond, &sides, initial_troops)
+        .with_enemy_th(enemy_th_pos)
+        .with_army_style(army_style);
     let outcome = monitor_battle_with_spells(
         bot,
         bar,
         target_loot,
-        &dropped_hero_taps,
-        started,
+        dropped_heroes,
+        battle_started,
+        spell_deploy_started,
         Some(spell_ctx),
     )
     .await?;
@@ -1203,7 +1798,7 @@ pub async fn run_smart_farm(
         return_home_gain: outcome.gain_loot,
         bonus_loot: outcome.bonus_loot,
         units_deployed,
-        duration_secs: started.elapsed().as_secs(),
+        duration_secs: battle_started.elapsed().as_secs(),
         stars: outcome.stars,
         destruction_pct: outcome.destruction_pct,
         won: outcome.won,
@@ -1256,5 +1851,17 @@ mod tests {
             assert!(e.0 >= bounds.0 && e.0 <= bounds.1);
             assert!(e.1 >= bounds.2 && e.1 <= bounds.3);
         }
+    }
+
+    #[test]
+    fn funnel_and_solo_points_stay_within_bounds_and_differ() {
+        let diamond = (81, 921, 45, 686);
+        let bounds = (18, 1062, 58, 588);
+        let funnel = funnel_corner_point(diamond, Side4::BottomRight, bounds);
+        let (solo_side, solo_pt) = solo_flank_point(diamond, &[Side4::BottomRight], bounds);
+        assert_ne!(solo_side, Side4::BottomRight);
+        assert!(funnel.0 >= bounds.0 && funnel.0 <= bounds.1 && funnel.1 >= bounds.2 && funnel.1 <= bounds.3);
+        assert!(solo_pt.0 >= bounds.0 && solo_pt.0 <= bounds.1 && solo_pt.1 >= bounds.2 && solo_pt.1 <= bounds.3);
+        assert_ne!(funnel, solo_pt);
     }
 }

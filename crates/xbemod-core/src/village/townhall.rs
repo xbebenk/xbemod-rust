@@ -7,6 +7,7 @@ use crate::village::scenery::{is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
+use xbemod_vision::template::RegionCache;
 use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
 
 pub const TOWNHALL_TEMPLATES_DIR: &str = "assets/templates/townhall";
@@ -161,6 +162,54 @@ pub fn detect_enemy_th_from_image(
     .best
 }
 
+pub fn detect_best_th_in_cache(
+    cache: &RegionCache,
+    diamond: (i32, i32, i32, i32),
+    scenery: &str,
+    templates: &[(u8, String, Template)],
+    min_confidence: f32,
+) -> Option<ThMatch> {
+    let matcher = TemplateMatcher {
+        min_confidence,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let mut best: Option<ThMatch> = None;
+    for (level, file_name, tmpl) in templates {
+        for m in matcher.find_all_region_cached(cache, tmpl) {
+            let (cx, cy) = m.center();
+            if !is_inside_diamond(cx, cy, diamond) {
+                continue;
+            }
+            if best.as_ref().map_or(true, |cur| m.confidence > cur.confidence) {
+                best = Some(ThMatch {
+                    level: *level,
+                    confidence: m.confidence,
+                    center: (cx, cy),
+                    rect: (m.x, m.y, m.w, m.h),
+                    template_name: file_name.clone(),
+                    scenery: scenery.to_string(),
+                    diamond,
+                });
+            }
+        }
+    }
+    best
+}
+
+pub fn detect_enemy_th_in_cache(
+    cache: &RegionCache,
+    diamond: (i32, i32, i32, i32),
+    scenery: &str,
+    min_confidence: f32,
+) -> Option<ThMatch> {
+    let templates = load_default_townhall_templates();
+    if templates.is_empty() {
+        return None;
+    }
+    detect_best_th_in_cache(cache, diamond, scenery, &templates, min_confidence)
+}
+
 pub fn detect_own_th_in_dir(
     img: &Image,
     diamond_hint: Option<(i32, i32, i32, i32)>,
@@ -218,38 +267,10 @@ pub fn detect_th_with_probe_in_dir(
         };
     };
 
-    let matcher = TemplateMatcher {
-        min_confidence,
-        scales: vec![1.0],
-        ..Default::default()
-    };
     let rw = (region.2 - region.0) as u32;
     let rh = (region.3 - region.1) as u32;
 
-    let mut best: Option<OwnThMatch> = None;
-    for (level, file_name, tmpl) in &templates {
-        let (tw, th) = tmpl.image.dimensions();
-        if tw > rw || th > rh {
-            continue;
-        }
-        for m in matcher.find_all_region_cached(&cache, tmpl) {
-            let (cx, cy) = m.center();
-            if !is_inside_diamond(cx, cy, diamond) {
-                continue;
-            }
-            if best.as_ref().map_or(true, |cur| m.confidence > cur.confidence) {
-                best = Some(OwnThMatch {
-                    level: *level,
-                    confidence: m.confidence,
-                    center: (cx, cy),
-                    rect: (m.x, m.y, m.w, m.h),
-                    template_name: file_name.clone(),
-                    scenery: scenery.clone(),
-                    diamond,
-                });
-            }
-        }
-    }
+    let best = detect_best_th_in_cache(&cache, diamond, &scenery, &templates, min_confidence);
 
     let mut near_miss: Option<ThNearMiss> = None;
     if best.is_none() {
