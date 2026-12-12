@@ -540,6 +540,17 @@ pub async fn run_village_search(bot: &mut Bot) -> Result<SearchOutcome> {
     enter_search(bot).await?;
 
     let max_searches = bot.config.search.max_searches.max(1);
+    let filters = &bot.config.search.filters;
+    tracing::info!("=======================================================");
+    tracing::info!(
+        "Aim: [G]:{:>7} [E]:{:>7} [D]:{:>5} (Max: {}) for: {}",
+        filters.min_gold,
+        filters.min_elixir,
+        filters.min_dark_elixir,
+        max_searches,
+        bot.config.attack.strategy
+    );
+    tracing::info!("=======================================================");
 
     let save_debug = bot.config.advanced.debug_images;
     let mut last_loot = LootInfo::default();
@@ -554,19 +565,16 @@ pub async fn run_village_search(bot: &mut Bot) -> Result<SearchOutcome> {
         last_loot = loot;
 
         tracing::info!(
-            "Search #{}/{}: [G] {} [E] {} [D] {} (min: {}/{}/{})",
+            "  {:>2}> [G]:{:>7} [E]:{:>7} [D]:{:>5}",
             attempt,
-            max_searches,
             loot.gold,
             loot.elixir,
-            loot.dark,
-            bot.config.search.filters.min_gold,
-            bot.config.search.filters.min_elixir,
-            bot.config.search.filters.min_dark_elixir
+            loot.dark
         );
 
         if matches_search_filters(&loot, &bot.config.search.filters) {
-            tracing::info!("Search: target ditemukan pada pencarian #{}!", attempt);
+            tracing::warn!("      Target Base Found! (#{}/{})", attempt, max_searches);
+            tracing::warn!("=================== Search Complete ===================");
             return Ok(SearchOutcome::Found {
                 searches: attempt,
                 loot,

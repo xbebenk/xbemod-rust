@@ -57,6 +57,13 @@ pub async fn run_attack_cycle(bot: &mut Bot) -> Result<Option<AttackSummary>> {
 
             crate::control::check_control().await?;
             let strategy = bot.config.attack.strategy.clone();
+            tracing::warn!(
+                "Initiating {} attack ([G]:{} [E]:{} [D]:{})",
+                strategy,
+                loot.gold,
+                loot.elixir,
+                loot.dark
+            );
             let mut summary = if strategy.eq_ignore_ascii_case("CSV") {
                 if let Some(csv_path_str) = bot
                     .config
