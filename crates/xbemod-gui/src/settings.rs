@@ -140,12 +140,12 @@ impl ConfigApp {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(&mut s.config.upgrade.town_hall_level)
-                                    .range(0..=17)
+                                    .range(0..=18)
                                     .prefix("TH "),
                             )
-                            .on_hover_text("Dipakai Builder Apprentice (>= TH9) dan batas Stay at TH (manual sampai deteksi TH otomatis jadi).");
+                            .on_hover_text("Terisi otomatis saat start via template TH_5..18 (nilai manual jadi fallback jika template belum ada).");
                             ui.label(
-                                RichText::new("(Apprentice >=9 & Stay TH)")
+                                RichText::new("(Auto-detect / fallback)")
                                     .small()
                                     .color(TEXT_MUTED),
                             );
@@ -156,7 +156,7 @@ impl ConfigApp {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(&mut s.config.upgrade.stay_at_th_level)
-                                    .range(0..=17)
+                                    .range(0..=18)
                                     .prefix("Max TH "),
                             )
                             .on_hover_text("Skip upgrade Town Hall jika TH Level >= nilai ini (0 = bebas).");
@@ -452,16 +452,24 @@ impl ConfigApp {
                     "Use Wall Reserve Builder",
                 );
                 ui.add_space(6.0);
+                let th_src = s.config.upgrade.town_hall_level;
+                if th_src > 0 {
+                    s.config.upgrade.walls.max_level =
+                        xbemod_core::village::townhall::max_wall_for_th(th_src);
+                }
                 ui.add_enabled_ui(false, |ui| {
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.walls.max_level)
-                                .range(1..=20)
+                                .range(0..=20)
                                 .prefix("Max Level: "),
                         );
-                        ui.label(
-                            RichText::new("(Perlu deteksi TH sendiri)").small().color(TEXT_MUTED),
-                        );
+                        let hint = if th_src > 0 {
+                            format!("(Auto dari TH{})", th_src)
+                        } else {
+                            "(Auto saat own-TH terdeteksi)".to_string()
+                        };
+                        ui.label(RichText::new(hint).small().color(TEXT_MUTED));
                     });
                 });
             },
