@@ -1039,7 +1039,6 @@ pub(crate) async fn monitor_battle_with_spells(
 ) -> Result<BattleMonitorOutcome> {
     let analyzer = ColorAnalyzer::new();
     let max_battle = Duration::from_secs(bot.attack_roi.max_battle_secs);
-    let hero_delay = Duration::from_secs(bot.config.attack.hero_ability_delay_secs.clamp(1, 60));
     let ebo = bot.config.attack.end_battle.clone();
     let mut last_loot: Option<(u64, u64, u64)> = None;
     let mut last_loot_change = Instant::now();
@@ -1106,6 +1105,12 @@ pub(crate) async fn monitor_battle_with_spells(
             }
             ScreenStep::AttackPage => {
                 for hero in &mut dropped_heroes {
+                    let hero_delay = Duration::from_secs(
+                        bot.config
+                            .attack
+                            .hero_delays
+                            .delay_for(&hero.name, bot.config.attack.hero_ability_delay_secs),
+                    );
                     if !hero.activated && hero.dropped_at.elapsed() >= hero_delay {
                         tracing::info!(
                             "Battle: aktivasi ability Hero {} ({}s sejak turun)",
@@ -1550,8 +1555,13 @@ pub async fn run_smart_farm(
         let wait_start = Instant::now();
         while wait_start.elapsed() < Duration::from_secs(FUNNEL_WAIT_SECS) {
             check_control().await?;
-            let hero_delay = Duration::from_secs(bot.config.attack.hero_ability_delay_secs.clamp(1, 60));
             for hero in &mut dropped_heroes {
+                let hero_delay = Duration::from_secs(
+                    bot.config
+                        .attack
+                        .hero_delays
+                        .delay_for(&hero.name, bot.config.attack.hero_ability_delay_secs),
+                );
                 if !hero.activated && hero.dropped_at.elapsed() >= hero_delay {
                     tracing::info!("SmartFarm Funnel: aktivasi ability Hero {}", hero.name);
                     let _ = tap(&*bot.emulator, hero.tap_x, hero.tap_y).await;

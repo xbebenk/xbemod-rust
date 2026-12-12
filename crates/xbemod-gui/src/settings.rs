@@ -1214,24 +1214,38 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(6.0);
 
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Hero Ability Delay:").color(TEXT_SECONDARY));
-                    ui.add(
-                        egui::DragValue::new(&mut s.config.attack.hero_ability_delay_secs)
-                            .range(1..=60)
-                            .suffix("s"),
-                    );
-                });
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Seconds after each hero is dropped before activating its ability.",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
-                    )
-                    .wrap(),
+                ui.label(
+                    RichText::new("Hero Ability Delays (after drop)")
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_SECONDARY),
                 );
+                ui.add_space(4.0);
+                {
+                    let hd = &mut s.config.attack.hero_delays;
+                    egui::Grid::new("hero_ability_delays_grid")
+                        .num_columns(4)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("King").color(TEXT_SECONDARY));
+                            ui.add(egui::DragValue::new(&mut hd.king).range(1..=60).suffix("s"));
+                            ui.label(RichText::new("Queen").color(TEXT_SECONDARY));
+                            ui.add(egui::DragValue::new(&mut hd.queen).range(1..=60).suffix("s"));
+                            ui.end_row();
+
+                            ui.label(RichText::new("Warden").color(TEXT_SECONDARY));
+                            ui.add(egui::DragValue::new(&mut hd.warden).range(1..=60).suffix("s"));
+                            ui.label(RichText::new("Champion").color(TEXT_SECONDARY));
+                            ui.add(egui::DragValue::new(&mut hd.champion).range(1..=60).suffix("s"));
+                            ui.end_row();
+
+                            ui.label(RichText::new("Minion Prince").color(TEXT_SECONDARY));
+                            ui.add(egui::DragValue::new(&mut hd.minion_prince).range(1..=60).suffix("s"));
+                            ui.label(RichText::new("Dragon Duke").color(TEXT_SECONDARY));
+                            ui.add(egui::DragValue::new(&mut hd.duke).range(1..=60).suffix("s"));
+                            ui.end_row();
+                        });
+                }
 
                 ui.add_space(8.0);
                 ui.separator();

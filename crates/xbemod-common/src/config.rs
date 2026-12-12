@@ -209,6 +209,52 @@ impl Default for EndBattleConfig {
     }
 }
 
+/// Per-hero delay (seconds after drop) before triggering ability.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HeroAbilityDelays {
+    pub king: u64,
+    pub queen: u64,
+    pub warden: u64,
+    pub champion: u64,
+    pub minion_prince: u64,
+    pub duke: u64,
+}
+
+impl Default for HeroAbilityDelays {
+    fn default() -> Self {
+        Self {
+            king: 12,
+            queen: 12,
+            warden: 8,
+            champion: 10,
+            minion_prince: 10,
+            duke: 12,
+        }
+    }
+}
+
+impl HeroAbilityDelays {
+    pub fn delay_for(&self, hero_name: &str, fallback: u64) -> u64 {
+        let base = hero_name
+            .split('_')
+            .next()
+            .unwrap_or(hero_name)
+            .trim_end_matches('+')
+            .to_ascii_lowercase();
+        let secs = match base.as_str() {
+            "king" => self.king,
+            "queen" => self.queen,
+            "warden" => self.warden,
+            "champion" => self.champion,
+            "minionp" | "prince" | "minion_prince" => self.minion_prince,
+            "duke" => self.duke,
+            _ => fallback,
+        };
+        secs.clamp(1, 60)
+    }
+}
+
 /// Attack strategy configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -219,8 +265,10 @@ pub struct AttackConfig {
     pub csv_file: Option<String>,
     /// Enable emergency 46-49% Lightning rescue zap when stuck at 0 stars.
     pub smart_zap: bool,
-    /// Seconds after each hero is dropped before triggering its ability (1..=60).
+    /// Fallback delay (seconds) after hero drop if hero name is unknown.
     pub hero_ability_delay_secs: u64,
+    /// Per-hero ability activation delays (seconds after each hero is dropped).
+    pub hero_delays: HeroAbilityDelays,
     /// Use an in-game saved army slot (placeholder; training logic pending).
     pub use_saved_army: bool,
     /// Saved army slot number (1..=3).
@@ -236,6 +284,7 @@ impl Default for AttackConfig {
             csv_file: None,
             smart_zap: false,
             hero_ability_delay_secs: 12,
+            hero_delays: HeroAbilityDelays::default(),
             use_saved_army: false,
             saved_army_slot: 1,
             end_battle: EndBattleConfig::default(),
