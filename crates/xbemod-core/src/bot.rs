@@ -250,7 +250,7 @@ impl Bot {
             .unwrap_or(0);
         let auto_upgrade_config =
             crate::auto_upgrade::models::AutoUpgradeConfig::from(&config.upgrade);
-        Self {
+        let mut bot = Self {
             profile,
             config,
             template_matcher: TemplateMatcher::default(),
@@ -293,7 +293,9 @@ impl Bot {
             session_started: Instant::now(),
             attack_report: crate::attack::report::SessionLootReport::default(),
             last_village_report: None,
-        }
+        };
+        bot.sync_account_th_to_runtime(None);
+        bot
     }
 
     /// Ensure emulator and game are both running, focused, and on a usable screen.
@@ -438,8 +440,17 @@ impl Bot {
         }
     }
 
+    pub(crate) fn active_account_slot(&self) -> Option<u32> {
+        self.switch_accounts.get(self.account_cursor).copied()
+    }
+
     fn sync_account_th_to_runtime(&mut self, detected: Option<u8>) {
-        let th = detected.unwrap_or(self.config.upgrade.town_hall_level);
+        let saved_slot_th = self
+            .active_account_slot()
+            .and_then(|slot| self.config.general.account_th(slot));
+        let th = detected
+            .or(saved_slot_th)
+            .unwrap_or(self.config.upgrade.town_hall_level);
         self.auto_upgrade_config.town_hall_level = th;
         self.auto_upgrade_config.walls.max_level = if th > 0 {
             crate::village::townhall::max_wall_for_th(th)

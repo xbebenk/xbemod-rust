@@ -1291,6 +1291,20 @@ impl ConfigApp {
         if let Some(vr) = live_vr {
             self.last_village_report = Some(vr);
         }
+        if let Some(th) = live_th.filter(|&v| (1..=18).contains(&v)) {
+            if let Some((Some(slot), _, _, _, _)) = &telemetry {
+                if self.config.general.account_th(*slot) != Some(th) {
+                    self.config.general.set_account_th(*slot, th);
+                }
+            }
+            if self.config.general.switch_accounts.len() <= 1
+                && self.config.upgrade.town_hall_level != th
+            {
+                self.config.upgrade.town_hall_level = th;
+                self.config.upgrade.walls.max_level =
+                    xbemod_core::village::townhall::max_wall_for_th(th);
+            }
+        }
         let vr = self.last_village_report.clone();
 
         let account_kpi = if let Some((Some(slot), idx, total, _, _)) = &telemetry {
@@ -1482,7 +1496,36 @@ impl ConfigApp {
                     |s, ui| {
                         let status = s.emu.status.clone();
                         let upgrade_on = s.config.upgrade.enabled;
-                        let th = live_th.unwrap_or(s.config.upgrade.town_hall_level);
+                        let active_slot = telemetry.as_ref().and_then(|t| t.0);
+                        let th = live_th
+                            .or_else(|| active_slot.and_then(|sl| s.config.general.account_th(sl)))
+                            .or_else(|| {
+                                if s.config.general.switch_accounts.len() > 1 {
+                                    s.config
+                                        .general
+                                        .start_account
+                                        .and_then(|sl| s.config.general.account_th(sl))
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or_else(|| {
+                                if s.config.general.switch_accounts.len() <= 1 {
+                                    s.config.upgrade.town_hall_level
+                                } else {
+                                    0
+                                }
+                            });
+                        let th_desc = if th > 0 {
+                            let max_w = xbemod_core::village::townhall::max_wall_for_th(th);
+                            if max_w > 0 {
+                                format!("TH{} (max wall Lv.{})", th, max_w)
+                            } else {
+                                format!("TH{}", th)
+                            }
+                        } else {
+                            "Auto-detect (belum terbaca)".to_string()
+                        };
                         egui::Grid::new("dash_transport_grid")
                             .num_columns(2)
                             .spacing([18.0, 6.0])
@@ -1492,18 +1535,11 @@ impl ConfigApp {
                                 widgets::kv_row(ui, "Capture Path", &capture_desc);
                                 widgets::kv_row(ui, "Touch / Click", touch_desc);
                                 widgets::kv_row(ui, "Multi-Account", &rotation_desc);
+                                widgets::kv_row(ui, "Town Hall", &th_desc);
                                 widgets::kv_row(
                                     ui,
                                     "Auto-Upgrade",
-                                    &if upgrade_on {
-                                        if th > 0 {
-                                            format!("Enabled (TH{})", th)
-                                        } else {
-                                            "Enabled (TH=auto)".to_string()
-                                        }
-                                    } else {
-                                        "Disabled".to_string()
-                                    },
+                                    if upgrade_on { "Enabled" } else { "Disabled" },
                                 );
                                 widgets::kv_row(
                                     ui,
@@ -2281,7 +2317,7 @@ impl ConfigApp {
                         if ui
                             .button(format!("{}  Detect Own TH", icons::HOUSE))
                             .on_hover_text(
-                                "Deteksi level Town Hall sendiri dari MainScreen pakai template assets/templates/smartfarm/townhall/TH_*.png",
+                                "Deteksi level Town Hall sendiri dari MainScreen pakai template assets/templates/townhall/TH_*.png",
                             )
                             .clicked()
                         {
@@ -2292,7 +2328,8 @@ impl ConfigApp {
                                 false,
                                 "Running Detect Own TH...",
                                 |mut b| async move {
-                                    match xbemod_core::vision_test::test_detect_own_th(&mut b).await? {
+                                    let outcome = xbemod_core::vision_test::test_detect_own_th_with_probe(&mut b).await?;
+                                    match outcome.best {
                                         Some(hit) => {
                                             let max_w = xbemod_core::village::townhall::max_wall_for_th(hit.level);
                                             let msg = format!(
@@ -2314,7 +2351,21 @@ impl ConfigApp {
                                             })
                                         }
                                         None => {
-                                            let msg = "Own TH tidak terdeteksi (pastikan MainScreen Normal & template TH_*.png tersedia)".to_string();
+                                            let msg = if let Some(nm) = outcome.near_miss {
+                                                format!(
+                                                    "Own TH tidak terdeteksi (near-miss: {} conf={:.2}@({},{}), {} tmpl) | saved Logs/village_crops/own_th_overlay.png",
+                                                    nm.template_name,
+                                                    nm.confidence,
+                                                    nm.center.0,
+                                                    nm.center.1,
+                                                    outcome.template_count
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Own TH tidak terdeteksi ({} tmpl; pastikan MainScreen Normal & template assets/templates/townhall/TH_*.png tersedia)",
+                                                    outcome.template_count
+                                                )
+                                            };
                                             Ok(VisionTaskResult {
                                                 target: VisionTarget::Village,
                                                 level: "INFO",

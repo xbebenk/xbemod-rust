@@ -144,7 +144,13 @@ fn load_smartfarm_templates(dir: &Path) -> Vec<(String, Template, u32)> {
     load_pngs_with_weight(dir, 1, &mut out);
     load_pngs_with_weight(&dir.join("collector"), 1, &mut out);
     load_pngs_with_weight(&dir.join("storage"), 2, &mut out);
-    load_pngs_with_weight(&dir.join("townhall"), 4, &mut out);
+    // Single shared source for TH templates (`assets/templates/townhall/`), plus legacy fallback
+    let shared_th = Path::new(crate::village::townhall::TOWNHALL_TEMPLATES_DIR);
+    let prev_len = out.len();
+    load_pngs_with_weight(shared_th, 4, &mut out);
+    if out.len() == prev_len {
+        load_pngs_with_weight(&dir.join("townhall"), 4, &mut out);
+    }
     out
 }
 
@@ -278,13 +284,17 @@ fn plan_smart_farm_sides(
         diamond.3.min(screen.height() as i32),
     );
 
+    let Some(cache) = TemplateMatcher::prepare_region_cache(screen, region) else {
+        return (diamond, fallback_adjacent_sides(roi.smartfarm_max_sides));
+    };
+
     let mut scores = [0u32; 4]; // TL, TR, BL, BR
     let mut in_count = 0u32;
     let mut out_count = 0u32;
     let mut detected_pts: Vec<(i32, i32, bool, u32)> = Vec::new();
 
     for (_name, tmpl, weight) in &templates {
-        for m in matcher.find_all_region(screen, tmpl, region) {
+        for m in matcher.find_all_region_cached(&cache, tmpl) {
             let (cx, cy) = m.center();
             if !is_inside_diamond(cx, cy, diamond) {
                 continue;

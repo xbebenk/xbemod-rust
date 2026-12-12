@@ -1016,9 +1016,46 @@ pub async fn test_auto_upgrade_full(bot: &mut crate::Bot, dry_run: bool) -> Resu
     }
 }
 
+async fn converge_before_own_th_test(bot: &mut crate::Bot) -> Result<()> {
+    let img = crate::screen::capture_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &img, &bot.screen_cfg);
+    if step != crate::screen::ScreenStep::MainScreen {
+        return Ok(());
+    }
+    if crate::screen::detect_main_kind(&analyzer, &img, &bot.screen_cfg)
+        != crate::screen::MainKind::Normal
+    {
+        return Ok(());
+    }
+    let res = crate::village::view::converge_view(bot, 6, 25, 0.9, 1.2, false).await?;
+    if !res.scenery.is_empty() {
+        if let Some((_, diamond)) = crate::village::scenery::get_scenery_ref(&res.scenery)
+            .map(crate::village::scenery::resolve_ref_1080)
+        {
+            bot.village_diamond = Some(diamond);
+        }
+    }
+    Ok(())
+}
+
 /// Vision Tester: deteksi own-TH level dari MainScreen Normal (simpan overlay ke Logs/village_crops/own_th_overlay.png).
 pub async fn test_detect_own_th(
     bot: &mut crate::Bot,
 ) -> Result<Option<crate::village::townhall::OwnThMatch>> {
+    converge_before_own_th_test(bot).await?;
     crate::village::townhall::detect_own_th_level(bot, true).await
+}
+
+/// Vision Tester: deteksi own-TH level beserta diagnostic near-miss saat template belum cocok.
+pub async fn test_detect_own_th_with_probe(
+    bot: &mut crate::Bot,
+) -> Result<crate::village::townhall::ThProbeOutcome> {
+    converge_before_own_th_test(bot).await?;
+    crate::village::townhall::detect_own_th_level_with_probe(bot, true).await
 }

@@ -78,6 +78,9 @@ pub struct GeneralConfig {
     /// Optional human-readable names per Supercell ID slot (`"1".."16"` -> `"Main TH16"`).
     /// String keys keep TOML serialization compatible and deterministic.
     pub account_names: std::collections::BTreeMap<String, String>,
+    /// Cached/persisted Town Hall level per Supercell ID slot (`"1".."16"` -> `1..=18`).
+    /// Prevents falling back to TH=0 when a hero/animation temporarily blocks the TH.
+    pub account_th_levels: std::collections::BTreeMap<String, u8>,
     /// Persist GUI debug log toggle state (`DEBUG` filter + runtime tracing level).
     pub debug_log: bool,
 }
@@ -109,6 +112,24 @@ impl GeneralConfig {
             self.account_names.insert(key, trimmed.to_string());
         }
     }
+
+    /// Return the persisted Town Hall level (`1..=18`) for a Supercell ID slot (1..=16).
+    pub fn account_th(&self, slot: u32) -> Option<u8> {
+        self.account_th_levels
+            .get(&slot.to_string())
+            .copied()
+            .filter(|&th| (1..=18).contains(&th))
+    }
+
+    /// Persist or clear the Town Hall level (`1..=18`, `0` clears) for a Supercell ID slot.
+    pub fn set_account_th(&mut self, slot: u32, th: u8) {
+        let key = slot.to_string();
+        if (1..=18).contains(&th) {
+            self.account_th_levels.insert(key, th);
+        } else {
+            self.account_th_levels.remove(&key);
+        }
+    }
 }
 
 impl Default for GeneralConfig {
@@ -128,6 +149,7 @@ impl Default for GeneralConfig {
             switch_accounts: Vec::new(),
             start_account: None,
             account_names: std::collections::BTreeMap::new(),
+            account_th_levels: std::collections::BTreeMap::new(),
             debug_log: false,
         }
     }
@@ -308,6 +330,26 @@ pub struct DeadBaseConfig {
     pub elixir_threshold_k: u32,
 }
 
+/// Default building & trap names ignored during auto-upgrade (collectors + traps).
+pub const DEFAULT_IGNORED_UPGRADES: [&str; 11] = [
+    "Gold Mine",
+    "Elixir Collector",
+    "Dark Elixir Drill",
+    "Bomb",
+    "Spring Trap",
+    "Giant Bomb",
+    "Air Bomb",
+    "Seeking Air Mine",
+    "Skeleton Trap",
+    "Tornado Trap",
+    "Giga Bomb",
+];
+
+/// Return `DEFAULT_IGNORED_UPGRADES` as an owned `Vec<String>`.
+pub fn default_ignored_upgrades() -> Vec<String> {
+    DEFAULT_IGNORED_UPGRADES.iter().map(|s| (*s).to_string()).collect()
+}
+
 /// Auto-upgrade configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -378,7 +420,7 @@ impl Default for UpgradeConfig {
             ignore_gold: false,
             ignore_elixir: false,
             ignore_dark: false,
-            ignored_upgrades: Vec::new(),
+            ignored_upgrades: default_ignored_upgrades(),
             heroes: HeroUpgradeConfig::default(),
             walls: WallConfig::default(),
             lab: LabConfig::default(),
@@ -526,17 +568,26 @@ pub fn validate_config(config: &BotConfig) -> anyhow::Result<()> {
     if config.general.emulator.is_empty() {
         anyhow::bail!("emulator must not be empty");
     }
-    if config.upgrade.town_hall_level > 17 {
+    if config.upgrade.town_hall_level > 18 {
         anyhow::bail!(
-            "upgrade.town_hall_level must be between 0 and 17 (got {})",
+            "upgrade.town_hall_level must be between 0 and 18 (got {})",
             config.upgrade.town_hall_level
         );
     }
-    if config.upgrade.stay_at_th_level > 17 {
+    if config.upgrade.stay_at_th_level > 18 {
         anyhow::bail!(
-            "upgrade.stay_at_th_level must be between 0 and 17 (got {})",
+            "upgrade.stay_at_th_level must be between 0 and 18 (got {})",
             config.upgrade.stay_at_th_level
         );
+    }
+    for (slot_key, &th) in &config.general.account_th_levels {
+        if !(1..=18).contains(&th) {
+            anyhow::bail!(
+                "general.account_th_levels[{}] must be between 1 and 18 (got {})",
+                slot_key,
+                th
+            );
+        }
     }
     if config.advanced.template_confidence < 0.0 || config.advanced.template_confidence > 1.0 {
         anyhow::bail!("template_confidence must be between 0.0 and 1.0");
@@ -602,5 +653,20 @@ mod tests {
         gen.set_account_name(5, "   ");
         assert_eq!(gen.account_name(5), None);
         assert_eq!(gen.account_label(5), "Slot #5");
+    }
+
+    #[test]
+    fn account_th_levels_roundtrips_and_validates_th18() {
+        let mut cfg = BotConfig::default();
+        cfg.upgrade.town_hall_level = 18;
+        cfg.upgrade.stay_at_th_level = 18;
+        cfg.general.set_account_th(2, 16);
+        cfg.general.set_account_th(3, 18);
+        assert_eq!(cfg.general.account_th(2), Some(16));
+        assert_eq!(cfg.general.account_th(3), Some(18));
+        validate_config(&cfg).unwrap();
+
+        cfg.general.set_account_th(2, 0);
+        assert_eq!(cfg.general.account_th(2), None);
     }
 }

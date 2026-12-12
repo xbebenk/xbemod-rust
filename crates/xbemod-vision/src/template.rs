@@ -612,21 +612,24 @@ impl TemplateMatcher {
         needle: &Template,
         region: (i32, i32, i32, i32),
     ) -> Vec<Match> {
+        let Some(cache) = Self::prepare_region_cache(haystack, region) else {
+            return Vec::new();
+        };
+        self.find_all_region_cached(&cache, needle)
+    }
+
+    /// Exact 1x1 scan of `needle` inside a precomputed `RegionCache` (matches `find_all_region` behavior).
+    pub fn find_all_region_cached(&self, cache: &RegionCache, needle: &Template) -> Vec<Match> {
         const DUPLICATE_Y_DISTANCE: i32 = 10;
 
-        let mut matches = find_all_single_scale_region(
-            haystack,
-            needle,
-            region,
-            self.min_confidence,
-        );
-
-        remove_duplicates_by_y(
-            &mut matches,
-            DUPLICATE_Y_DISTANCE,
-        );
-
+        let mut matches = find_all_single_scale_cached(cache, needle, self.min_confidence);
+        remove_duplicates_by_y(&mut matches, DUPLICATE_Y_DISTANCE);
         matches
+    }
+
+    /// Exact 1x1 best match inside a precomputed `RegionCache` (no coarse stride skip).
+    pub fn find_best_region_cached(&self, cache: &RegionCache, needle: &Template) -> Option<Match> {
+        find_best_single_scale_cached(cache, needle, self.min_confidence)
     }
 
     /// Match at multiple scales without NMS (returns raw results).
@@ -644,29 +647,14 @@ impl TemplateMatcher {
     }
 }
 
-/// Find all template matches in a region using RGB `RegionCache` (scale 1.0 only).
-fn find_all_single_scale_region(
-    haystack: &Image,
-    needle: &Template,
-    region: (i32, i32, i32, i32),
-    min_confidence: f32,
-) -> Vec<Match> {
-    let Some(cache) = TemplateMatcher::prepare_region_cache(haystack, region) else {
-        return Vec::new();
-    };
-
+/// Prepare zero-mean RGB needle buffer & L2 norm for `RegionCache` matching.
+fn prepare_rgb_needle(needle: &Template) -> Option<(u32, u32, Vec<f32>, f64)> {
     let (n_w, n_h) = needle.image.dimensions();
     if n_w == 0 || n_h == 0 {
-        return Vec::new();
+        return None;
     }
     let nw = n_w as usize;
     let nh = n_h as usize;
-    if cache.roi_w < nw || cache.roi_h < nh {
-        return Vec::new();
-    }
-    let max_rx = cache.roi_w - nw;
-    let max_ry = cache.roi_h - nh;
-
     let needle_raw = needle.image.as_raw();
     let area_c = (nw * nh * 3) as f64;
     let mut sum_n = 0u64;
@@ -689,9 +677,28 @@ fn find_all_single_scale_region(
     }
     let n_norm = n_norm_sq.sqrt();
     if n_norm < 1e-6 {
+        return None;
+    }
+    Some((n_w, n_h, needle_rgba, n_norm))
+}
+
+/// Find all template matches inside a precomputed RGB `RegionCache` (scale 1.0 only, exact 1x1 scan).
+fn find_all_single_scale_cached(
+    cache: &RegionCache,
+    needle: &Template,
+    min_confidence: f32,
+) -> Vec<Match> {
+    let Some((n_w, n_h, needle_rgba, n_norm)) = prepare_rgb_needle(needle) else {
+        return Vec::new();
+    };
+    let nw = n_w as usize;
+    let nh = n_h as usize;
+    if cache.roi_w < nw || cache.roi_h < nh {
         return Vec::new();
     }
-
+    let max_rx = cache.roi_w - nw;
+    let max_ry = cache.roi_h - nh;
+    let area_c = (nw * nh * 3) as f64;
     let row_floats = nw * 4;
     let roi_stride_floats = cache.roi_w * 4;
     let mut matches = Vec::new();
@@ -733,6 +740,64 @@ fn find_all_single_scale_region(
     }
 
     matches
+}
+
+/// Find the single best template match inside a precomputed RGB `RegionCache` (exact 1x1 scan).
+fn find_best_single_scale_cached(
+    cache: &RegionCache,
+    needle: &Template,
+    min_confidence: f32,
+) -> Option<Match> {
+    let (n_w, n_h, needle_rgba, n_norm) = prepare_rgb_needle(needle)?;
+    let nw = n_w as usize;
+    let nh = n_h as usize;
+    if cache.roi_w < nw || cache.roi_h < nh {
+        return None;
+    }
+    let max_rx = cache.roi_w - nw;
+    let max_ry = cache.roi_h - nh;
+    let area_c = (nw * nh * 3) as f64;
+    let row_floats = nw * 4;
+    let roi_stride_floats = cache.roi_w * 4;
+    let mut best: Option<Match> = None;
+
+    for ry in 0..=max_ry {
+        for rx in 0..=max_rx {
+            let (sum_x, sum_x2) = cache.sat.query(rx, ry, nw, nh);
+            let x_var = (sum_x2 - (sum_x * sum_x) / area_c).max(0.0);
+            if x_var < 1e-6 {
+                continue;
+            }
+
+            let mut sum_xy = 0.0f32;
+            let mut h_idx = (ry * cache.roi_w + rx) * 4;
+            let mut n_idx = 0;
+
+            for _ in 0..nh {
+                let h_slice = &cache.hay_roi[h_idx..h_idx + row_floats];
+                let n_slice = &needle_rgba[n_idx..n_idx + row_floats];
+                sum_xy += dot_product_f32(h_slice, n_slice);
+                h_idx += roi_stride_floats;
+                n_idx += row_floats;
+            }
+
+            let denom = x_var.sqrt() * n_norm;
+            let confidence = ((sum_xy as f64) / denom).clamp(-1.0, 1.0) as f32;
+
+            if confidence >= min_confidence && best.as_ref().map_or(true, |b| confidence > b.confidence) {
+                best = Some(Match {
+                    x: (cache.xs + rx) as i32,
+                    y: (cache.ys + ry) as i32,
+                    w: n_w,
+                    h: n_h,
+                    confidence,
+                    scale: 1.0,
+                });
+            }
+        }
+    }
+
+    best
 }
 
 /// Remove duplicate matches based on their Y coordinates.

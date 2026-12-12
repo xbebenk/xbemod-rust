@@ -286,6 +286,23 @@ impl ConfigApp {
                     {
                         s.config.upgrade.ignored_upgrades.push(picker.clone());
                     }
+                    if ui
+                        .button("Defaults")
+                        .on_hover_text("Tambahkan default ignore (Collectors/Drill & semua Traps)")
+                        .clicked()
+                    {
+                        for &item in &xbemod_common::DEFAULT_IGNORED_UPGRADES {
+                            if !s
+                                .config
+                                .upgrade
+                                .ignored_upgrades
+                                .iter()
+                                .any(|x| x.eq_ignore_ascii_case(item))
+                            {
+                                s.config.upgrade.ignored_upgrades.push(item.to_string());
+                            }
+                        }
+                    }
                     if !s.config.upgrade.ignored_upgrades.is_empty()
                         && ui
                             .button(RichText::new("Clear").color(DANGER))
