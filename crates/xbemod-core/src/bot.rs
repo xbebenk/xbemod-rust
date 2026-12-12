@@ -31,6 +31,7 @@ struct AccountState {
     last_donate_empty: Option<Instant>,
     upgrade_session: crate::auto_upgrade::models::UpgradeSession,
     village_report: Option<crate::village::report::VillageReport>,
+    detected_th_level: Option<u8>,
 }
 
 /// Runtime control state shared with the CLI/GUI to drive the bot loop.
@@ -58,6 +59,7 @@ pub struct BotTelemetry {
     pub session_elapsed_secs: u64,
     pub attack_report: crate::attack::report::SessionLootReport,
     pub village_report: Option<crate::village::report::VillageReport>,
+    pub town_hall_level: Option<u8>,
 }
 
 /// The main bot struct tying together profile, vision, emulator, and scheduler.
@@ -436,6 +438,19 @@ impl Bot {
         }
     }
 
+    fn sync_account_th_to_runtime(&mut self, detected: Option<u8>) {
+        let th = detected.unwrap_or(self.config.upgrade.town_hall_level);
+        self.auto_upgrade_config.town_hall_level = th;
+        self.auto_upgrade_config.walls.max_level = if th > 0 {
+            crate::village::townhall::max_wall_for_th(th)
+        } else {
+            self.config.upgrade.walls.max_level
+        };
+        if let Ok(mut t) = self.telemetry.lock() {
+            t.town_hall_level = (th > 0).then_some(th);
+        }
+    }
+
     pub(crate) fn update_cached_elixir(&mut self, elixir: u64) {
         if let Some(ref mut r) = self.last_village_report {
             r.elixir = elixir;
@@ -529,13 +544,22 @@ impl Bot {
         }
 
         self.set_telemetry_step("FirstCheck: VillageReport & TH");
+        if let Err(e) = crate::village::townhall::detect_own_th_level(
+            self,
+            self.config.advanced.debug_images,
+        )
+        .await
+        {
+            tracing::warn!("FirstCheck: gagal deteksi own TH ({})", e);
+        }
         let report = self.read_village_report().await?;
         if let Some(cont) = self.check_abort() {
             return Ok((false, false, Some(cont)));
         }
         tracing::info!(
-            "FirstCheck: TH{} | builders {}/{} (report_ok={})",
+            "FirstCheck: TH{} (max_wall={}) | builders {}/{} (report_ok={})",
             self.auto_upgrade_config.town_hall_level,
+            self.auto_upgrade_config.walls.max_level,
             report.free_builders,
             report.total_builders,
             report.ok
@@ -789,6 +813,7 @@ impl Bot {
             if let Ok(mut t) = self.telemetry.lock() {
                 t.village_report = self.last_village_report.clone();
             }
+            self.sync_account_th_to_runtime(next_state.detected_th_level);
 
             self.needs_converge = true;
             self.village_diamond = None;
@@ -802,6 +827,8 @@ impl Bot {
             let next_cursor = (self.account_cursor + 1) % self.switch_accounts.len();
             let next_account = self.switch_accounts[next_cursor];
 
+            let cur_th = (self.auto_upgrade_config.town_hall_level > 0)
+                .then_some(self.auto_upgrade_config.town_hall_level);
             self.account_timers.insert(
                 current_account,
                 AccountState {
@@ -813,6 +840,7 @@ impl Bot {
                     last_donate_empty: self.last_donate_empty,
                     upgrade_session: self.auto_upgrade_session.borrow().clone(),
                     village_report: self.last_village_report.clone(),
+                    detected_th_level: cur_th,
                 },
             );
 
@@ -845,6 +873,7 @@ impl Bot {
             if let Ok(mut t) = self.telemetry.lock() {
                 t.village_report = self.last_village_report.clone();
             }
+            self.sync_account_th_to_runtime(next_state.detected_th_level);
 
             self.needs_converge = true;
             self.village_diamond = None;
@@ -986,6 +1015,7 @@ impl Bot {
             if let Ok(mut t) = self.telemetry.lock() {
                 t.village_report = None;
             }
+            self.sync_account_th_to_runtime(None);
 
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);

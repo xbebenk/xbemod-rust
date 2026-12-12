@@ -1055,12 +1055,13 @@ impl ConfigApp {
         let running = self.running;
         let paused = self.paused;
 
-        let (telemetry, live_vr) = match self.bot_telemetry.as_ref().and_then(|arc| arc.lock().ok()) {
+        let (telemetry, live_vr, live_th) = match self.bot_telemetry.as_ref().and_then(|arc| arc.lock().ok()) {
             Some(t) => (
                 Some((t.active_account, t.account_index, t.account_total, t.adb_serial.clone(), t.step_label.clone())),
                 t.village_report.clone(),
+                t.town_hall_level,
             ),
-            None => (None, None),
+            None => (None, None, None),
         };
         if let Some(vr) = live_vr {
             self.last_village_report = Some(vr);
@@ -1256,7 +1257,7 @@ impl ConfigApp {
                     |s, ui| {
                         let status = s.emu.status.clone();
                         let upgrade_on = s.config.upgrade.enabled;
-                        let th = s.config.upgrade.town_hall_level;
+                        let th = live_th.unwrap_or(s.config.upgrade.town_hall_level);
                         egui::Grid::new("dash_transport_grid")
                             .num_columns(2)
                             .spacing([18.0, 6.0])
@@ -1269,10 +1270,14 @@ impl ConfigApp {
                                 widgets::kv_row(
                                     ui,
                                     "Auto-Upgrade",
-                                    if upgrade_on {
-                                        if th > 0 { "Enabled" } else { "Enabled (TH=0)" }
+                                    &if upgrade_on {
+                                        if th > 0 {
+                                            format!("Enabled (TH{})", th)
+                                        } else {
+                                            "Enabled (TH=auto)".to_string()
+                                        }
                                     } else {
-                                        "Disabled"
+                                        "Disabled".to_string()
                                     },
                                 );
                                 widgets::kv_row(
@@ -2069,6 +2074,44 @@ impl ConfigApp {
                                 Err(e) => format!("error: {}", e),
                             };
                             s.add_log("INFO", &format!("VisionTester [Test Converge]: {}", msg));
+                            s.vision_status = msg;
+                        }
+                        if ui
+                            .button(format!("{}  Detect Own TH", icons::HOUSE))
+                            .on_hover_text(
+                                "Deteksi level Town Hall sendiri dari MainScreen pakai template assets/templates/smartfarm/townhall/TH_*.png",
+                            )
+                            .clicked()
+                        {
+                            s.add_log("INFO", "VisionTester: running Detect Own TH...");
+                            let res = match s.make_action_bot() {
+                                Ok(mut b) => s.rt.block_on(async {
+                                    xbemod_core::vision_test::test_detect_own_th(&mut b).await
+                                }),
+                                Err(e) => Err(e),
+                            };
+                            let msg = match res {
+                                Ok(Some(hit)) => {
+                                    let max_w =
+                                        xbemod_core::village::townhall::max_wall_for_th(hit.level);
+                                    if s.config.general.switch_accounts.len() <= 1 {
+                                        s.config.upgrade.town_hall_level = hit.level;
+                                        s.config.upgrade.walls.max_level = max_w;
+                                    }
+                                    format!(
+                                        "Own TH -> TH{} (conf={:.2}, tmpl={}, pos=({},{}), max_wall={}) | saved Logs/village_crops/own_th_overlay.png",
+                                        hit.level,
+                                        hit.confidence,
+                                        hit.template_name,
+                                        hit.center.0,
+                                        hit.center.1,
+                                        max_w
+                                    )
+                                }
+                                Ok(None) => "Own TH tidak terdeteksi (pastikan MainScreen Normal & template TH_*.png tersedia)".to_string(),
+                                Err(e) => format!("error: {}", e),
+                            };
+                            s.add_log("INFO", &format!("VisionTester [Detect Own TH]: {}", msg));
                             s.vision_status = msg;
                         }
                     });

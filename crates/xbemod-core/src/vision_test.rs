@@ -979,3 +979,10 @@ pub async fn test_auto_upgrade_full(bot: &mut crate::Bot, dry_run: bool) -> Resu
         Err(e) => Err(e),
     }
 }
+
+/// Vision Tester: deteksi own-TH level dari MainScreen Normal (simpan overlay ke Logs/village_crops/own_th_overlay.png).
+pub async fn test_detect_own_th(
+    bot: &mut crate::Bot,
+) -> Result<Option<crate::village::townhall::OwnThMatch>> {
+    crate::village::townhall::detect_own_th_level(bot, true).await
+}

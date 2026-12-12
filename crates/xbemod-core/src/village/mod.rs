@@ -13,6 +13,7 @@ pub mod report;
 pub mod size;
 pub mod objects;
 pub mod scenery;
+pub mod townhall;
 pub mod view;
 
 /// Zoom out the village view using a minitouch pinch-in script.
