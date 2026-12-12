@@ -165,7 +165,7 @@ impl Default for AttackRoiConfig {
             slot_dedup_x: 32,
             amount_x_y_bounds: (650, 675),
             amount_fallback_crop: (-25, 612, 54, 22),
-            amount_after_x_crop: (-1, 652, 26, 20),
+            amount_after_x_crop: (-1, 652, 35, 20),
             bar_font: "coc-troopcount".to_string(),
             special_header_pixel: (0, 656),
             normal_header_pixel: (-15, 656),
