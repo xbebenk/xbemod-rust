@@ -166,6 +166,9 @@ pub struct ConfigApp {
     pub config_status: String,
     pub config_status_err: bool,
     pub adb_shell_status: String,
+    last_window_state: Option<crate::WindowState>,
+    last_window_save: Option<std::time::Instant>,
+    window_state_dirty: bool,
     pub(crate) list_drafts: HashMap<String, String>,
     pub(crate) bot_telemetry: Option<Arc<Mutex<BotTelemetry>>>,
     preview_texture: Option<egui::TextureHandle>,
@@ -311,6 +314,9 @@ impl ConfigApp {
             config_status: String::new(),
             config_status_err: false,
             adb_shell_status: String::new(),
+            last_window_state: None,
+            last_window_save: None,
+            window_state_dirty: false,
             list_drafts: HashMap::new(),
             bot_telemetry: None,
             preview_texture: None,
@@ -503,6 +509,7 @@ impl ConfigApp {
 impl eframe::App for ConfigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_bg_messages();
+        self.track_window_state(ctx);
 
         // Top header bar.
         egui::TopBottomPanel::top("header")
@@ -932,9 +939,63 @@ impl eframe::App for ConfigApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_window_state();
+    }
 }
 
 impl ConfigApp {
+    fn track_window_state(&mut self, ctx: &egui::Context) {
+        let (outer, inner, minimized) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.outer_rect, vp.inner_rect, vp.minimized.unwrap_or(false))
+        });
+        if minimized {
+            return;
+        }
+        let (Some(outer), Some(inner)) = (outer, inner) else {
+            return;
+        };
+        let state = crate::WindowState {
+            x: outer.min.x,
+            y: outer.min.y,
+            width: inner.width(),
+            height: inner.height(),
+        };
+        if !state.is_valid_to_save() {
+            return;
+        }
+        let changed = self
+            .last_window_state
+            .as_ref()
+            .map(|prev| !prev.approx_eq(&state))
+            .unwrap_or(true);
+        if changed {
+            self.last_window_state = Some(state);
+            self.window_state_dirty = true;
+        }
+        if self.window_state_dirty {
+            let due = self
+                .last_window_save
+                .map(|t| t.elapsed() >= std::time::Duration::from_millis(800))
+                .unwrap_or(true);
+            if due {
+                self.flush_window_state();
+            }
+        }
+    }
+
+    fn flush_window_state(&mut self) {
+        if self.window_state_dirty {
+            if let Some(ws) = &self.last_window_state {
+                crate::save_window_state(ws);
+            }
+            self.window_state_dirty = false;
+            self.last_window_save = Some(std::time::Instant::now());
+        }
+    }
+
     fn sync_preview_texture(&mut self, ctx: &egui::Context) {
         if self.running {
             let latest = self
@@ -3418,6 +3479,9 @@ mod tests {
             config_status: String::new(),
             config_status_err: false,
             adb_shell_status: String::new(),
+            last_window_state: None,
+            last_window_save: None,
+            window_state_dirty: false,
             list_drafts: HashMap::new(),
             bot_telemetry: None,
             preview_texture: None,

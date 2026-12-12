@@ -779,10 +779,16 @@ fn run_gui(profile_name: String, profiles_dir: PathBuf) -> Result<()> {
         profile.config.general.profile_name = profile.name.clone();
         profile.save()?;
     }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1150.0, 900.0])
+        .with_min_inner_size([800.0, 600.0]);
+    if let Some(ws) = xbemod_gui::load_window_state() {
+        viewport = viewport
+            .with_position([ws.x, ws.y])
+            .with_inner_size([ws.width, ws.height]);
+    }
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1150.0, 900.0])
-            .with_min_inner_size([800.0, 600.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
