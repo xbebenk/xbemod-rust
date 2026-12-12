@@ -106,6 +106,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         &mut *bot.capture,
         &bot.screenshot_path,
         bot.auto_upgrade_ocr.borrow_mut(),
+        &bot.screen_cfg,
     )
     .await?;
     bot.record_village_report(report.clone());
@@ -163,6 +164,20 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     )
     .await?;
 
+    // Pastikan BuilderMenu tetap terbuka setelah check_builder_apprentice (click_away bisa menutup menu)
+    if !open_main_builder(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.auto_upgrade_roi,
+        &bot.screen_cfg,
+    )
+    .await?
+    {
+        tracing::warn!("BuilderMenu tertutup setelah check_builder_apprentice dan gagal dibuka ulang, abort");
+        return Ok(());
+    }
+
     // 6. 2nd Goblin hat check when free == 1
     if free_builders == 1 {
         let screen = bot.capture.capture(None).await?;
@@ -172,7 +187,6 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     }
 
     // 7. Check builder potion if free == 0, lalu refresh report hanya jika potion aktif
-    let mut builder_menu_open = true;
     if free_builders == 0 {
         let potion_used = check_builder_potion(
             &*bot.emulator,
@@ -181,17 +195,28 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
             &bot.auto_upgrade_assets,
             &bot.auto_upgrade_roi,
             &config,
+            &bot.screen_cfg,
         )
         .await?;
         if potion_used {
-            builder_menu_open = false;
+            close_builder_menu(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.auto_upgrade_roi,
+                &bot.screen_cfg,
+            )
+            .await?;
+            crate::control::sleep_control(Duration::from_millis(400)).await?;
             let refreshed = refresh_village_report(
                 &*bot.emulator,
                 &mut *bot.capture,
                 &bot.screenshot_path,
                 bot.auto_upgrade_ocr.borrow_mut(),
+                &bot.screen_cfg,
             )
             .await?;
+            bot.record_village_report(refreshed.clone());
             gold = refreshed.gold;
             elixir = refreshed.elixir;
             dark = refreshed.dark;
@@ -210,30 +235,27 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     // 8. Verify can_use_builder (smart_min_* dicek per kandidat di scoring agar bypass TH/Hero/Barracks/Lab tetap jalan)
     if !can_use_builder(free_builders as i32, &config) {
         tracing::warn!("Builder tidak cukup, abort");
-        if builder_menu_open {
-            close_builder_menu(
-                &*bot.emulator,
-                &mut *bot.capture,
-                &bot.screenshot_path,
-                &bot.auto_upgrade_roi,
-                &bot.screen_cfg,
-            )
-            .await?;
-        }
-        return Ok(());
-    }
-
-    if !builder_menu_open
-        && !open_main_builder(
+        close_builder_menu(
             &*bot.emulator,
             &mut *bot.capture,
             &bot.screenshot_path,
             &bot.auto_upgrade_roi,
             &bot.screen_cfg,
         )
-        .await?
+        .await?;
+        return Ok(());
+    }
+
+    if !open_main_builder(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.auto_upgrade_roi,
+        &bot.screen_cfg,
+    )
+    .await?
     {
-        tracing::warn!("Gagal buka ulang builder menu setelah Builder Potion, abort");
+        tracing::warn!("Gagal memastikan builder menu terbuka sebelum scan upgrade, abort");
         return Ok(());
     }
 
@@ -424,12 +446,14 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     )
     .await?;
 
-    // Final village report
+    // Final village report (beri jeda singkat setelah close_builder_menu agar HUD settle)
+    crate::control::sleep_control(Duration::from_millis(300)).await?;
     let final_report = refresh_village_report(
         &*bot.emulator,
         &mut *bot.capture,
         &bot.screenshot_path,
         bot.auto_upgrade_ocr.borrow_mut(),
+        &bot.screen_cfg,
     )
     .await?;
     bot.record_village_report(final_report);

@@ -158,6 +158,7 @@ pub struct ConfigApp {
     pub vision_screen_status: String,
     pub vision_attack_status: String,
     pub vision_upgrade_status: String,
+    pub vision_upgrade_dry_run: bool,
     pub vision_donate_status: String,
     pub vision_scenery: String,
     pub vision_all_sceneries: bool,
@@ -306,6 +307,7 @@ impl ConfigApp {
             vision_screen_status: String::new(),
             vision_attack_status: String::new(),
             vision_upgrade_status: String::new(),
+            vision_upgrade_dry_run: false,
             vision_donate_status: String::new(),
             vision_scenery: String::new(),
             vision_all_sceneries: false,
@@ -2252,43 +2254,66 @@ impl ConfigApp {
             self.card_with_icon(
                 ui,
                 icons::HAMMER,
-                "Upgrade Menu (test-upgrades)",
-                Some("OCR reader test"),
+                "Upgrade Menu & Auto-Upgrade (test-upgrades)",
+                Some("OCR reader test & full-loop auto-upgrade runner"),
                 |s, ui| {
-                    if ui
-                        .add_enabled(
-                            !s.running,
-                            egui::Button::new(format!("{}  Read Upgrade Menu", icons::SCAN)),
-                        )
-                        .clicked()
-                    {
-                        s.vision_upgrade_status = match s.make_action_bot() {
-                            Ok(mut b) => {
-                                let corner = std::path::PathBuf::from("assets")
-                                    .join("templates")
-                                    .join("upgrade")
-                                    .join("corner.png");
-                                let font = std::path::PathBuf::from("assets")
-                                    .join("ocr_symbols")
-                                    .join("coc-upgrademenu-name");
-                                s.rt
-                                    .block_on(async {
-                                        let rows = xbemod_core::vision_test::read_upgrade_menu(
-                                            &*b.emulator,
-                                            &mut *b.capture,
-                                            &b.screenshot_path,
-                                            &corner,
-                                            &font,
-                                            "coc-upgrademenu-name",
-                                        )
-                                        .await?;
-                                        Ok::<String, anyhow::Error>(format!("{} rows", rows.len()))
-                                    })
-                                    .unwrap_or_else(|e| format!("error: {}", e))
+                    ui.add_enabled_ui(!s.running, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(format!("{}  Read Upgrade Menu", icons::SCAN))
+                                .clicked()
+                            {
+                                s.vision_upgrade_status = match s.make_action_bot() {
+                                    Ok(mut b) => {
+                                        let corner = std::path::PathBuf::from("assets")
+                                            .join("templates")
+                                            .join("upgrade")
+                                            .join("corner.png");
+                                        let font = std::path::PathBuf::from("assets")
+                                            .join("ocr_symbols")
+                                            .join("coc-upgrademenu-name");
+                                        s.rt
+                                            .block_on(async {
+                                                let rows = xbemod_core::vision_test::read_upgrade_menu(
+                                                    &*b.emulator,
+                                                    &mut *b.capture,
+                                                    &b.screenshot_path,
+                                                    &corner,
+                                                    &font,
+                                                    "coc-upgrademenu-name",
+                                                )
+                                                .await?;
+                                                Ok::<String, anyhow::Error>(format!(
+                                                    "{} rows",
+                                                    rows.len()
+                                                ))
+                                            })
+                                            .unwrap_or_else(|e| format!("error: {}", e))
+                                    }
+                                    Err(e) => format!("error: {}", e),
+                                };
                             }
-                            Err(e) => format!("error: {}", e),
-                        };
-                    }
+
+                            if widgets::cta_button(
+                                ui,
+                                icons::HAMMER,
+                                "Test Auto-Upgrade (Full Loop)",
+                                ACCENT,
+                            )
+                            .on_hover_text(
+                                "Jalankan full loop run_auto_upgrade (non-blocking, pakai config profil saat ini)",
+                            )
+                            .clicked()
+                            {
+                                s.start_test_auto_upgrade();
+                            }
+
+                            ui.checkbox(
+                                &mut s.vision_upgrade_dry_run,
+                                "Dry-run (stop sebelum klik Upgrade)",
+                            );
+                        });
+                    });
                     if !s.vision_upgrade_status.is_empty() {
                         ui.add_space(6.0);
                         egui::Frame::none()
@@ -2884,6 +2909,113 @@ impl ConfigApp {
         }
     }
 
+    fn start_test_auto_upgrade(&mut self) {
+        if self.running {
+            return;
+        }
+        let profile = match self.build_runtime_profile() {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = format!("Cannot start Auto-Upgrade test: {}", e);
+                self.add_log("ERROR", &msg);
+                self.vision_upgrade_status = msg.clone();
+                self.set_config_status(msg, true);
+                return;
+            }
+        };
+        let sess_cfg = self.session_config_from_gui();
+        let dry_run = self.vision_upgrade_dry_run;
+
+        let control = Arc::new(Mutex::new(RunState::Running));
+        let telemetry = Arc::new(Mutex::new(BotTelemetry::default()));
+        self.bot_control = Some(control.clone());
+        self.bot_telemetry = Some(telemetry.clone());
+        self.paused = false;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.emu.rx = Some(rx);
+        self.emu.pending = true;
+        let mode_lbl = if dry_run { "DRY-RUN" } else { "LIVE" };
+        self.emu.status = format!("Auto-Upgrade test ({}) starting...", mode_lbl);
+        self.vision_upgrade_status = format!("Running Auto-Upgrade full loop ({})...", mode_lbl);
+        self.set_config_status(format!("Auto-Upgrade Test ({})", mode_lbl), false);
+        self.running = true;
+        self.stopping = false;
+
+        let tx_prog = tx.clone();
+        std::thread::spawn(move || {
+            let msg = (|| -> anyhow::Result<String> {
+                let rt = tokio::runtime::Runtime::new()?;
+                rt.block_on(async move {
+                    async fn wait_until_stopped(ctrl: Arc<Mutex<RunState>>) {
+                        loop {
+                            let stopped = ctrl
+                                .lock()
+                                .map(|g| *g == RunState::Stopped)
+                                .unwrap_or(true);
+                            if stopped {
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        }
+                    }
+
+                    let session = tokio::select! {
+                        res = connect_mumu_session_with_progress(&sess_cfg, |step| {
+                            let _ = tx_prog.send(format!("PROGRESS:{}", step));
+                        }) => res?,
+                        _ = wait_until_stopped(Arc::clone(&control)) => {
+                            return Ok("Bot stopped.".to_string());
+                        }
+                    };
+
+                    if control
+                        .lock()
+                        .map(|g| *g == RunState::Stopped)
+                        .unwrap_or(true)
+                    {
+                        return Ok("Bot stopped.".to_string());
+                    }
+
+                    let _ = tx_prog.send(format!(
+                        "PROGRESS:Auto-Upgrade test ({}) running...",
+                        mode_lbl
+                    ));
+                    let mut bot = Bot::new(profile, session.emulator, session.capture);
+                    bot.control = Arc::clone(&control);
+                    bot.telemetry = telemetry;
+                    bot.package = session.package;
+                    bot.screenshot_path = session.screenshot_path;
+                    bot.screen_cfg = CoCScreenConfig::default();
+                    init_bot_assets(&mut bot)?;
+
+                    let ctrl_grace = Arc::clone(&control);
+                    let res = tokio::select! {
+                        res = xbemod_core::vision_test::test_auto_upgrade_full(&mut bot, dry_run) => Some(res),
+                        _ = async move {
+                            wait_until_stopped(ctrl_grace).await;
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        } => {
+                            tracing::warn!(
+                                "Auto-Upgrade test tidak selesai dalam 2s setelah Stop; tugas dibatalkan."
+                            );
+                            None
+                        }
+                    };
+                    match res {
+                        Some(Ok(summary)) => Ok(format!("VISION_UPGRADE:{}", summary)),
+                        Some(Err(e)) => Err(e),
+                        None => Ok("Bot stopped.".to_string()),
+                    }
+                })
+            })();
+            let _ = tx.send(match msg {
+                Ok(s) => s,
+                Err(e) => format!("Error: {}", e),
+            });
+        });
+    }
+
     fn start_bot(&mut self) {
         if self.running {
             return;
@@ -3044,7 +3176,31 @@ impl ConfigApp {
                                 self.set_config_status(step, false);
                             }
                         }
+                    } else if let Some(summary) = msg.strip_prefix("VISION_UPGRADE:") {
+                        if let Some(arc) = &self.bot_telemetry {
+                            if let Ok(t) = arc.lock() {
+                                if t.village_report.is_some() {
+                                    self.last_village_report = t.village_report.clone();
+                                }
+                            }
+                        }
+                        self.running = false;
+                        self.stopping = false;
+                        self.paused = false;
+                        self.bot_control = None;
+                        self.bot_telemetry = None;
+                        self.preview_seq = 0;
+                        self.vision_upgrade_status = summary.to_string();
+                        self.add_log("INFO", &format!("VisionTester: {}", summary));
+                        self.set_config_status(summary.to_string(), false);
+                        self.emu.status = summary.to_string();
+                        self.emu.pending = false;
+                        keep = false;
+                        break;
                     } else {
+                        if self.active_tab == 3 && (msg == "Bot stopped." || msg.starts_with("Error")) {
+                            self.vision_upgrade_status = msg.clone();
+                        }
                         if msg == "Bot stopped." || msg.starts_with("Error") {
                             if let Some(arc) = &self.bot_telemetry {
                                 if let Ok(t) = arc.lock() {
@@ -3471,6 +3627,7 @@ mod tests {
             vision_screen_status: String::new(),
             vision_attack_status: String::new(),
             vision_upgrade_status: String::new(),
+            vision_upgrade_dry_run: false,
             vision_donate_status: String::new(),
             vision_scenery: String::new(),
             vision_all_sceneries: false,

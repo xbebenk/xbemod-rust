@@ -78,10 +78,14 @@ pub struct AutoUpgradeRoiConfig {
     pub apprentice_badge_pos: (i32, i32),
     /// Posisi klik "Keep Assign" (x,y).
     pub keep_assign_pos: (i32, i32),
-    /// Tombol Magic Items (x,y).
-    pub magic_items_btn: (i32, i32),
-    /// Tombol Builder Potion (x,y).
-    pub builder_potion_btn: (i32, i32),
+    /// Region tombol Magic Items (backpack di sebelah BuilderMenu) (x,y,w,h).
+    pub magic_items_btn_region: (i32, i32, u32, u32),
+    /// Region daftar potion di window Magic Items untuk scan builder_potion_img.png (x,y,w,h).
+    pub magic_items_potion_region: (i32, i32, u32, u32),
+    /// Region tombol Use pada detail window Builder Potion (x,y,w,h).
+    pub magic_items_use_region: (i32, i32, u32, u32),
+    /// Region tombol konfirmasi Use Builder Potion setelah klik Use (x,y,w,h).
+    pub magic_items_use_confirm_region: (i32, i32, u32, u32),
     /// Region Hero Hall upgrade window (x,y,w,h).
     pub hero_hall_upgrade_region: (i32, i32, u32, u32),
     /// Warna Goblin hijau (0xCBE953).
@@ -136,8 +140,10 @@ impl Default for AutoUpgradeRoiConfig {
             goblin_badge: (995, 620),
             goblin_hat_2nd: (950, 700),
             apprentice_badge_pos: (880, 200),
-            magic_items_btn: (800, 650),
-            builder_potion_btn: (750, 550),
+            magic_items_btn_region: (575, 690, 55, 55),
+            magic_items_potion_region: (100, 265, 880, 85),
+            magic_items_use_region: (635, 540, 200, 80),
+            magic_items_use_confirm_region: (440, 425, 190, 80),
             hero_hall_upgrade_region: (340, 180, 400, 200),
             goblin_green: (0xCB, 0xE9, 0x53, 255),
             goblin_hat_orange: (0xD7, 0x91, 0x46, 255),
@@ -154,7 +160,7 @@ impl Default for AutoUpgradeRoiConfig {
             keep_assign_pos: (325, 480),
             apprentice_confirm_btn: (410, 530, 270, 95),
             list_swipe: (850, 580, 250),
-            least_upgrade_time: (970, 70, 80, 30),
+            least_upgrade_time: (990, 70, 30, 25),
         }
     }
 }

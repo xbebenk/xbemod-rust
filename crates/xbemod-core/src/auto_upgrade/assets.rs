@@ -27,6 +27,8 @@ pub struct AutoUpgradeAssets {
     pub apprentice_badge: Option<Template>,
     pub keep_assign: Option<Template>,
     pub builder_potion: Option<Template>,
+    pub magic_items_use: Option<Template>,
+    pub magic_items_use_confirm: Option<Template>,
     pub apprentice_available: Option<Template>,
     pub apprentice_assign: Option<Template>,
     pub least_time_d: Option<Template>,
@@ -54,15 +56,17 @@ impl AutoUpgradeAssets {
         assets.menu = load_one("menu/upgrade_icon.png");
         assets.gear_badge = load_one("menu/gear_badge.png");
         assets.new_badge = load_one("menu/new_badge.png");
-        assets.upgrade_button = load_one("dialogs/upgrade_button.png");
+        assets.upgrade_button = load_one("menu/upgrade_button.png");
         assets.confirm_button = load_one("dialogs/confirm_button.png");
         assets.cancel_button = load_one("dialogs/cancel_button.png");
         assets.th_warning = load_one("dialogs/th_warning.png");
         assets.hero_hall = load_one("dialogs/hero_hall.png");
-        assets.magic_items = load_one("dialogs/magic_items.png");
+        assets.magic_items = load_one("menu/magic_items_btn.png");
         assets.apprentice_badge = load_one("dialogs/apprentice_badge.png");
         assets.keep_assign = load_one("dialogs/keep_assign.png");
-        assets.builder_potion = load_one("dialogs/builder_potion.png");
+        assets.builder_potion = load_one("dialogs/builder_potion_img.png");
+        assets.magic_items_use = load_one("dialogs/magic_items_use.png");
+        assets.magic_items_use_confirm = load_one("dialogs/magic_items_use_confirm.png");
         assets.apprentice_available = load_one("dialogs/apprentice_available.png");
         assets.apprentice_assign = load_one("dialogs/apprentice_assign.png");
         assets.least_time_d = load_one("menu/least_time_d.png");

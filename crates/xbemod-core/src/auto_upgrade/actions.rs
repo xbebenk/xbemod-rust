@@ -113,15 +113,15 @@ pub async fn refresh_village_report(
     capture: &mut dyn ScreenCapture,
     screenshot_path: &std::path::Path,
     mut ocr: RefMut<'_, SymbolOcr>,
+    screen_cfg: &CoCScreenConfig,
 ) -> Result<VillageReport> {
-    let screen_cfg = crate::screen::CoCScreenConfig::default();
     let res = run_village_report(
         emulator,
         capture,
         screenshot_path,
         &mut *ocr,
         &VillageConfig::default(),
-        &screen_cfg,
+        screen_cfg,
         None,
         false,
     )
@@ -210,22 +210,45 @@ pub async fn do_gear_up(emulator: &dyn EmulatorControl, roi: &AutoUpgradeRoiConf
     Ok(())
 }
 
-/// Tap tombol Upgrade di dalam popup: pakai template jika ada (klik acak di area match),
-/// atau fallback klik acak di dalam `roi.upgrade_btn`.
+/// Tap tombol Upgrade di dalam popup: wajib cocokkan `menu/upgrade_button.png`
+/// di `roi.upgrade_btn` (atau bar aksi bawah bila posisi bergeser karena jumlah tombol).
+/// Jika template tersedia tapi tidak ditemukan (misal popup Merge/Info/Max), return `Ok(false)`.
 async fn tap_upgrade_button(
     emu: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
     screenshot_path: &Path,
     assets: &AutoUpgradeAssets,
     roi: &AutoUpgradeRoiConfig,
-) -> Result<()> {
+) -> Result<bool> {
     if let Some(upgrade_btn) = &assets.upgrade_button {
         let screen = grab_screen(emu, capture, screenshot_path).await?;
         if let Some(m) = match_in_rect(&screen, upgrade_btn, rect_bounds(roi.upgrade_btn), 0.80) {
-            return tap_rect_random(emu, (m.x, m.y, m.w, m.h)).await;
+            tap_rect_random(emu, (m.x, m.y, m.w, m.h)).await?;
+            return Ok(true);
         }
+        let bar_region = (150, 560, 780, 160);
+        if let Some(m) = match_in_rect(&screen, upgrade_btn, rect_bounds(bar_region), 0.82) {
+            tracing::info!(
+                "upgrade_button ditemukan di ({}, {}, w={}, h={}) di luar roi.upgrade_btn {:?}",
+                m.x,
+                m.y,
+                m.w,
+                m.h,
+                roi.upgrade_btn
+            );
+            tap_rect_random(emu, (m.x, m.y, m.w, m.h)).await?;
+            return Ok(true);
+        }
+        tracing::warn!(
+            "menu/upgrade_button.png tidak ditemukan di {:?} maupun bar bawah; batal klik buta",
+            roi.upgrade_btn
+        );
+        return Ok(false);
     }
-    tap_rect_random(emu, roi.upgrade_btn).await
+
+    tracing::warn!("menu/upgrade_button.png belum dimuat, fallback tap roi.upgrade_btn");
+    tap_rect_random(emu, roi.upgrade_btn).await?;
+    Ok(true)
 }
 
 
@@ -256,8 +279,11 @@ pub async fn do_upgrade(
         return Ok(false);
     }
 
-    // 3. Klik tombol Upgrade di dalam popup (acak di dalam roi.upgrade_btn)
-    tap_upgrade_button(emu, capture, screenshot_path, assets, roi).await?;
+    // 3. Klik tombol Upgrade di dalam popup (verified via template)
+    if !tap_upgrade_button(emu, capture, screenshot_path, assets, roi).await? {
+        click_away(emu, roi.cancel_btn).await?;
+        return Ok(false);
+    }
     wait_ms(500).await;
 
     // 4. Jika Town Hall, cek dialog peringatan "Before you upgrade"
@@ -290,7 +316,34 @@ pub async fn do_upgrade(
     Ok(true)
 }
 
-/// Cek & aktifkan Builder Potion.
+/// Tutup detail modal / MagicItemWindow dengan aman tanpa klik buta ke area village.
+async fn close_magic_items_cleanly(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    screen_cfg: &CoCScreenConfig,
+) -> Result<()> {
+    let analyzer = ColorAnalyzer::new();
+    for _ in 0..3 {
+        let s = grab_screen(emulator, capture, screenshot_path).await?;
+        let step = detect_screen(&analyzer, &s, screen_cfg);
+        match step {
+            ScreenStep::MainScreen | ScreenStep::BuilderMenu => return Ok(()),
+            ScreenStep::MagicItemWindow => {
+                let _ = dismiss_screen_step(emulator, ScreenStep::MagicItemWindow, screen_cfg).await?;
+                wait_ms(450).await;
+            }
+            _ => {
+                // Detail window Sell/Use menutupi X MagicItemWindow: click away di strip atas luar modal
+                tap_rect_random(emulator, (300, 20, 400, 60)).await?;
+                wait_ms(450).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Cek & aktifkan Builder Potion secara aman (semua langkah diverifikasi template).
 pub async fn check_builder_potion(
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
@@ -298,6 +351,7 @@ pub async fn check_builder_potion(
     assets: &AutoUpgradeAssets,
     roi: &AutoUpgradeRoiConfig,
     config: &AutoUpgradeConfig,
+    screen_cfg: &CoCScreenConfig,
 ) -> Result<bool> {
     if !config.use_builder_potion {
         return Ok(false);
@@ -309,17 +363,126 @@ pub async fn check_builder_potion(
         return Ok(false);
     }
 
-    tracing::info!("Aktifkan Builder Potion");
+    let Some(magic_btn_tpl) = &assets.magic_items else {
+        tracing::warn!("check_builder_potion: template menu/magic_items_btn.png belum dimuat");
+        return Ok(false);
+    };
+    let Some(magic_btn_match) = match_in_rect(
+        &screen,
+        magic_btn_tpl,
+        rect_bounds(roi.magic_items_btn_region),
+        0.80,
+    ) else {
+        if let Some(hint) = match_in_rect(
+            &screen,
+            magic_btn_tpl,
+            (0, 0, screen.width() as i32, screen.height() as i32),
+            0.60,
+        ) {
+            tracing::info!(
+                "Skip Builder Potion: magic_items_btn tidak di {:?}, ditemukan di ({}, {}, w={}, h={}) conf={:.2}",
+                roi.magic_items_btn_region,
+                hint.x,
+                hint.y,
+                hint.w,
+                hint.h,
+                hint.confidence
+            );
+        } else {
+            tracing::info!(
+                "Skip Builder Potion: magic_items_btn.png tidak ditemukan di {:?}",
+                roi.magic_items_btn_region
+            );
+        }
+        return Ok(false);
+    };
 
-    tap(emulator, roi.magic_items_btn.0, roi.magic_items_btn.1).await?;
-    wait_ms(500).await;
+    tracing::info!("Magic Items button ditemukan, membuka window Magic Items");
+    tap_rect_random(
+        emulator,
+        (magic_btn_match.x, magic_btn_match.y, magic_btn_match.w, magic_btn_match.h),
+    )
+    .await?;
 
-    tap(emulator, roi.builder_potion_btn.0, roi.builder_potion_btn.1).await?;
-    wait_ms(500).await;
+    if wait_for_screen_step(
+        emulator,
+        capture,
+        screenshot_path,
+        screen_cfg,
+        ScreenStep::MagicItemWindow,
+        Duration::from_millis(2500),
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!("check_builder_potion: MagicItemWindow tidak muncul dalam 2500ms");
+        return Ok(false);
+    }
+    wait_ms(300).await;
 
-    tap_rect_center(emulator, roi.cancel_btn).await?;
-    wait_ms(500).await;
+    let Some(potion_tpl) = &assets.builder_potion else {
+        tracing::warn!("check_builder_potion: template dialogs/builder_potion_img.png belum dimuat");
+        close_magic_items_cleanly(emulator, capture, screenshot_path, screen_cfg).await?;
+        return Ok(false);
+    };
 
+    let magic_screen = grab_screen(emulator, capture, screenshot_path).await?;
+    let Some(potion_match) = match_in_rect(
+        &magic_screen,
+        potion_tpl,
+        rect_bounds(roi.magic_items_potion_region),
+        0.80,
+    ) else {
+        tracing::info!(
+            "Skip Builder Potion: builder_potion_img.png tidak ditemukan di {:?}",
+            roi.magic_items_potion_region
+        );
+        close_magic_items_cleanly(emulator, capture, screenshot_path, screen_cfg).await?;
+        return Ok(false);
+    };
+
+    tracing::info!(
+        "Builder Potion ditemukan di ({}, {}), membuka detail Sell/Use",
+        potion_match.x,
+        potion_match.y
+    );
+    tap_rect_random(
+        emulator,
+        (potion_match.x, potion_match.y, potion_match.w, potion_match.h),
+    )
+    .await?;
+    wait_ms(600).await;
+
+    let Some(use_tpl) = &assets.magic_items_use else {
+        tracing::warn!("check_builder_potion: template dialogs/magic_items_use.png belum dimuat");
+        close_magic_items_cleanly(emulator, capture, screenshot_path, screen_cfg).await?;
+        return Ok(false);
+    };
+
+    let detail_screen = grab_screen(emulator, capture, screenshot_path).await?;
+    let Some(use_match) = match_in_rect(
+        &detail_screen,
+        use_tpl,
+        rect_bounds(roi.magic_items_use_region),
+        0.80,
+    ) else {
+        tracing::info!(
+            "Skip Builder Potion: tombol Use tidak ditemukan di {:?} (stok kosong / boost sudah aktif)",
+            roi.magic_items_use_region
+        );
+        close_magic_items_cleanly(emulator, capture, screenshot_path, screen_cfg).await?;
+        return Ok(false);
+    };
+
+    tracing::info!("Aktifkan Builder Potion (klik tombol Use)");
+    tap_rect_random(
+        emulator,
+        (use_match.x, use_match.y, use_match.w, use_match.h),
+    )
+    .await?;
+    wait_ms(700).await;
+
+    close_magic_items_cleanly(emulator, capture, screenshot_path, screen_cfg).await?;
     Ok(true)
 }
 
