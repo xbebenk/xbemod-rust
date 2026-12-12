@@ -575,6 +575,7 @@ impl ConfigApp {
                 self.settings_notify(ui);
                 self.settings_advanced(ui);
             });
+            self.settings_adb_tools(ui);
         });
     }
 
@@ -1608,6 +1609,57 @@ impl ConfigApp {
                 "Allow multi-instance",
             );
         });
+    }
+
+    fn settings_adb_tools(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::TERMINAL_WINDOW,
+            "ADB & Diagnostics",
+            Some("Buka terminal interaktif adb shell ke instance MuMu aktif (bisa dipakai saat bot running)"),
+            |s, ui| {
+                let port = xbemod_emulator::adb_server_port();
+                let inst = if s.emu.instance.trim().is_empty() {
+                    "?".to_string()
+                } else {
+                    s.emu.instance.trim().to_string()
+                };
+                ui.horizontal_wrapped(|ui| {
+                    if widgets::cta_button(
+                        ui,
+                        icons::TERMINAL_WINDOW,
+                        "Open ADB Shell",
+                        crate::theme::ACCENT,
+                    )
+                    .clicked()
+                    {
+                        s.open_adb_shell();
+                    }
+                    ui.label(
+                        RichText::new(format!("Instance #{}  |  ADB server port: {}", inst, port))
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                });
+
+                if !s.adb_shell_status.is_empty() {
+                    ui.add_space(8.0);
+                    egui::Frame::none()
+                        .fill(crate::theme::BG_INPUT)
+                        .stroke(egui::Stroke::new(1.0_f32, crate::theme::BORDER_SUBTLE))
+                        .rounding(egui::Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(&s.adb_shell_status)
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
+                            );
+                        });
+                }
+            },
+        );
     }
 }
 
