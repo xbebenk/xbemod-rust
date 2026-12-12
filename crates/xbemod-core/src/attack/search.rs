@@ -36,17 +36,59 @@ fn crop_ocr(img: &Image, r: OcrRegion, invert: bool) -> ImageBuf {
     out
 }
 
-/// Keep only white or bright event-yellow CoC loot digits on pure black background.
+/// Keep only white or bright event-yellow CoC loot digits on pure black background,
+/// and remove tiny isolated scenery speckles (< 8 connected pixels).
 fn isolate_loot_digits(img: &ImageBuf) -> ImageBuf {
     let (w, h) = img.dimensions();
     let mut out = ImageBuf::from_pixel(w, h, Rgba([0, 0, 0, 255]));
+    if w == 0 || h == 0 {
+        return out;
+    }
+    let mut mask = vec![false; (w * h) as usize];
     for (x, y, p) in img.enumerate_pixels() {
         let (r, g, b) = (p[0], p[1], p[2]);
         let rg_close = (r as i16 - g as i16).abs() <= 28;
         let is_white = r >= 205 && g >= 205 && b >= 200;
         let is_yellow = r >= 212 && g >= 212 && rg_close && g.saturating_sub(b) >= 55;
         if is_white || is_yellow {
-            out.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            mask[(y * w + x) as usize] = true;
+        }
+    }
+
+    let mut visited = vec![false; mask.len()];
+    let mut stack = Vec::new();
+    let mut comp = Vec::new();
+    for sy in 0..h {
+        for sx in 0..w {
+            let sidx = (sy * w + sx) as usize;
+            if !mask[sidx] || visited[sidx] {
+                continue;
+            }
+            visited[sidx] = true;
+            stack.clear();
+            comp.clear();
+            stack.push((sx, sy));
+            while let Some((cx, cy)) = stack.pop() {
+                comp.push((cx, cy));
+                let x0 = cx.saturating_sub(1);
+                let x1 = (cx + 1).min(w - 1);
+                let y0 = cy.saturating_sub(1);
+                let y1 = (cy + 1).min(h - 1);
+                for ny in y0..=y1 {
+                    for nx in x0..=x1 {
+                        let nidx = (ny * w + nx) as usize;
+                        if mask[nidx] && !visited[nidx] {
+                            visited[nidx] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            if comp.len() >= 8 {
+                for &(px, py) in &comp {
+                    out.put_pixel(px, py, Rgba([255, 255, 255, 255]));
+                }
+            }
         }
     }
     out
@@ -604,15 +646,22 @@ mod tests {
 
     #[test]
     fn isolate_loot_keeps_white_and_yellow_rejects_wood() {
-        let mut img = ImageBuf::from_pixel(4, 1, Rgba([238, 192, 138, 255])); // sandy wood bg
-        img.put_pixel(1, 0, Rgba([255, 250, 95, 255]));  // event yellow digit
-        img.put_pixel(2, 0, Rgba([255, 255, 255, 255])); // normal white digit
-        img.put_pixel(3, 0, Rgba([230, 195, 75, 255]));  // anti-aliased yellow halo
+        let mut img = ImageBuf::from_pixel(12, 5, Rgba([238, 192, 138, 255])); // sandy wood bg
+        // 3x3 event-yellow + 3x3 white stroke (>= 8px connected component)
+        for y in 1..=3 {
+            for x in 1..=3 {
+                img.put_pixel(x, y, Rgba([255, 250, 95, 255]));
+                img.put_pixel(x + 3, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        img.put_pixel(8, 2, Rgba([230, 195, 75, 255]));  // anti-aliased yellow halo
+        img.put_pixel(10, 1, Rgba([255, 255, 255, 255])); // isolated 1px sparkle noise
         let iso = isolate_loot_digits(&img);
         assert_eq!(iso.get_pixel(0, 0).0[0], 0);
-        assert_eq!(iso.get_pixel(1, 0).0[0], 255);
-        assert_eq!(iso.get_pixel(2, 0).0[0], 255);
-        assert_eq!(iso.get_pixel(3, 0).0[0], 0);
+        assert_eq!(iso.get_pixel(2, 2).0[0], 255);
+        assert_eq!(iso.get_pixel(5, 2).0[0], 255);
+        assert_eq!(iso.get_pixel(8, 2).0[0], 0);
+        assert_eq!(iso.get_pixel(10, 1).0[0], 0);
     }
 
     #[test]

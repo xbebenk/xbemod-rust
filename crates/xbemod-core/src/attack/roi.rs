@@ -151,7 +151,7 @@ impl Default for AttackRoiConfig {
             enemy_gold: (54, 79, 166, 22),
             enemy_elixir: (54, 114, 166, 22),
             enemy_dark: (54, 152, 105, 22),
-            enemy_has_dark: PixelPoint::rgb(1035, 133,0x27, 0x0D, 0x33), //270D33
+            enemy_has_dark: PixelPoint::rgb(39, 166, 0x31, 0x24, 0x2E), //31242E
 
             loot_font: "coc-loot".to_string(),
             loot_invert: false,

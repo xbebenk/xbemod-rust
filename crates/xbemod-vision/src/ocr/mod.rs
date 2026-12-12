@@ -343,24 +343,26 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
 
             candidates.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
 
-            if let Some(&(ch, _, _, score)) = candidates.first() {
-                let conf = score.clamp(0.0, 1.0);
-                let _top3: Vec<String> = candidates
-                    .iter()
-                    .take(3)
-                    .map(|(c, tw, th, s)| format!("'{}'({}x{})={:.3}", c, tw, th, s))
-                    .collect();
-                //tracing::info!("segment x={} w={} -> top3: [{}]", sx, sw, top3.join(", "));
-                if conf >= self.min_confidence {
-                    text.push(ch);
-                    char_results.push(CharResult {
-                        ch,
-                        confidence: conf,
-                        bbox: (sx, 0, sw, rh),
-                    });
-                    total_conf += conf;
-                } else {
-                    text.push('?');
+            let matched_direct = candidates
+                .first()
+                .map(|&(ch, _, _, score)| (ch, score.clamp(0.0, 1.0)))
+                .filter(|&(_, conf)| conf >= self.min_confidence);
+
+            if let Some((ch, conf)) = matched_direct {
+                text.push(ch);
+                char_results.push(CharResult {
+                    ch,
+                    confidence: conf,
+                    bbox: (sx, 0, sw, rh),
+                });
+                total_conf += conf;
+            } else if let Some(split_hits) =
+                match_connected_components(&seg, sx, &tmpls, self.min_confidence)
+            {
+                for cr in split_hits {
+                    text.push(cr.ch);
+                    total_conf += cr.confidence;
+                    char_results.push(cr);
                 }
             } else {
                 text.push('?');
@@ -387,6 +389,110 @@ impl Default for SymbolOcr {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Match 2D 8-connected foreground components inside a merged segment (e.g. X-overlapping "74"
+/// or a digit + stray dot). Returns Some only when all >=6px components match above min_conf.
+fn match_connected_components(
+    seg: &image::GrayImage,
+    seg_x: i32,
+    tmpls: &[(char, image::GrayImage)],
+    min_conf: f32,
+) -> Option<Vec<CharResult>> {
+    let (sw, sh) = seg.dimensions();
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    let mut visited = vec![false; (sw * sh) as usize];
+    let mut stack = Vec::new();
+    let mut comps: Vec<(u32, u32, u32, u32, Vec<(u32, u32)>)> = Vec::new();
+
+    for sy in 0..sh {
+        for sx in 0..sw {
+            let sidx = (sy * sw + sx) as usize;
+            if seg.get_pixel(sx, sy).0[0] < 128 || visited[sidx] {
+                continue;
+            }
+            visited[sidx] = true;
+            stack.clear();
+            stack.push((sx, sy));
+            let mut pixels = Vec::new();
+            let (mut min_x, mut max_x, mut min_y, mut max_y) = (sx, sx, sy, sy);
+            while let Some((cx, cy)) = stack.pop() {
+                pixels.push((cx, cy));
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+                let x0 = cx.saturating_sub(1);
+                let x1 = (cx + 1).min(sw - 1);
+                let y0 = cy.saturating_sub(1);
+                let y1 = (cy + 1).min(sh - 1);
+                for ny in y0..=y1 {
+                    for nx in x0..=x1 {
+                        let nidx = (ny * sw + nx) as usize;
+                        if seg.get_pixel(nx, ny).0[0] >= 128 && !visited[nidx] {
+                            visited[nidx] = true;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            if pixels.len() >= 6 {
+                comps.push((min_x, min_y, max_x - min_x + 1, max_y - min_y + 1, pixels));
+            }
+        }
+    }
+
+    if comps.is_empty() {
+        return None;
+    }
+    comps.sort_by_key(|c| c.0);
+
+    let mut out = Vec::with_capacity(comps.len());
+    for (min_x, min_y, cw, ch, pixels) in comps {
+        let mut sub = image::GrayImage::from_pixel(cw, ch, image::Luma([0u8]));
+        for (px, py) in pixels {
+            sub.put_pixel(px - min_x, py - min_y, image::Luma([255u8]));
+        }
+
+        let mut best: Option<(char, f32)> = None;
+        for (tch, tg) in tmpls {
+            let (tw, th) = tg.dimensions();
+            if tw == 0 || th == 0 || tw > cw + 2 || th > ch + 2 {
+                continue;
+            }
+            let padded;
+            let sub_use: &image::GrayImage = if tw > cw || th > ch {
+                padded = pad_to_black(&sub, cw.max(tw), ch.max(th));
+                &padded
+            } else {
+                &sub
+            };
+            let max_oy = sub_use.height().saturating_sub(th);
+            let max_ox = sub_use.width().saturating_sub(tw);
+            for oy in 0..=max_oy {
+                for ox in 0..=max_ox {
+                    let score = zncc(sub_use, tg, ox, oy);
+                    if best.map_or(true, |(_, bs)| score > bs) {
+                        best = Some((*tch, score));
+                    }
+                }
+            }
+        }
+
+        let (bch, bscore) = best?;
+        let conf = bscore.clamp(0.0, 1.0);
+        if conf < min_conf {
+            return None;
+        }
+        out.push(CharResult {
+            ch: bch,
+            confidence: conf,
+            bbox: (seg_x + min_x as i32, min_y as i32, cw, ch),
+        });
+    }
+    Some(out)
 }
 
 /// Zero-Normalized Cross-Correlation between a segment and a template.
