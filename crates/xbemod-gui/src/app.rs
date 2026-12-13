@@ -228,8 +228,10 @@ pub struct ConfigApp {
     pub emu_hidden: bool,
     pub log_buffer: Arc<Mutex<Vec<LogEntry>>>,
     pub show_window: bool,
+    tray: Option<crate::tray::TrayController>,
     pub emu: EmulatorTabState,
     pub bot_control: Option<Arc<Mutex<RunState>>>,
+    pub sidebar_collapsed: bool,
     pub log_collapsed: bool,
     pub log_filter: String,
     pub log_show_info: bool,
@@ -389,6 +391,14 @@ impl ConfigApp {
             .to_string();
         let log_show_debug = config.general.debug_log;
         apply_runtime_debug_flag(log_show_debug);
+        let hwnd: Option<isize> = {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            cc.window_handle().ok().and_then(|wh| match wh.as_raw() {
+                RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+                _ => None,
+            })
+        };
+        let tray = crate::tray::TrayController::try_new(cc.egui_ctx.clone(), hwnd);
 
         Self {
             profile,
@@ -400,8 +410,10 @@ impl ConfigApp {
             emu_hidden: false,
             log_buffer: global_log_buffer(),
             show_window: true,
+            tray,
             emu,
             bot_control: None,
+            sidebar_collapsed: false,
             log_collapsed: false,
             log_filter: String::new(),
             log_show_info: true,
@@ -794,338 +806,233 @@ impl ConfigApp {
 impl eframe::App for ConfigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_bg_messages();
+        self.poll_tray_events(ctx);
         self.track_window_state(ctx);
 
-        // Top header bar.
+        // Top header bar (exact_height prevents egui TopBottomPanel ratchet drift and snaps cleanly between 1-row and 2-row).
+        let (interact_y, btn_pad_y) = {
+            let sp = &ctx.style().spacing;
+            (sp.interact_size.y, sp.button_padding.y)
+        };
+        let row_h = interact_y.max(18.0 + btn_pad_y * 2.0).max(28.0);
+        let pad_y = 9.0_f32;
+        let row_gap = 6.0_f32;
+        let wide = ctx.available_rect().width() >= 900.0;
+        let header_h = if wide {
+            row_h + pad_y * 2.0 + 2.0
+        } else {
+            row_h * 2.0 + row_gap + pad_y * 2.0 + 2.0
+        };
+
         egui::TopBottomPanel::top("header")
+            .exact_height(header_h)
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(Margin::symmetric(16.0, 9.0)),
+                    .inner_margin(Margin::symmetric(16.0, pad_y)),
             )
             .show(ctx, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.running {
-                        if self.stopping {
-                            ui.add_enabled(
-                                false,
-                                egui::Button::new(format!("{}  Stopping...", icons::STOP)),
-                            );
-                        } else {
-                            if widgets::cta_button(ui, icons::STOP, "Stop Bot", DANGER_SOLID)
-                                .clicked()
-                            {
-                                self.stop_bot();
-                            }
-                            let pause_clicked = if self.paused {
-                                widgets::cta_button(ui, icons::PLAY, "Resume", SUCCESS_SOLID)
-                                    .clicked()
-                            } else {
-                                ui.button(format!("{}  Pause", icons::PAUSE)).clicked()
-                            };
-                            if pause_clicked {
-                                self.toggle_pause_bot();
-                            }
-                        }
-                    } else if widgets::cta_button(ui, icons::PLAY, "Start Bot", SUCCESS_SOLID)
-                        .clicked()
-                    {
-                        self.start_bot();
-                    }
-
-                    let vis_label = if self.emu_hidden {
-                        format!("{}  Show Emu", icons::EYE)
-                    } else {
-                        format!("{}  Hide Emu", icons::EYE_SLASH)
-                    };
-                    if ui
-                        .button(vis_label)
-                        .on_hover_text("Toggle MuMu window visibility")
-                        .clicked()
-                    {
-                        self.toggle_emulator_visibility();
-                    }
-
-                    if ui
-                        .button(RichText::new(icons::MINUS).color(TEXT_SECONDARY))
-                        .on_hover_text("Minimize to tray")
-                        .clicked()
-                    {
-                        self.show_window = false;
-                    }
-
-                    ui.add_space(10.0);
-                    let rem_w = ui.available_width().max(0.0);
-                    let row_h = ui.spacing().interact_size.y.max(24.0);
+                let total_w = ui.available_width().max(0.0);
+                if wide {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(rem_w, row_h),
-                        egui::Layout::left_to_right(egui::Align::Center),
+                        egui::vec2(total_w, row_h),
+                        egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            let locked = self.running || self.emu.pending;
-                            ui.add_enabled_ui(!locked, |ui| {
-                                ui.label(RichText::new("Profile").size(12.5).color(TEXT_MUTED));
-                                let names = self.profile_names();
-                                let current = self
-                                    .profile
-                                    .as_ref()
-                                    .map(|p| p.name.clone())
-                                    .unwrap_or_default();
-                                let mut selected = current.clone();
-                                egui::ComboBox::from_id_source("profile_sel")
-                                    .selected_text(if current.is_empty() {
-                                        "<select>".into()
-                                    } else {
-                                        current.clone()
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        for n in &names {
-                                            ui.selectable_value(&mut selected, n.clone(), n);
-                                        }
-                                    });
-                                if selected != current && !selected.is_empty() {
-                                    self.reload_profile(&selected);
-                                }
-
-                                ui.menu_button(icons::PLUS, |ui| {
-                                    ui.set_min_width(220.0);
-                                    ui.label(
-                                        RichText::new("Create New Profile")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                    ui.horizontal(|ui| {
-                                        let resp = ui.add(
-                                            egui::TextEdit::singleline(&mut self.new_profile_name)
-                                                .desired_width(140.0)
-                                                .hint_text("Profile name"),
-                                        );
-                                        let enter = resp.lost_focus()
-                                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                        if ui.button("Create").clicked() || enter {
-                                            let name = self.new_profile_name.clone();
-                                            match self.create_profile(&name) {
-                                                Ok(()) => {
-                                                    self.new_profile_name.clear();
-                                                    ui.close_menu();
-                                                }
-                                                Err(e) => {
-                                                    let msg = format!("Create error: {}", e);
-                                                    self.add_log("ERROR", &msg);
-                                                    self.set_config_status(msg, true);
-                                                }
-                                            }
-                                        }
-                                    });
-                                })
-                                .response
-                                .on_hover_text("Create new profile");
-
-                                if widgets::cta_button(ui, icons::FLOPPY_DISK, "Save", ACCENT)
-                                    .clicked()
-                                {
-                                    if let Err(e) = self.save_current_profile() {
-                                        let msg = format!("Save error: {}", e);
-                                        self.add_log("ERROR", &msg);
-                                        self.set_config_status(msg, true);
+                            self.render_header_actions(ctx, ui);
+                            ui.add_space(10.0);
+                            let rem_w = ui.available_width().max(0.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(rem_w, row_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    self.render_header_profile_controls(ui, true);
+                                    if ui.available_width() > 48.0 {
+                                        ui.separator();
+                                        let max_w = ui.available_width().max(0.0);
+                                        self.render_header_status_pill(ui, max_w, row_h);
                                     }
-                                }
-
-                                if ui
-                                    .add_enabled(
-                                        !current.is_empty(),
-                                        egui::Button::new(format!(
-                                            "{}  Reload",
-                                            icons::ARROWS_CLOCKWISE
-                                        )),
-                                    )
-                                    .clicked()
-                                {
-                                    self.reload_profile(&current);
-                                }
-
-                                ui.separator();
-                                ui.label(RichText::new("Instance").size(12.5).color(TEXT_MUTED));
-                                let inst_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut self.emu.instance)
-                                        .desired_width(48.0),
-                                );
-                                if inst_resp.changed() {
-                                    self.sync_instance_to_config();
-                                }
-                            });
-
-                            if ui.available_width() > 36.0 {
-                                ui.separator();
-                                let (status_txt, color) = if self.config_status_err {
-                                    (self.config_status.clone(), DANGER)
-                                } else if self.running && (self.stopping || self.paused) {
-                                    let txt = if self.config_status.is_empty() {
-                                        if self.stopping {
-                                            "Bot is Stopping...".to_string()
-                                        } else {
-                                            "Bot is Paused".to_string()
-                                        }
-                                    } else {
-                                        self.config_status.clone()
-                                    };
-                                    (txt, WARNING)
-                                } else if self.running {
-                                    let txt = if self.config_status.is_empty() {
-                                        "Bot is Running".to_string()
-                                    } else {
-                                        self.config_status.clone()
-                                    };
-                                    (txt, SUCCESS)
-                                } else if !self.config_status.is_empty() {
-                                    (self.config_status.clone(), SUCCESS)
-                                } else {
-                                    ("Idle".to_string(), TEXT_MUTED)
-                                };
-                                let max_w = ui.available_width().max(0.0);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(max_w, row_h),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        egui::Frame::none()
-                                            .fill(color.linear_multiply(0.16))
-                                            .stroke(Stroke::new(
-                                                1.0_f32,
-                                                color.linear_multiply(0.45),
-                                            ))
-                                            .rounding(Rounding::same(6.0))
-                                            .inner_margin(Margin::symmetric(8.0, 3.0))
-                                            .show(ui, |ui| {
-                                                ui.set_max_width((max_w - 18.0).max(0.0));
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&status_txt)
-                                                            .size(11.5)
-                                                            .color(color),
-                                                    )
-                                                    .truncate(),
-                                                )
-                                                .on_hover_text(&status_txt);
-                                            });
-                                    },
-                                );
-                            }
+                                },
+                            );
                         },
                     );
-                });
+                } else {
+                    // Row 1: Instance + Status pill (left) | Action buttons (right)
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(total_w, row_h),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            self.render_header_actions(ctx, ui);
+                            ui.add_space(8.0);
+                            let rem_w = ui.available_width().max(0.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(rem_w, row_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    self.render_header_instance_control(ui);
+                                    if ui.available_width() > 48.0 {
+                                        ui.separator();
+                                        let max_w = ui.available_width().max(0.0);
+                                        self.render_header_status_pill(ui, max_w, row_h);
+                                    }
+                                },
+                            );
+                        },
+                    );
+                    ui.add_space(row_gap);
+                    // Row 2: Profile selector + Create + Save + Reload
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(total_w, row_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            self.render_header_profile_controls(ui, false);
+                        },
+                    );
+                }
             });
 
-        // Left navigation sidebar.
+        // Left navigation sidebar (collapsible + vertically scrollable).
+        let sidebar_w = if self.sidebar_collapsed { 62.0 } else { 204.0 };
+        let side_pad_x = if self.sidebar_collapsed { 8.0 } else { 10.0 };
         egui::SidePanel::left("nav")
-            .exact_width(204.0)
+            .exact_width(sidebar_w)
             .resizable(false)
             .frame(
                 egui::Frame::none()
                     .fill(BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(Margin::symmetric(10.0, 14.0)),
+                    .inner_margin(Margin::symmetric(side_pad_x, 12.0)),
             )
             .show(ctx, |ui| {
-                // Brand block
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(icons::ROBOT).size(22.0).color(ACCENT_HOVER));
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("xbeMod").size(16.0).strong().color(TEXT_PRIMARY));
-                            widgets::status_badge(ui, "CoC", ACCENT);
-                        });
-                        ui.label(RichText::new("Automation Studio").size(11.0).color(TEXT_MUTED));
+                // Brand block + collapse/expand toggle
+                if self.sidebar_collapsed {
+                    ui.vertical_centered(|ui| {
+                        let btn = egui::Button::new(
+                            RichText::new(icons::CARET_RIGHT)
+                                .size(15.0)
+                                .color(TEXT_SECONDARY),
+                        )
+                        .fill(BG_CONTROL)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::same(7.0))
+                        .min_size(egui::vec2(ui.available_width(), 30.0));
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Expand sidebar (xbeMod)")
+                            .clicked()
+                        {
+                            self.sidebar_collapsed = false;
+                        }
                     });
-                });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(icons::ROBOT).size(22.0).color(ACCENT_HOVER));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("xbeMod").size(16.0).strong().color(TEXT_PRIMARY));
+                                widgets::status_badge(ui, "CoC", ACCENT);
+                            });
+                            ui.label(RichText::new("Automation Studio").size(11.0).color(TEXT_MUTED));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let btn = egui::Button::new(
+                                RichText::new(icons::CARET_LEFT)
+                                    .size(14.0)
+                                    .color(TEXT_MUTED),
+                            )
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(6.0))
+                            .min_size(egui::vec2(24.0, 24.0));
+                            if ui
+                                .add(btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Collapse sidebar")
+                                .clicked()
+                            {
+                                self.sidebar_collapsed = true;
+                            }
+                        });
+                    });
+                }
 
-                ui.add_space(12.0);
+                ui.add_space(10.0);
                 let (drect, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
                 ui.painter().hline(drect.x_range(), drect.center().y, Stroke::new(1.0_f32, BORDER_SUBTLE));
-                ui.add_space(10.0);
+                ui.add_space(8.0);
 
                 let log_count = self.log_buffer.lock().unwrap().len();
-                for (i, item) in NAV.iter().enumerate() {
-                    if let Some(sec) = item.section {
-                        if i > 0 {
-                            ui.add_space(6.0);
-                        }
-                        ui.label(
-                            RichText::new(sec)
-                                .size(10.5)
-                                .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(2.0);
-                    }
-                    let attack_count = self
-                        .bot_telemetry
-                        .as_ref()
-                        .and_then(|arc| arc.lock().ok())
-                        .map(|t| t.attack_report.total_attacks)
-                        .filter(|&n| n > 0)
-                        .or_else(|| self.last_attack_report.as_ref().map(|r| r.total_attacks).filter(|&n| n > 0))
-                        .unwrap_or(0);
-                    let badge = if i == NAV_LOGS && log_count > 0 {
-                        Some(log_count.to_string())
-                    } else if i == NAV_ATTACK_REPORT && attack_count > 0 {
-                        Some(attack_count.to_string())
-                    } else {
-                        None
-                    };
-                    if widgets::nav_button(
-                        ui,
-                        item.icon,
-                        item.title,
-                        badge.as_deref(),
-                        self.active_tab == i,
-                    )
-                    .clicked()
-                    {
-                        self.active_tab = i;
-                    }
-                    ui.add_space(2.0);
-                }
+                let attack_count = self
+                    .bot_telemetry
+                    .as_ref()
+                    .and_then(|arc| arc.lock().ok())
+                    .map(|t| t.attack_report.total_attacks)
+                    .filter(|&n| n > 0)
+                    .or_else(|| self.last_attack_report.as_ref().map(|r| r.total_attacks).filter(|&n| n > 0))
+                    .unwrap_or(0);
 
-                // Bottom quick status box inside sidebar
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    egui::Frame::none()
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .rounding(Rounding::same(8.0))
-                        .inner_margin(Margin::symmetric(10.0, 8.0))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(icons::DEVICE_MOBILE)
-                                        .size(13.0)
-                                        .color(TEXT_MUTED),
-                                );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} #{}",
-                                        self.config.general.emulator,
-                                        if self.emu.instance.is_empty() {
-                                            "?"
-                                        } else {
-                                            &self.emu.instance
-                                        }
-                                    ))
-                                    .size(12.0)
-                                    .color(TEXT_PRIMARY),
-                                );
-                            });
-                            ui.label(
-                                RichText::new(format!("Mode: {}", self.config.general.background_mode))
-                                    .size(11.0)
-                                    .color(TEXT_MUTED),
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (i, item) in NAV.iter().enumerate() {
+                            if let Some(sec) = item.section {
+                                if i > 0 {
+                                    ui.add_space(6.0);
+                                    if self.sidebar_collapsed {
+                                        let (srect, _) = ui.allocate_exact_size(
+                                            egui::vec2(ui.available_width(), 1.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().hline(
+                                            srect.x_range(),
+                                            srect.center().y,
+                                            Stroke::new(1.0_f32, BORDER_SUBTLE),
+                                        );
+                                        ui.add_space(6.0);
+                                    }
+                                }
+                                if !self.sidebar_collapsed {
+                                    ui.label(
+                                        RichText::new(sec)
+                                            .size(10.5)
+                                            .strong()
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(2.0);
+                                }
+                            }
+                            let badge = if i == NAV_LOGS && log_count > 0 {
+                                Some(log_count.to_string())
+                            } else if i == NAV_ATTACK_REPORT && attack_count > 0 {
+                                Some(attack_count.to_string())
+                            } else {
+                                None
+                            };
+                            let mut resp = widgets::nav_button_ex(
+                                ui,
+                                item.icon,
+                                item.title,
+                                badge.as_deref(),
+                                self.active_tab == i,
+                                self.sidebar_collapsed,
                             );
-                        });
-                });
+                            if self.sidebar_collapsed {
+                                let tip = match badge.as_deref() {
+                                    Some(b) => format!("{} ({}) — {}", item.title, b, item.subtitle),
+                                    None => format!("{} — {}", item.title, item.subtitle),
+                                };
+                                resp = resp.on_hover_text(tip);
+                            }
+                            if resp.clicked() {
+                                self.active_tab = i;
+                            }
+                            ui.add_space(2.0);
+                        }
+                    });
             });
 
         // Compact 1-line status footer; full logs live in the Logs navbar tab.
@@ -1232,12 +1139,258 @@ impl eframe::App for ConfigApp {
 }
 
 impl ConfigApp {
+    fn poll_tray_events(&mut self, ctx: &egui::Context) {
+        let actions = self
+            .tray
+            .as_ref()
+            .map(|t| t.poll())
+            .unwrap_or_default();
+        for action in actions {
+            match action {
+                crate::tray::TrayAction::ShowWindow => {
+                    self.show_window = true;
+                    if let Some(t) = &self.tray {
+                        t.restore_window();
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::tray::TrayAction::HideWindow => {
+                    self.show_window = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    if let Some(t) = &self.tray {
+                        t.hide_window();
+                    }
+                }
+                crate::tray::TrayAction::ExitApp => {
+                    if self.running {
+                        self.stop_bot();
+                    }
+                    self.flush_window_state();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    fn render_header_actions(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if self.running {
+            if self.stopping {
+                ui.add_enabled(
+                    false,
+                    egui::Button::new(format!("{}  Stopping...", icons::STOP)),
+                );
+            } else {
+                if widgets::cta_button(ui, icons::STOP, "Stop Bot", DANGER_SOLID).clicked() {
+                    self.stop_bot();
+                }
+                let pause_clicked = if self.paused {
+                    widgets::cta_button(ui, icons::PLAY, "Resume", SUCCESS_SOLID).clicked()
+                } else {
+                    ui.button(format!("{}  Pause", icons::PAUSE)).clicked()
+                };
+                if pause_clicked {
+                    self.toggle_pause_bot();
+                }
+            }
+        } else if widgets::cta_button(ui, icons::PLAY, "Start Bot", SUCCESS_SOLID).clicked() {
+            self.start_bot();
+        }
+
+        let vis_label = if self.emu_hidden {
+            format!("{}  Show Emu", icons::EYE)
+        } else {
+            format!("{}  Hide Emu", icons::EYE_SLASH)
+        };
+        if ui
+            .button(vis_label)
+            .on_hover_text("Toggle MuMu window visibility")
+            .clicked()
+        {
+            self.toggle_emulator_visibility();
+        }
+
+        let min_tip = if self.tray.is_some() {
+            "Minimize to tray"
+        } else {
+            "Minimize window"
+        };
+        if ui
+            .button(RichText::new(icons::MINUS).color(TEXT_SECONDARY))
+            .on_hover_text(min_tip)
+            .clicked()
+        {
+            if let Some(t) = &self.tray {
+                self.show_window = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                t.hide_window();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+        }
+    }
+
+    fn render_header_instance_control(&mut self, ui: &mut egui::Ui) {
+        let locked = self.running || self.emu.pending;
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.label(RichText::new("Instance").size(12.5).color(TEXT_MUTED));
+            let inst_resp = ui.add(
+                egui::TextEdit::singleline(&mut self.emu.instance).desired_width(48.0),
+            );
+            if inst_resp.changed() {
+                self.sync_instance_to_config();
+            }
+        });
+    }
+
+    fn render_header_profile_controls(&mut self, ui: &mut egui::Ui, include_instance: bool) {
+        let locked = self.running || self.emu.pending;
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.label(RichText::new("Profile").size(12.5).color(TEXT_MUTED));
+            let names = self.profile_names();
+            let current = self
+                .profile
+                .as_ref()
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            let mut selected = current.clone();
+            egui::ComboBox::from_id_source("profile_sel")
+                .selected_text(if current.is_empty() {
+                    "<select>".into()
+                } else {
+                    current.clone()
+                })
+                .show_ui(ui, |ui| {
+                    for n in &names {
+                        ui.selectable_value(&mut selected, n.clone(), n);
+                    }
+                });
+            if selected != current && !selected.is_empty() {
+                self.reload_profile(&selected);
+            }
+
+            ui.menu_button(icons::PLUS, |ui| {
+                ui.set_min_width(220.0);
+                ui.label(
+                    RichText::new("Create New Profile")
+                        .size(12.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_profile_name)
+                            .desired_width(140.0)
+                            .hint_text("Profile name"),
+                    );
+                    let enter =
+                        resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button("Create").clicked() || enter {
+                        let name = self.new_profile_name.clone();
+                        match self.create_profile(&name) {
+                            Ok(()) => {
+                                self.new_profile_name.clear();
+                                ui.close_menu();
+                            }
+                            Err(e) => {
+                                let msg = format!("Create error: {}", e);
+                                self.add_log("ERROR", &msg);
+                                self.set_config_status(msg, true);
+                            }
+                        }
+                    }
+                });
+            })
+            .response
+            .on_hover_text("Create new profile");
+
+            if widgets::cta_button(ui, icons::FLOPPY_DISK, "Save", ACCENT).clicked() {
+                if let Err(e) = self.save_current_profile() {
+                    let msg = format!("Save error: {}", e);
+                    self.add_log("ERROR", &msg);
+                    self.set_config_status(msg, true);
+                }
+            }
+
+            if ui
+                .add_enabled(
+                    !current.is_empty(),
+                    egui::Button::new(format!("{}  Reload", icons::ARROWS_CLOCKWISE)),
+                )
+                .clicked()
+            {
+                self.reload_profile(&current);
+            }
+
+            if include_instance {
+                ui.separator();
+                ui.label(RichText::new("Instance").size(12.5).color(TEXT_MUTED));
+                let inst_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.emu.instance).desired_width(48.0),
+                );
+                if inst_resp.changed() {
+                    self.sync_instance_to_config();
+                }
+            }
+        });
+    }
+
+    fn render_header_status_pill(&self, ui: &mut egui::Ui, max_w: f32, row_h: f32) {
+        let (status_txt, color) = if self.config_status_err {
+            (self.config_status.clone(), DANGER)
+        } else if self.running && (self.stopping || self.paused) {
+            let txt = if self.config_status.is_empty() {
+                if self.stopping {
+                    "Bot is Stopping...".to_string()
+                } else {
+                    "Bot is Paused".to_string()
+                }
+            } else {
+                self.config_status.clone()
+            };
+            (txt, WARNING)
+        } else if self.running {
+            let txt = if self.config_status.is_empty() {
+                "Bot is Running".to_string()
+            } else {
+                self.config_status.clone()
+            };
+            (txt, SUCCESS)
+        } else if !self.config_status.is_empty() {
+            (self.config_status.clone(), SUCCESS)
+        } else {
+            ("Idle".to_string(), TEXT_MUTED)
+        };
+        ui.allocate_ui_with_layout(
+            egui::vec2(max_w, row_h),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                egui::Frame::none()
+                    .fill(color.linear_multiply(0.16))
+                    .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.45)))
+                    .rounding(Rounding::same(6.0))
+                    .inner_margin(Margin::symmetric(8.0, 3.0))
+                    .show(ui, |ui| {
+                        ui.set_max_width((max_w - 18.0).max(0.0));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&status_txt).size(11.5).color(color),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&status_txt);
+                    });
+            },
+        );
+    }
+
     fn track_window_state(&mut self, ctx: &egui::Context) {
         let (outer, inner, minimized) = ctx.input(|i| {
             let vp = i.viewport();
             (vp.outer_rect, vp.inner_rect, vp.minimized.unwrap_or(false))
         });
-        if minimized {
+        if minimized || !self.show_window {
             return;
         }
         let (Some(outer), Some(inner)) = (outer, inner) else {
@@ -1449,49 +1602,52 @@ impl ConfigApp {
         };
 
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-            // Top KPI strip
-            ui.columns(4, |cols| {
-                widgets::kpi_tile(
-                    &mut cols[0],
-                    icons::USER,
-                    "Profile & Instance",
-                    &format!("{} (#{})", profile_display, inst),
-                    ACCENT_HOVER,
-                );
-                widgets::kpi_tile(
-                    &mut cols[1],
-                    icons::ARROWS_CLOCKWISE,
-                    "Account Rotation",
-                    &account_kpi,
-                    INFO,
-                );
-                widgets::kpi_tile(
-                    &mut cols[2],
-                    icons::CLOCK,
-                    "Current Step",
-                    &step_kpi,
-                    WARNING,
-                );
-                widgets::kpi_tile(
-                    &mut cols[3],
-                    icons::ROBOT,
-                    "Bot State",
-                    if running && paused {
-                        "Paused"
-                    } else if running {
-                        "Running"
-                    } else {
-                        "Idle"
+            // Top KPI strip (4 -> 2 -> 1)
+            let state_label = if running && paused {
+                "Paused"
+            } else if running {
+                "Running"
+            } else {
+                "Idle"
+            };
+            let state_accent = if running && paused {
+                WARNING
+            } else if running {
+                SUCCESS
+            } else {
+                TEXT_MUTED
+            };
+            widgets::responsive_kpi_strip(
+                ui,
+                180.0,
+                &[4, 2, 1],
+                &[
+                    widgets::KpiItem {
+                        icon: icons::USER,
+                        label: "Profile & Instance",
+                        value: format!("{} (#{})", profile_display, inst),
+                        accent: ACCENT_HOVER,
                     },
-                    if running && paused {
-                        WARNING
-                    } else if running {
-                        SUCCESS
-                    } else {
-                        TEXT_MUTED
+                    widgets::KpiItem {
+                        icon: icons::ARROWS_CLOCKWISE,
+                        label: "Account Rotation",
+                        value: account_kpi.clone(),
+                        accent: INFO,
                     },
-                );
-            });
+                    widgets::KpiItem {
+                        icon: icons::CLOCK,
+                        label: "Current Step",
+                        value: step_kpi.clone(),
+                        accent: WARNING,
+                    },
+                    widgets::KpiItem {
+                        icon: icons::ROBOT,
+                        label: "Bot State",
+                        value: state_label.to_string(),
+                        accent: state_accent,
+                    },
+                ],
+            );
 
             ui.add_space(10.0);
 
@@ -1505,191 +1661,198 @@ impl ConfigApp {
                 Some(r) if r.total_builders > 0 => format!("{}/{}", r.free_builders, r.total_builders),
                 _ => "-".to_string(),
             };
-            ui.columns(5, |cols| {
-                widgets::kpi_tile(
-                    &mut cols[0],
-                    icons::HAMMER,
-                    "Builders Free",
-                    &builders_txt,
-                    TEXT_PRIMARY,
-                );
-                widgets::kpi_tile(
-                    &mut cols[1],
-                    icons::COINS,
-                    "Gold",
-                    &fmt_res(vr.as_ref().map(|r| r.gold)),
-                    WARNING,
-                );
-                widgets::kpi_tile(
-                    &mut cols[2],
-                    icons::COINS,
-                    "Elixir",
-                    &fmt_res(vr.as_ref().map(|r| r.elixir)),
-                    ACCENT_HOVER,
-                );
-                widgets::kpi_tile(
-                    &mut cols[3],
-                    icons::COINS,
-                    "Dark Elixir",
-                    &fmt_res(vr.as_ref().map(|r| r.dark)),
-                    INFO,
-                );
-                widgets::kpi_tile(
-                    &mut cols[4],
-                    icons::SPARKLE,
-                    "Gems",
-                    &fmt_res(vr.as_ref().map(|r| r.gems)),
-                    SUCCESS,
-                );
-            });
+            // Resource KPI strip (5 -> 3 -> 2 -> 1)
+            widgets::responsive_kpi_strip(
+                ui,
+                130.0,
+                &[5, 3, 2, 1],
+                &[
+                    widgets::KpiItem {
+                        icon: icons::HAMMER,
+                        label: "Builders Free",
+                        value: builders_txt,
+                        accent: TEXT_PRIMARY,
+                    },
+                    widgets::KpiItem {
+                        icon: icons::COINS,
+                        label: "Gold",
+                        value: fmt_res(vr.as_ref().map(|r| r.gold)),
+                        accent: WARNING,
+                    },
+                    widgets::KpiItem {
+                        icon: icons::COINS,
+                        label: "Elixir",
+                        value: fmt_res(vr.as_ref().map(|r| r.elixir)),
+                        accent: ACCENT_HOVER,
+                    },
+                    widgets::KpiItem {
+                        icon: icons::COINS,
+                        label: "Dark Elixir",
+                        value: fmt_res(vr.as_ref().map(|r| r.dark)),
+                        accent: INFO,
+                    },
+                    widgets::KpiItem {
+                        icon: icons::SPARKLE,
+                        label: "Gems",
+                        value: fmt_res(vr.as_ref().map(|r| r.gems)),
+                        accent: SUCCESS,
+                    },
+                ],
+            );
 
             ui.add_space(12.0);
 
-            // 2-column main cards
-            ui.columns(2, |cols| {
-                self.card_with_icon(
-                    &mut cols[0],
-                    icons::CPU,
-                    "Transport & Runtime",
-                    Some("Active paths & rotation"),
-                    |s, ui| {
-                        let status = s.emu.status.clone();
-                        let upgrade_on = s.config.upgrade.enabled;
-                        let active_slot = telemetry.as_ref().and_then(|t| t.0);
-                        let th = live_th
-                            .or_else(|| active_slot.and_then(|sl| s.config.general.account_th(sl)))
-                            .or_else(|| {
-                                if s.config.general.switch_accounts.len() > 1 {
-                                    s.config
-                                        .general
-                                        .start_account
-                                        .and_then(|sl| s.config.general.account_th(sl))
+            // Responsive 2-column -> 1-column main cards
+            widgets::responsive_columns_2_or_1(
+                ui,
+                self,
+                370.0,
+                |s, ui| {
+                    s.card_with_icon(
+                        ui,
+                        icons::CPU,
+                        "Transport & Runtime",
+                        Some("Active paths & rotation"),
+                        |s, ui| {
+                            let status = s.emu.status.clone();
+                            let upgrade_on = s.config.upgrade.enabled;
+                            let active_slot = telemetry.as_ref().and_then(|t| t.0);
+                            let th = live_th
+                                .or_else(|| active_slot.and_then(|sl| s.config.general.account_th(sl)))
+                                .or_else(|| {
+                                    if s.config.general.switch_accounts.len() > 1 {
+                                        s.config
+                                            .general
+                                            .start_account
+                                            .and_then(|sl| s.config.general.account_th(sl))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or_else(|| {
+                                    if s.config.general.switch_accounts.len() <= 1 {
+                                        s.config.upgrade.town_hall_level
+                                    } else {
+                                        0
+                                    }
+                                });
+                            let th_desc = if th > 0 {
+                                let max_w = xbemod_core::village::townhall::max_wall_for_th(th);
+                                if max_w > 0 {
+                                    format!("TH{} (max wall Lv.{})", th, max_w)
                                 } else {
-                                    None
+                                    format!("TH{}", th)
                                 }
-                            })
-                            .unwrap_or_else(|| {
-                                if s.config.general.switch_accounts.len() <= 1 {
-                                    s.config.upgrade.town_hall_level
-                                } else {
-                                    0
-                                }
-                            });
-                        let th_desc = if th > 0 {
-                            let max_w = xbemod_core::village::townhall::max_wall_for_th(th);
-                            if max_w > 0 {
-                                format!("TH{} (max wall Lv.{})", th, max_w)
                             } else {
-                                format!("TH{}", th)
-                            }
-                        } else {
-                            "Auto-detect (belum terbaca)".to_string()
-                        };
-                        egui::Grid::new("dash_transport_grid")
-                            .num_columns(2)
-                            .spacing([18.0, 6.0])
-                            .show(ui, |ui| {
-                                widgets::kv_row(ui, "Emulator", &format!("{} #{}", emulator, inst));
-                                widgets::kv_row(ui, "ADB Endpoint", &adb_endpoint);
-                                widgets::kv_row(ui, "Capture Path", &capture_desc);
-                                widgets::kv_row(ui, "Touch / Click", touch_desc);
-                                widgets::kv_row(ui, "Multi-Account", &rotation_desc);
-                                widgets::kv_row(ui, "Town Hall", &th_desc);
-                                widgets::kv_row(
-                                    ui,
-                                    "Auto-Upgrade",
-                                    if upgrade_on { "Enabled" } else { "Disabled" },
-                                );
-                                widgets::kv_row(
-                                    ui,
-                                    "Status",
-                                    if status.is_empty() { "Ready" } else { &status },
-                                );
-                            });
-                    },
-                );
-
-                self.card_with_icon(
-                    &mut cols[1],
-                    icons::MONITOR,
-                    "Live Emulator Preview",
-                    Some("Passive 5s throttled"),
-                    |s, ui| {
-                        let avail_w = ui.available_width().min(360.0);
-                        let preview_h = avail_w * (225.0 / 320.0);
-                        if let Some(tex) = &s.preview_texture {
-                            ui.add(
-                                egui::Image::new((tex.id(), egui::vec2(avail_w, preview_h)))
-                                    .rounding(Rounding::same(6.0)),
-                            );
-                        } else {
-                            egui::Frame::none()
-                                .fill(BG_INPUT)
-                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .rounding(Rounding::same(6.0))
+                                "Auto-detect (belum terbaca)".to_string()
+                            };
+                            egui::Grid::new("dash_transport_grid")
+                                .num_columns(2)
+                                .spacing([18.0, 6.0])
                                 .show(ui, |ui| {
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(avail_w, preview_h),
-                                        egui::Layout::centered_and_justified(
-                                            egui::Direction::TopDown,
-                                        ),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(
-                                                    "No preview yet.\nStart bot or click Snapshot.",
-                                                )
-                                                .size(12.0)
-                                                .color(TEXT_MUTED),
-                                            );
-                                        },
+                                    widgets::kv_row(ui, "Emulator", &format!("{} #{}", emulator, inst));
+                                    widgets::kv_row(ui, "ADB Endpoint", &adb_endpoint);
+                                    widgets::kv_row(ui, "Capture Path", &capture_desc);
+                                    widgets::kv_row(ui, "Touch / Click", touch_desc);
+                                    widgets::kv_row(ui, "Multi-Account", &rotation_desc);
+                                    widgets::kv_row(ui, "Town Hall", &th_desc);
+                                    widgets::kv_row(
+                                        ui,
+                                        "Auto-Upgrade",
+                                        if upgrade_on { "Enabled" } else { "Disabled" },
+                                    );
+                                    widgets::kv_row(
+                                        ui,
+                                        "Status",
+                                        if status.is_empty() { "Ready" } else { &status },
                                     );
                                 });
-                        }
-
-                        ui.add_space(10.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .add_enabled(
-                                    !s.running,
-                                    egui::Button::new(format!("{}  Snapshot", icons::SCAN)),
-                                )
-                                .on_hover_text("Capture one preview frame while idle")
-                                .clicked()
-                            {
-                                s.refresh_idle_preview();
-                            }
-
-                            let vis_label = if s.emu_hidden {
-                                format!("{}  Show Emu", icons::EYE)
+                        },
+                    );
+                },
+                |s, ui| {
+                    s.card_with_icon(
+                        ui,
+                        icons::MONITOR,
+                        "Live Emulator Preview",
+                        Some("Passive 5s throttled"),
+                        |s, ui| {
+                            let avail_w = ui.available_width().min(360.0);
+                            let preview_h = avail_w * (225.0 / 320.0);
+                            if let Some(tex) = &s.preview_texture {
+                                ui.add(
+                                    egui::Image::new((tex.id(), egui::vec2(avail_w, preview_h)))
+                                        .rounding(Rounding::same(6.0)),
+                                );
                             } else {
-                                format!("{}  Hide Emu", icons::EYE_SLASH)
-                            };
-                            if ui.button(vis_label).clicked() {
-                                s.toggle_emulator_visibility();
+                                egui::Frame::none()
+                                    .fill(BG_INPUT)
+                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .rounding(Rounding::same(6.0))
+                                    .show(ui, |ui| {
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(avail_w, preview_h),
+                                            egui::Layout::centered_and_justified(
+                                                egui::Direction::TopDown,
+                                            ),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(
+                                                        "No preview yet.\nStart bot or click Snapshot.",
+                                                    )
+                                                    .size(12.0)
+                                                    .color(TEXT_MUTED),
+                                                );
+                                            },
+                                        );
+                                    });
                             }
 
-                            if ui
-                                .button(format!("{}  Emulator", icons::WRENCH))
-                                .clicked()
-                            {
-                                s.active_tab = NAV_EMULATOR;
-                            }
-                            if ui
-                                .button(format!("{}  Logs", icons::TERMINAL_WINDOW))
-                                .clicked()
-                            {
-                                s.active_tab = NAV_LOGS;
-                            }
-                            if ui
-                                .button(format!("{}  Report", icons::COINS))
-                                .clicked()
-                            {
-                                s.active_tab = NAV_ATTACK_REPORT;
-                            }
-                        });
-                    },
-                );
-            });
+                            ui.add_space(10.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        !s.running,
+                                        egui::Button::new(format!("{}  Snapshot", icons::SCAN)),
+                                    )
+                                    .on_hover_text("Capture one preview frame while idle")
+                                    .clicked()
+                                {
+                                    s.refresh_idle_preview();
+                                }
+
+                                let vis_label = if s.emu_hidden {
+                                    format!("{}  Show Emu", icons::EYE)
+                                } else {
+                                    format!("{}  Hide Emu", icons::EYE_SLASH)
+                                };
+                                if ui.button(vis_label).clicked() {
+                                    s.toggle_emulator_visibility();
+                                }
+
+                                if ui
+                                    .button(format!("{}  Emulator", icons::WRENCH))
+                                    .clicked()
+                                {
+                                    s.active_tab = NAV_EMULATOR;
+                                }
+                                if ui
+                                    .button(format!("{}  Logs", icons::TERMINAL_WINDOW))
+                                    .clicked()
+                                {
+                                    s.active_tab = NAV_LOGS;
+                                }
+                                if ui
+                                    .button(format!("{}  Report", icons::COINS))
+                                    .clicked()
+                                {
+                                    s.active_tab = NAV_ATTACK_REPORT;
+                                }
+                            });
+                        },
+                    );
+                },
+            );
         });
     }
 
@@ -1711,59 +1874,61 @@ impl ConfigApp {
         let (rg, re, rd) = rep.hourly_rates(elapsed);
         let losses = rep.total_attacks.saturating_sub(rep.total_wins);
 
-        ui.columns(4, |cols| {
-            widgets::kpi_tile(
-                &mut cols[0],
-                icons::COINS,
-                "Gold Looted",
-                &format!(
-                    "+{} ({}/h)",
-                    xbemod_core::attack::report::format_res_short(rep.total_gold),
-                    xbemod_core::attack::report::format_res_short(rg)
-                ),
-                WARNING,
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            widgets::responsive_kpi_strip(
+                ui,
+                195.0,
+                &[4, 2, 1],
+                &[
+                    widgets::KpiItem {
+                        icon: icons::COINS,
+                        label: "Gold Looted",
+                        value: format!(
+                            "+{} ({}/h)",
+                            xbemod_core::attack::report::format_res_short(rep.total_gold),
+                            xbemod_core::attack::report::format_res_short(rg)
+                        ),
+                        accent: WARNING,
+                    },
+                    widgets::KpiItem {
+                        icon: icons::COINS,
+                        label: "Elixir Looted",
+                        value: format!(
+                            "+{} ({}/h)",
+                            xbemod_core::attack::report::format_res_short(rep.total_elixir),
+                            xbemod_core::attack::report::format_res_short(re)
+                        ),
+                        accent: ACCENT_HOVER,
+                    },
+                    widgets::KpiItem {
+                        icon: icons::COINS,
+                        label: "Dark Elixir Looted",
+                        value: format!(
+                            "+{} ({}/h)",
+                            xbemod_core::attack::report::format_res_short(rep.total_dark),
+                            xbemod_core::attack::report::format_res_short(rd)
+                        ),
+                        accent: INFO,
+                    },
+                    widgets::KpiItem {
+                        icon: icons::SWORD,
+                        label: "Raids & Efficiency",
+                        value: format!(
+                            "{} atk ({}W/{}L) | {:.1}* {:.0}%",
+                            rep.total_attacks,
+                            rep.total_wins,
+                            losses,
+                            rep.avg_stars(),
+                            rep.avg_pct()
+                        ),
+                        accent: SUCCESS,
+                    },
+                ],
             );
-            widgets::kpi_tile(
-                &mut cols[1],
-                icons::COINS,
-                "Elixir Looted",
-                &format!(
-                    "+{} ({}/h)",
-                    xbemod_core::attack::report::format_res_short(rep.total_elixir),
-                    xbemod_core::attack::report::format_res_short(re)
-                ),
-                ACCENT_HOVER,
-            );
-            widgets::kpi_tile(
-                &mut cols[2],
-                icons::COINS,
-                "Dark Elixir Looted",
-                &format!(
-                    "+{} ({}/h)",
-                    xbemod_core::attack::report::format_res_short(rep.total_dark),
-                    xbemod_core::attack::report::format_res_short(rd)
-                ),
-                INFO,
-            );
-            widgets::kpi_tile(
-                &mut cols[3],
-                icons::SWORD,
-                "Raids & Efficiency",
-                &format!(
-                    "{} atk ({}W/{}L) | {:.1}* {:.0}%",
-                    rep.total_attacks,
-                    rep.total_wins,
-                    losses,
-                    rep.avg_stars(),
-                    rep.avg_pct()
-                ),
-                SUCCESS,
-            );
-        });
 
-        ui.add_space(10.0);
+            ui.add_space(10.0);
 
-        self.card_with_icon(
+            self.card_with_icon(
             ui,
             icons::COINS,
             "Attack Log & Session Breakdown",
@@ -1891,6 +2056,7 @@ impl ConfigApp {
                     });
             },
         );
+        });
     }
 
     fn village_tab(&mut self, ui: &mut egui::Ui) {
@@ -4364,8 +4530,10 @@ mod tests {
             emu_hidden: false,
             log_buffer: global_log_buffer(),
             show_window: true,
+            tray: None,
             emu,
             bot_control: None,
+            sidebar_collapsed: false,
             log_collapsed: false,
             log_filter: String::new(),
             log_show_info: true,

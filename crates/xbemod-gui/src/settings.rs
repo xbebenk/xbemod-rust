@@ -86,12 +86,19 @@ impl ConfigApp {
         self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-                ui.columns(2, |cols| {
-                    self.card_upgrade_core(&mut cols[0]);
-                    self.card_upgrade_reserves(&mut cols[1]);
-                    self.card_upgrade_walls(&mut cols[1]);
-                    self.card_upgrade_lab_pets(&mut cols[1]);
-                });
+                widgets::responsive_columns_2_or_1(
+                    ui,
+                    self,
+                    380.0,
+                    |s, ui| {
+                        s.card_upgrade_core(ui);
+                    },
+                    |s, ui| {
+                        s.card_upgrade_reserves(ui);
+                        s.card_upgrade_walls(ui);
+                        s.card_upgrade_lab_pets(ui);
+                    },
+                );
             });
         });
     }
@@ -232,7 +239,7 @@ impl ConfigApp {
                 });
                 ui.add_space(4.0);
                 ui.add_enabled_ui(false, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.upgrade.use_hero_books,
@@ -262,7 +269,7 @@ impl ConfigApp {
                     .entry("ignored_upgrades_picker".to_string())
                     .or_insert_with(|| "Mortar".to_string());
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_source("ignored_building_picker")
                         .selected_text(picker.as_str())
                         .show_ui(ui, |ui| {
@@ -534,14 +541,20 @@ impl ConfigApp {
         self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-                ui.columns(2, |cols| {
-                    self.card_halt_attack(&mut cols[0]);
-                    self.card_strategy_army(&mut cols[1]);
-                });
-                ui.columns(2, |cols| {
-                    self.card_search_filters(&mut cols[0]);
-                    self.card_end_battle(&mut cols[1]);
-                });
+                widgets::responsive_columns_2_or_1(
+                    ui,
+                    self,
+                    380.0,
+                    |s, ui| s.card_halt_attack(ui),
+                    |s, ui| s.card_strategy_army(ui),
+                );
+                widgets::responsive_columns_2_or_1(
+                    ui,
+                    self,
+                    380.0,
+                    |s, ui| s.card_search_filters(ui),
+                    |s, ui| s.card_end_battle(ui),
+                );
             });
         });
     }
@@ -551,10 +564,13 @@ impl ConfigApp {
         self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-                ui.columns(2, |cols| {
-                    self.card_request_cc(&mut cols[0]);
-                    self.card_donate_cc(&mut cols[1]);
-                });
+                widgets::responsive_columns_2_or_1(
+                    ui,
+                    self,
+                    360.0,
+                    |s, ui| s.card_request_cc(ui),
+                    |s, ui| s.card_donate_cc(ui),
+                );
             });
         });
     }
@@ -564,32 +580,20 @@ impl ConfigApp {
         self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
-                let avail = ui.available_width().max(320.0);
-                let gap = ui.spacing().item_spacing.x;
-                let left_w = ((avail - gap) * 0.40).floor();
-                let right_w = (avail - gap - left_w).max(160.0);
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(left_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(left_w);
-                            self.card_general_identity(ui);
-                            self.card_capture_touch(ui);
-                            self.card_path_overrides(ui);
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(right_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(right_w);
-                            self.card_multi_account(ui);
-                            ui.add_space(10.0);
-                            self.card_shared_prefs(ui);
-                        },
-                    );
-                });
+                widgets::responsive_columns_2_or_1(
+                    ui,
+                    self,
+                    380.0,
+                    |s, ui| {
+                        s.card_general_identity(ui);
+                        s.card_capture_touch(ui);
+                        s.card_path_overrides(ui);
+                    },
+                    |s, ui| {
+                        s.card_multi_account(ui);
+                        s.card_shared_prefs(ui);
+                    },
+                );
             });
         });
     }
@@ -598,11 +602,22 @@ impl ConfigApp {
         let locked = self.running;
         self.lock_notice_if_running(ui);
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-            ui.add_enabled_ui(!locked, |ui| {
-                self.settings_notify(ui);
-                self.settings_advanced(ui);
-            });
-            self.settings_adb_tools(ui);
+            widgets::responsive_columns_2_or_1(
+                ui,
+                self,
+                380.0,
+                |s, ui| {
+                    ui.add_enabled_ui(!locked, |ui| {
+                        s.settings_notify(ui);
+                    });
+                },
+                |s, ui| {
+                    ui.add_enabled_ui(!locked, |ui| {
+                        s.settings_advanced(ui);
+                    });
+                    s.settings_adb_tools(ui);
+                },
+            );
         });
     }
 
@@ -1569,6 +1584,7 @@ impl ConfigApp {
             "Notification Channels (Optional)",
             Some("Discord, Telegram & Pushbullet"),
             |s, ui| {
+                let w = (ui.available_width() - 155.0).clamp(140.0, 340.0);
                 egui::Grid::new("settings_notify_grid")
                     .num_columns(2)
                     .spacing([18.0, 8.0])
@@ -1576,7 +1592,7 @@ impl ConfigApp {
                         ui.label(RichText::new("Discord Webhook").color(TEXT_SECONDARY));
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.notify.discord_webhook)
-                                .desired_width(340.0)
+                                .desired_width(w)
                                 .hint_text("https://discord.com/api/webhooks/..."),
                         );
                         ui.end_row();
@@ -1584,7 +1600,7 @@ impl ConfigApp {
                         ui.label(RichText::new("Telegram Bot Token").color(TEXT_SECONDARY));
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.notify.telegram_bot_token)
-                                .desired_width(340.0)
+                                .desired_width(w)
                                 .hint_text("123456:ABC-DEF..."),
                         );
                         ui.end_row();
@@ -1592,7 +1608,7 @@ impl ConfigApp {
                         ui.label(RichText::new("Telegram Chat ID").color(TEXT_SECONDARY));
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.notify.telegram_chat_id)
-                                .desired_width(220.0)
+                                .desired_width(w.min(220.0))
                                 .hint_text("-100..."),
                         );
                         ui.end_row();
@@ -1600,7 +1616,7 @@ impl ConfigApp {
                         ui.label(RichText::new("Pushbullet Token").color(TEXT_SECONDARY));
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.notify.pushbullet_token)
-                                .desired_width(340.0)
+                                .desired_width(w)
                                 .hint_text("o.xxxxxxxx"),
                         );
                         ui.end_row();

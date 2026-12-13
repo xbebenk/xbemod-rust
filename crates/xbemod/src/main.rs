@@ -869,7 +869,10 @@ fn run_gui(profile_name: String, profiles_dir: PathBuf) -> Result<()> {
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1150.0, 900.0])
-        .with_min_inner_size([800.0, 600.0]);
+        .with_min_inner_size([560.0, 480.0]);
+    if let Some(icon) = xbemod_gui::load_app_icon_data() {
+        viewport = viewport.with_icon(icon);
+    }
     if let Some(ws) = xbemod_gui::load_window_state() {
         viewport = viewport
             .with_position([ws.x, ws.y])

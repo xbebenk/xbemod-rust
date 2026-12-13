@@ -54,16 +54,85 @@ pub fn kpi_tile(ui: &mut egui::Ui, icon: &str, label: &str, value: &str, accent:
         .inner_margin(Margin::symmetric(14.0, 11.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.set_min_height(46.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon).size(14.0).color(accent));
-                ui.label(RichText::new(label).size(11.5).color(TEXT_MUTED));
+                ui.add(egui::Label::new(RichText::new(label).size(11.5).color(TEXT_MUTED)).truncate());
             });
             ui.add_space(4.0);
             ui.add(
                 egui::Label::new(RichText::new(value).size(15.5).strong().color(TEXT_PRIMARY))
                     .truncate(),
-            );
+            )
+            .on_hover_text(value);
         });
+}
+
+/// Data item for `responsive_kpi_strip`.
+pub struct KpiItem<'a> {
+    pub icon: &'a str,
+    pub label: &'a str,
+    pub value: String,
+    pub accent: Color32,
+}
+
+/// Render KPI tiles in a responsive multi-column strip (`allowed_cols` sorted descending, e.g. `&[4, 2, 1]`).
+pub fn responsive_kpi_strip(
+    ui: &mut egui::Ui,
+    min_tile_width: f32,
+    allowed_cols: &[usize],
+    items: &[KpiItem<'_>],
+) {
+    let avail = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let cols_count = allowed_cols
+        .iter()
+        .copied()
+        .find(|&n| n <= 1 || avail >= (n as f32) * min_tile_width + ((n - 1) as f32) * gap)
+        .unwrap_or(1)
+        .max(1);
+
+    if cols_count == 1 {
+        for (idx, it) in items.iter().enumerate() {
+            if idx > 0 {
+                ui.add_space(6.0);
+            }
+            kpi_tile(ui, it.icon, it.label, &it.value, it.accent);
+        }
+        return;
+    }
+
+    for (row_idx, chunk) in items.chunks(cols_count).enumerate() {
+        if row_idx > 0 {
+            ui.add_space(8.0);
+        }
+        ui.columns(cols_count, |cols| {
+            for (c_idx, it) in chunk.iter().enumerate() {
+                kpi_tile(&mut cols[c_idx], it.icon, it.label, &it.value, it.accent);
+            }
+        });
+    }
+}
+
+/// Render 2 equal 50/50 columns when `available_width >= min_col_width * 2 + gap`,
+/// automatically stacking into 1 full-width column on narrower windows.
+pub fn responsive_columns_2_or_1<T>(
+    ui: &mut egui::Ui,
+    ctx: &mut T,
+    min_col_width: f32,
+    left: impl FnOnce(&mut T, &mut egui::Ui),
+    right: impl FnOnce(&mut T, &mut egui::Ui),
+) {
+    let gap = ui.spacing().item_spacing.x;
+    if ui.available_width() >= min_col_width * 2.0 + gap {
+        ui.columns(2, |cols| {
+            left(ctx, &mut cols[0]);
+            right(ctx, &mut cols[1]);
+        });
+    } else {
+        left(ctx, ui);
+        right(ctx, ui);
+    }
 }
 
 /// Full-width sidebar navigation button with active indicator bar and optional count badge.
@@ -73,6 +142,18 @@ pub fn nav_button(
     label: &str,
     badge: Option<&str>,
     selected: bool,
+) -> egui::Response {
+    nav_button_ex(ui, icon, label, badge, selected, false)
+}
+
+/// Sidebar navigation button supporting expanded and icon-only collapsed modes.
+pub fn nav_button_ex(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    badge: Option<&str>,
+    selected: bool,
+    collapsed: bool,
 ) -> egui::Response {
     let desired = Vec2::new(ui.available_width(), 36.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
@@ -118,52 +199,67 @@ pub fn nav_button(
 
         let icon_galley = ui.painter().layout_no_wrap(
             icon.to_string(),
-            egui::FontId::proportional(15.0),
+            egui::FontId::proportional(if collapsed { 17.0 } else { 15.0 }),
             icon_color,
         );
+        let icon_x = if collapsed {
+            rect.center().x - icon_galley.size().x * 0.5
+        } else {
+            rect.left() + 14.0
+        };
         ui.painter().galley(
-            egui::pos2(rect.left() + 14.0, rect.center().y - icon_galley.size().y * 0.5),
+            egui::pos2(icon_x, rect.center().y - icon_galley.size().y * 0.5),
             icon_galley,
             icon_color,
         );
 
-        let text_galley = ui.painter().layout_no_wrap(
-            label.to_string(),
-            egui::FontId::proportional(13.5),
-            text_color,
-        );
-        ui.painter().galley(
-            egui::pos2(rect.left() + 38.0, rect.center().y - text_galley.size().y * 0.5),
-            text_galley,
-            text_color,
-        );
-
-        if let Some(b) = badge {
-            let badge_galley = ui.painter().layout_no_wrap(
-                b.to_string(),
-                egui::FontId::proportional(11.0),
-                if selected { TEXT_PRIMARY } else { TEXT_SECONDARY },
+        if collapsed {
+            if badge.is_some() {
+                ui.painter().circle_filled(
+                    egui::pos2(rect.right() - 7.0, rect.top() + 8.0),
+                    3.5,
+                    if selected { ACCENT_HOVER } else { INFO },
+                );
+            }
+        } else {
+            let text_galley = ui.painter().layout_no_wrap(
+                label.to_string(),
+                egui::FontId::proportional(13.5),
+                text_color,
             );
-            let bw = (badge_galley.size().x + 12.0).max(22.0);
-            let bh = 18.0;
-            let brect = egui::Rect::from_center_size(
-                egui::pos2(rect.right() - bw * 0.5 - 8.0, rect.center().y),
-                Vec2::new(bw, bh),
-            );
-            let bfill = if selected {
-                ACCENT.linear_multiply(0.35)
-            } else {
-                BG_CONTROL
-            };
-            ui.painter().rect_filled(brect, Rounding::same(9.0), bfill);
             ui.painter().galley(
-                egui::pos2(
-                    brect.center().x - badge_galley.size().x * 0.5,
-                    brect.center().y - badge_galley.size().y * 0.5,
-                ),
-                badge_galley,
-                TEXT_PRIMARY,
+                egui::pos2(rect.left() + 38.0, rect.center().y - text_galley.size().y * 0.5),
+                text_galley,
+                text_color,
             );
+
+            if let Some(b) = badge {
+                let badge_galley = ui.painter().layout_no_wrap(
+                    b.to_string(),
+                    egui::FontId::proportional(11.0),
+                    if selected { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                );
+                let bw = (badge_galley.size().x + 12.0).max(22.0);
+                let bh = 18.0;
+                let brect = egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - bw * 0.5 - 8.0, rect.center().y),
+                    Vec2::new(bw, bh),
+                );
+                let bfill = if selected {
+                    ACCENT.linear_multiply(0.35)
+                } else {
+                    BG_CONTROL
+                };
+                ui.painter().rect_filled(brect, Rounding::same(9.0), bfill);
+                ui.painter().galley(
+                    egui::pos2(
+                        brect.center().x - badge_galley.size().x * 0.5,
+                        brect.center().y - badge_galley.size().y * 0.5,
+                    ),
+                    badge_galley,
+                    TEXT_PRIMARY,
+                );
+            }
         }
     }
 
@@ -313,9 +409,11 @@ pub fn optional_string_edit(
     let mut text = value.clone().unwrap_or_default();
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).color(TEXT_SECONDARY));
+        let clear_reserve = if value.is_some() { 32.0 } else { 4.0 };
+        let w = (ui.available_width() - clear_reserve).clamp(80.0, 260.0);
         let resp = ui.add(
             egui::TextEdit::singleline(&mut text)
-                .desired_width((ui.available_width() - 36.0).clamp(120.0, 260.0))
+                .desired_width(w)
                 .hint_text(hint),
         );
         if resp.changed() {
@@ -345,9 +443,11 @@ pub fn optional_path_edit(
         .unwrap_or_default();
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).color(TEXT_SECONDARY));
+        let clear_reserve = if value.is_some() { 32.0 } else { 4.0 };
+        let w = (ui.available_width() - clear_reserve).clamp(80.0, 260.0);
         let resp = ui.add(
             egui::TextEdit::singleline(&mut text)
-                .desired_width((ui.available_width() - 36.0).clamp(120.0, 260.0))
+                .desired_width(w)
                 .hint_text(hint),
         );
         if resp.changed() {
@@ -394,7 +494,8 @@ pub fn string_list_editor(
                             .size(11.5)
                             .color(TEXT_MUTED),
                     );
-                    ui.add(egui::TextEdit::singleline(item).desired_width(220.0));
+                    let row_w = (ui.available_width() - 96.0).clamp(100.0, 220.0);
+                    ui.add(egui::TextEdit::singleline(item).desired_width(row_w));
                     if ui
                         .add_enabled(i > 0, egui::Button::new(icons::ARROW_UP))
                         .on_hover_text("Move up")
@@ -433,9 +534,10 @@ pub fn string_list_editor(
     let draft = drafts.entry(id.to_string()).or_default();
     ui.push_id((id, "add"), |ui| {
         ui.horizontal(|ui| {
+            let draft_w = (ui.available_width() - 72.0).clamp(110.0, 220.0);
             let resp = ui.add(
                 egui::TextEdit::singleline(draft)
-                    .desired_width(220.0)
+                    .desired_width(draft_w)
                     .hint_text(hint),
             );
             let enter = resp.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));

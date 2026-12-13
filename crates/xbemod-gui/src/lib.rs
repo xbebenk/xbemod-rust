@@ -6,10 +6,19 @@
 pub mod app;
 pub mod settings;
 pub mod theme;
+pub mod tray;
 pub mod widgets;
 
 pub use app::{global_log_buffer, push_global_log, set_log_level_handler, ConfigApp, LogEntry};
 pub use theme::apply_modern_theme;
+
+/// Embedded 256x256 application icon PNG.
+pub const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app_icon.png");
+
+/// Decode embedded app icon for eframe/egui `ViewportBuilder::with_icon`.
+pub fn load_app_icon_data() -> Option<eframe::egui::IconData> {
+    eframe::icon_data::from_png_bytes(APP_ICON_PNG).ok()
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct WindowState {
@@ -55,8 +64,8 @@ pub fn load_window_state() -> Option<WindowState> {
     if !ws.is_valid_to_save() {
         return None;
     }
-    ws.width = ws.width.max(800.0);
-    ws.height = ws.height.max(600.0);
+    ws.width = ws.width.max(560.0);
+    ws.height = ws.height.max(480.0);
     Some(ws)
 }
 

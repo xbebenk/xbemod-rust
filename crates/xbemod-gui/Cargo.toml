@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "xbemod-gui"
 version.workspace = true
 description = "egui config UI - headless by default, opens on demand"
@@ -14,6 +14,9 @@ tokio = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }
 egui-phosphor = "0.6"
+image = { workspace = true }
+tray-icon = "0.28"
+raw-window-handle = "0.6"
 xbemod-common = { path = "../xbemod-common" }
 xbemod-core = { path = "../xbemod-core" }
 xbemod-emulator = { path = "../xbemod-emulator" }
