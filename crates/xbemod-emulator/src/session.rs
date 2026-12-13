@@ -2,6 +2,11 @@
 //! auto-reconfigure + restart, ADB readiness, shared folder, and game foreground).
 
 use crate::app::{ensure_app_foreground, DEFAULT_PACKAGE};
+use crate::bluestacks::{
+    detect_bluestacks_paths, detect_bluestacks_settings, is_bluestacks_emulator,
+    launch_bluestacks, resolve_bluestacks_shared_folder, set_bluestacks_resolution,
+    stop_bluestacks_instance, wait_for_bluestacks_stopped, BlueStacksPaths,
+};
 use crate::capture::AdbMemoryCapture;
 use crate::detect::detect_mumu_paths;
 use crate::launch::{build_control, launch_mumu, stop_instance, wait_for_stopped};
@@ -26,6 +31,7 @@ pub const REQUIRED_SCREEN_DPI: u32 = 160;
 /// Configuration needed to establish an emulator session.
 #[derive(Debug, Clone)]
 pub struct EmulatorSessionConfig {
+    pub emulator: String,
     pub install_dir: String,
     pub adb_path: String,
     pub shared_folder_path: Option<PathBuf>,
@@ -45,6 +51,7 @@ pub struct EmulatorSessionConfig {
 impl From<&GeneralConfig> for EmulatorSessionConfig {
     fn from(cfg: &GeneralConfig) -> Self {
         Self {
+            emulator: cfg.emulator.clone(),
             install_dir: cfg.install_dir.clone(),
             adb_path: cfg.adb_path.clone(),
             shared_folder_path: cfg.shared_folder_path.clone(),
@@ -71,10 +78,11 @@ pub struct EmulatorSession {
     pub screenshot_path: PathBuf,
     pub info: EmulatorInfo,
     pub paths: MuMuPaths,
+    pub bluestacks: Option<(BlueStacksPaths, String)>,
 }
 
-/// Lightweight cached endpoint metadata from a previously verified MuMu session.
-/// Lets callers rebuild an [`EmulatorSession`] without repeating MuMu/ADB/foreground checks.
+/// Lightweight cached endpoint metadata from a previously verified emulator session.
+/// Lets callers rebuild an [`EmulatorSession`] without repeating emulator/ADB/foreground checks.
 #[derive(Debug, Clone)]
 pub struct CachedEmulatorEndpoint {
     pub paths: MuMuPaths,
@@ -83,10 +91,24 @@ pub struct CachedEmulatorEndpoint {
     pub package: String,
     pub shared_folder: PathBuf,
     pub screenshot_path: PathBuf,
+    pub bluestacks: Option<(BlueStacksPaths, String)>,
 }
 
 impl CachedEmulatorEndpoint {
     pub fn from_session(session: &EmulatorSession, cfg: &EmulatorSessionConfig) -> Result<Self> {
+        if let Some((ref bs_paths, ref bs_key)) = session.bluestacks {
+            let shared_folder =
+                resolve_bluestacks_shared_folder(bs_paths, &cfg.shared_folder_path);
+            return Ok(Self {
+                paths: session.paths.clone(),
+                info: session.info.clone(),
+                index: session.info.index,
+                package: session.package.clone(),
+                shared_folder,
+                screenshot_path: session.screenshot_path.clone(),
+                bluestacks: Some((bs_paths.clone(), bs_key.clone())),
+            });
+        }
         let index: u32 = cfg
             .instance
             .trim()
@@ -101,21 +123,30 @@ impl CachedEmulatorEndpoint {
             package: session.package.clone(),
             shared_folder,
             screenshot_path: session.screenshot_path.clone(),
+            bluestacks: None,
         })
     }
 }
 
-/// Build an [`EmulatorSession`] directly from cached endpoint metadata (no ADB/MuMu calls).
+/// Build an [`EmulatorSession`] directly from cached endpoint metadata (no ADB/emulator calls).
 pub fn build_cached_session(
     endpoint: &CachedEmulatorEndpoint,
     cfg: &EmulatorSessionConfig,
 ) -> EmulatorSession {
     let shared_serial = Arc::new(RwLock::new(endpoint.info.serial.clone()));
-    let emulator = build_control(&endpoint.paths, &endpoint.info)
+    let mut emulator = build_control(&endpoint.paths, &endpoint.info)
         .with_touch_backend(to_touch_backend(cfg.input_mode), &cfg.minitouch_bin)
         .with_skip_disk_screenshot(cfg.skip_disk_screenshot)
-        .with_instance(endpoint.paths.clone(), endpoint.index, cfg.auto_launch)
         .with_shared_serial(Arc::clone(&shared_serial));
+    if let Some((ref bs_paths, ref bs_key)) = endpoint.bluestacks {
+        emulator = emulator.with_bluestacks_instance(
+            bs_paths.clone(),
+            bs_key.clone(),
+            cfg.auto_launch,
+        );
+    } else {
+        emulator = emulator.with_instance(endpoint.paths.clone(), endpoint.index, cfg.auto_launch);
+    }
 
     let capture: Box<dyn ScreenCapture> = if cfg.use_shared_folder_capture {
         Box::new(SharedFolderCapture::new(endpoint.shared_folder.clone()))
@@ -133,6 +164,7 @@ pub fn build_cached_session(
         screenshot_path: endpoint.screenshot_path.clone(),
         info: endpoint.info.clone(),
         paths: endpoint.paths.clone(),
+        bluestacks: endpoint.bluestacks.clone(),
     }
 }
 
@@ -161,10 +193,113 @@ pub async fn connect_mumu_session(cfg: &EmulatorSessionConfig) -> Result<Emulato
 }
 
 /// Same as [`connect_mumu_session`], emitting human-readable step updates via `on_progress`.
+async fn connect_bluestacks_session_with_progress(
+    cfg: &EmulatorSessionConfig,
+    on_progress: impl Fn(&str) + Send + Sync,
+) -> Result<EmulatorSession> {
+    let report = |msg: &str| {
+        tracing::info!("{}", msg);
+        on_progress(msg);
+    };
+
+    report("Detecting BlueStacks 5 paths & bluestacks.conf...");
+    let bs_paths = detect_bluestacks_paths(&cfg.install_dir, &cfg.adb_path)?;
+    let (adb_enabled, inst, settings) = detect_bluestacks_settings(&bs_paths, &cfg.instance).await?;
+    let was_running = settings.state == EmulatorState::Running;
+    let display_ok = !cfg.enforce_display_settings || display_matches(&settings, cfg);
+
+    if !was_running && !cfg.auto_launch {
+        return Err(anyhow::anyhow!(
+            "BlueStacks5 instance '{}' belum berjalan dan auto_launch dimatikan",
+            inst.key
+        ));
+    }
+
+    if !display_ok || !adb_enabled {
+        if was_running {
+            report(&format!(
+                "BlueStacks5 config mismatch ({}x{}@{}dpi, adb={}); menghentikan '{}'...",
+                settings.resolution_width,
+                settings.resolution_height,
+                settings.resolution_dpi,
+                adb_enabled,
+                inst.key
+            ));
+            stop_bluestacks_instance(&inst.key).await?;
+            wait_for_bluestacks_stopped(&bs_paths, &inst.key, Duration::from_secs(45)).await?;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        } else {
+            report(&format!(
+                "Mengatur BlueStacks5 '{}' ke {}x{} @ {} dpi & enable ADB...",
+                inst.key, cfg.expected_width, cfg.expected_height, cfg.expected_dpi
+            ));
+        }
+        set_bluestacks_resolution(
+            &bs_paths,
+            &inst.key,
+            cfg.expected_width,
+            cfg.expected_height,
+            cfg.expected_dpi,
+        )?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    if was_running && display_ok && adb_enabled {
+        report("BlueStacks 5 sudah berjalan; memverifikasi ADB...");
+    } else {
+        report(&format!("Menjalankan BlueStacks5 '{}' & menunggu ADB...", inst.key));
+    }
+    let (inst_after, mut info) = launch_bluestacks(&bs_paths, &inst.key, cfg.auto_launch).await?;
+
+    if cfg.enforce_display_settings {
+        info.screen_size = (cfg.expected_width, cfg.expected_height);
+    } else if inst_after.width > 0 && inst_after.height > 0 {
+        info.screen_size = (inst_after.width, inst_after.height);
+    }
+
+    let package = if cfg.package_name.is_empty() {
+        DEFAULT_PACKAGE.to_string()
+    } else {
+        cfg.package_name.clone()
+    };
+
+    report(&format!("Memastikan '{}' berjalan di foreground...", package));
+    ensure_app_foreground(&bs_paths.adb, &info.serial, &package, Duration::from_secs(120)).await?;
+
+    let shared = resolve_bluestacks_shared_folder(&bs_paths, &cfg.shared_folder_path);
+    if cfg.use_shared_folder_capture {
+        report("Memeriksa BlueStacks shared folder...");
+        check_shared_folder(&shared)?;
+    }
+    let screenshot_path = shared.join("screenshot.png");
+
+    let endpoint = CachedEmulatorEndpoint {
+        paths: bs_paths.as_mumu_paths(),
+        info,
+        index: inst_after.index,
+        package,
+        shared_folder: shared,
+        screenshot_path,
+        bluestacks: Some((bs_paths, inst_after.key)),
+    };
+    let session = build_cached_session(&endpoint, cfg);
+    report("BlueStacks 5, ADB, and game ready.");
+    Ok(session)
+}
+
 pub async fn connect_mumu_session_with_progress(
     cfg: &EmulatorSessionConfig,
     on_progress: impl Fn(&str) + Send + Sync,
 ) -> Result<EmulatorSession> {
+    let use_bs5 = is_bluestacks_emulator(&cfg.emulator)
+        || (!cfg.install_dir.trim().is_empty()
+            && std::path::Path::new(cfg.install_dir.trim())
+                .join("HD-Player.exe")
+                .exists());
+    if use_bs5 {
+        return connect_bluestacks_session_with_progress(cfg, on_progress).await;
+    }
+
     let report = |msg: &str| {
         tracing::info!("{}", msg);
         on_progress(msg);
@@ -257,6 +392,7 @@ pub async fn connect_mumu_session_with_progress(
         package,
         shared_folder: shared,
         screenshot_path,
+        bluestacks: None,
     };
     let session = build_cached_session(&endpoint, cfg);
     report("Emulator, ADB, and game ready.");

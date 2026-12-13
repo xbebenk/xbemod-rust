@@ -2,10 +2,15 @@
 //!
 //! Communicates with MuMu via `adb` executable and persistent minitouch daemon.
 
+use crate::bluestacks::{
+    detect_bluestacks_settings, launch_bluestacks, stop_bluestacks_instance,
+    wait_for_bluestacks_stopped, BlueStacksPaths,
+};
 use crate::minitouch::{MinitouchDaemon, DEFAULT_LOCAL_MINITOUCH};
 use crate::{EmulatorControl, EmulatorSettings, MuMuPaths, TouchBackend};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 static EMBEDDED_ZOOM_OUT: &str = include_str!("../../../tools/minitouch/ZoomOut.MuMu.minitouch");
@@ -27,8 +32,10 @@ pub struct MuMuAdbControl {
     minitouch_bin: PathBuf,
     paths: Option<MuMuPaths>,
     instance_index: Option<u32>,
+    bs_target: Option<(BlueStacksPaths, String)>,
     auto_launch: bool,
     shared_serial: Arc<RwLock<String>>,
+    minitouch_fallback_legacy: AtomicBool,
 }
 
 impl MuMuAdbControl {
@@ -48,8 +55,10 @@ impl MuMuAdbControl {
             minitouch_bin,
             paths: None,
             instance_index: None,
+            bs_target: None,
             auto_launch: true,
             shared_serial,
+            minitouch_fallback_legacy: AtomicBool::new(false),
         }
     }
 
@@ -66,7 +75,8 @@ impl MuMuAdbControl {
     ) -> Self {
         let bin = minitouch_bin.into();
         self.touch_backend = backend;
-        self.minitouch = MinitouchDaemon::new(&self.adb_path, &self.serial, &bin);
+        self.minitouch = MinitouchDaemon::new(&self.adb_path, &self.serial, &bin)
+            .with_rotate_90(self.bs_target.is_none());
         self.minitouch_bin = bin;
         self
     }
@@ -81,6 +91,20 @@ impl MuMuAdbControl {
         self.paths = Some(paths);
         self.instance_index = Some(index);
         self.auto_launch = auto_launch;
+        self.minitouch.set_rotate_90(true);
+        self
+    }
+
+    /// Attach BlueStacks 5 installation paths & instance key for health-check & relaunch.
+    pub fn with_bluestacks_instance(
+        mut self,
+        paths: BlueStacksPaths,
+        instance_key: impl Into<String>,
+        auto_launch: bool,
+    ) -> Self {
+        self.bs_target = Some((paths, instance_key.into()));
+        self.auto_launch = auto_launch;
+        self.minitouch.set_rotate_90(false);
         self
     }
 
@@ -113,12 +137,25 @@ impl MuMuAdbControl {
 #[async_trait]
 impl EmulatorControl for MuMuAdbControl {
     async fn tap(&self, x: i32, y: i32) -> anyhow::Result<()> {
-        match self.touch_backend {
-            TouchBackend::Minitouch => self.minitouch.tap(x, y).await,
-            TouchBackend::LegacyAdb => {
+        let use_legacy = self.touch_backend == TouchBackend::LegacyAdb
+            || self.minitouch_fallback_legacy.load(Ordering::Relaxed);
+        if use_legacy {
+            self.adb_shell(&format!("input tap {} {}", x, y)).await?;
+            return Ok(());
+        }
+        match self.minitouch.tap(x, y).await {
+            Ok(()) => Ok(()),
+            Err(e) if self.bs_target.is_some() => {
+                if !self.minitouch_fallback_legacy.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        "BlueStacks5 minitouch tidak tersedia ({}); otomatis fallback ke LegacyAdb",
+                        e
+                    );
+                }
                 self.adb_shell(&format!("input tap {} {}", x, y)).await?;
                 Ok(())
             }
+            Err(e) => Err(e),
         }
     }
 
@@ -130,9 +167,25 @@ impl EmulatorControl for MuMuAdbControl {
         y2: i32,
         duration_ms: u32,
     ) -> anyhow::Result<()> {
-        match self.touch_backend {
-            TouchBackend::Minitouch => self.minitouch.swipe(x1, y1, x2, y2, duration_ms).await,
-            TouchBackend::LegacyAdb => {
+        let use_legacy = self.touch_backend == TouchBackend::LegacyAdb
+            || self.minitouch_fallback_legacy.load(Ordering::Relaxed);
+        if use_legacy {
+            self.adb_shell(&format!(
+                "input swipe {} {} {} {} {}",
+                x1, y1, x2, y2, duration_ms
+            ))
+            .await?;
+            return Ok(());
+        }
+        match self.minitouch.swipe(x1, y1, x2, y2, duration_ms).await {
+            Ok(()) => Ok(()),
+            Err(e) if self.bs_target.is_some() => {
+                if !self.minitouch_fallback_legacy.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        "BlueStacks5 minitouch tidak tersedia ({}); otomatis fallback ke LegacyAdb",
+                        e
+                    );
+                }
                 self.adb_shell(&format!(
                     "input swipe {} {} {} {} {}",
                     x1, y1, x2, y2, duration_ms
@@ -140,6 +193,7 @@ impl EmulatorControl for MuMuAdbControl {
                 .await?;
                 Ok(())
             }
+            Err(e) => Err(e),
         }
     }
 
@@ -148,6 +202,9 @@ impl EmulatorControl for MuMuAdbControl {
     }
 
     async fn zoom_out(&self, fine: bool) -> anyhow::Result<()> {
+        if self.bs_target.is_some() {
+            return self.minitouch.pinch_zoom_out(fine).await;
+        }
         let preset_name = if fine {
             "ZoomOutFine.MuMu.minitouch"
         } else {
@@ -200,6 +257,10 @@ impl EmulatorControl for MuMuAdbControl {
     }
 
     async fn detect_info(&self) -> anyhow::Result<Option<EmulatorSettings>> {
+        if let Some((bs_paths, key)) = &self.bs_target {
+            let (_, _, settings) = detect_bluestacks_settings(bs_paths, key).await?;
+            return Ok(Some(settings));
+        }
         if let (Some(paths), Some(index)) = (&self.paths, self.instance_index) {
             Ok(Some(crate::detect_settings(paths, index).await?))
         } else {
@@ -208,6 +269,44 @@ impl EmulatorControl for MuMuAdbControl {
     }
 
     async fn ensure_ready(&mut self) -> anyhow::Result<()> {
+        if let Some((bs_paths, key)) = self.bs_target.clone() {
+            let emu_running = match detect_bluestacks_settings(&bs_paths, &key).await {
+                Ok((_, _, s)) => s.state == crate::EmulatorState::Running,
+                Err(_) => false,
+            };
+            if !emu_running {
+                self.relaunch().await?;
+            } else if !self.serial.is_empty() {
+                let state_ok = crate::adb_command(&self.adb_path)
+                    .args(["-s", &self.serial, "get-state"])
+                    .output()
+                    .await
+                    .map(|o| {
+                        o.status.success()
+                            && String::from_utf8_lossy(&o.stdout).trim() == "device"
+                    })
+                    .unwrap_or(false);
+                if !state_ok {
+                    tracing::warn!(
+                        "BlueStacks5 ADB connection to {} lost on port {}; reconnecting...",
+                        self.serial,
+                        crate::adb_server_port()
+                    );
+                    let compat = bs_paths.as_mumu_paths();
+                    if let Err(e) = crate::verify_adb_ready(
+                        &compat,
+                        &self.serial,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                    {
+                        tracing::warn!("BlueStacks5 ADB reconnect failed ({}); relaunching...", e);
+                        self.relaunch().await?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         if let (Some(paths), Some(index)) = (self.paths.clone(), self.instance_index) {
             let emu_running = match crate::detect_settings(&paths, index).await {
                 Ok(s) => s.state == crate::EmulatorState::Running,
@@ -248,6 +347,34 @@ impl EmulatorControl for MuMuAdbControl {
     }
 
     async fn relaunch(&mut self) -> anyhow::Result<()> {
+        if let Some((bs_paths, key)) = self.bs_target.clone() {
+            let currently_running = matches!(
+                detect_bluestacks_settings(&bs_paths, &key).await,
+                Ok((_, _, s)) if s.state == crate::EmulatorState::Running
+            );
+            if currently_running {
+                tracing::warn!(
+                    "BlueStacks5 '{}' masih running saat relaunch; shutting down dulu...",
+                    key
+                );
+                let _ = stop_bluestacks_instance(&key).await;
+                let _ = wait_for_bluestacks_stopped(
+                    &bs_paths,
+                    &key,
+                    std::time::Duration::from_secs(30),
+                )
+                .await;
+            }
+            let (_, info) = launch_bluestacks(&bs_paths, &key, self.auto_launch).await?;
+            self.serial = info.serial.clone();
+            if let Ok(mut guard) = self.shared_serial.write() {
+                *guard = info.serial.clone();
+            }
+            self.minitouch =
+                MinitouchDaemon::new(&self.adb_path, &self.serial, &self.minitouch_bin)
+                    .with_rotate_90(false);
+            return Ok(());
+        }
         if let (Some(paths), Some(index)) = (self.paths.clone(), self.instance_index) {
             let currently_running = matches!(
                 crate::detect_settings(&paths, index).await,

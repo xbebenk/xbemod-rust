@@ -338,16 +338,21 @@ pub fn scan_static_heavy_defenses(
     let matcher = TemplateMatcher { min_confidence: 0.78, scales: vec![1.0], ..Default::default() };
     let region = (diamond.0.max(0), diamond.2.max(0), diamond.1.min(img.width() as i32), diamond.3.min(img.height() as i32));
     let Some(cache) = TemplateMatcher::prepare_region_cache(img, region) else { return Vec::new(); };
-    let mut hits: Vec<StaticDefenseTarget> = Vec::new();
+    let mut hits: Vec<(StaticDefenseTarget, f32)> = Vec::new();
     for (stem, tmpl) in templates.iter() {
         for m in matcher.find_all_region_cached(&cache, tmpl) {
             let (dx, dy) = m.center();
             if !is_inside_diamond(dx, dy, diamond) { continue; }
-            if hits.iter().any(|h| (h.x - dx).abs() < 30 && (h.y - dy).abs() < 30) { continue; }
-            hits.push(StaticDefenseTarget { x: dx, y: dy, label: stem.clone() });
+            if let Some(existing) = hits.iter_mut().find(|(h, _)| (h.x - dx).abs() < 30 && (h.y - dy).abs() < 30) {
+                if m.confidence > existing.1 {
+                    *existing = (StaticDefenseTarget { x: dx, y: dy, label: stem.clone() }, m.confidence);
+                }
+                continue;
+            }
+            hits.push((StaticDefenseTarget { x: dx, y: dy, label: stem.clone() }, m.confidence));
         }
     }
-    hits
+    hits.into_iter().map(|(t, _)| t).collect()
 }
 
 pub fn usable_lightning_for_ad(total_lightning: u32, smart_zap: bool) -> u32 {
@@ -429,7 +434,12 @@ pub async fn deploy_pre_troop_spells(
                         for m in matcher.find_all_region_cached(&cache, tmpl) {
                             let (cx, cy) = m.center();
                             if !is_inside_diamond(cx, cy, diamond) { continue; }
-                            if hits.iter().any(|&(px, py, _)| (px - cx).abs() < 30 && (py - cy).abs() < 30) { continue; }
+                            if let Some(existing) = hits.iter_mut().find(|&&mut (px, py, _)| (px - cx).abs() < 30 && (py - cy).abs() < 30) {
+                                if m.confidence > existing.2 {
+                                    *existing = (cx, cy, m.confidence);
+                                }
+                                continue;
+                            }
                             hits.push((cx, cy, m.confidence));
                         }
                     }
@@ -873,6 +883,122 @@ async fn cast_spell_at(
     Ok(())
 }
 
+#[inline]
+fn is_inferno_core(p: &image::Rgba<u8>) -> bool {
+    let [r, g, b, _] = p.0;
+    r >= 242 && g >= 205 && b <= 170 && r >= b.saturating_add(70)
+}
+
+#[inline]
+fn is_inferno_halo(p: &image::Rgba<u8>) -> bool {
+    let [r, g, b, _] = p.0;
+    r >= 210 && (65..=170).contains(&g) && b <= 65 && r >= g.saturating_add(50)
+}
+
+fn count_inferno_fire_pixels(img: &Image, cx: i32, cy: i32, half_win: i32, step: u32) -> (usize, usize) {
+    let (iw, ih) = img.dimensions();
+    if iw == 0 || ih == 0 {
+        return (0, 0);
+    }
+    let x0 = (cx - half_win).max(0) as u32;
+    let x1 = (cx + half_win).min(iw as i32 - 1) as u32;
+    let y0 = (cy - half_win).max(0) as u32;
+    let y1 = (cy + half_win).min(ih as i32 - 1) as u32;
+    let (mut core, mut halo) = (0usize, 0usize);
+    let mut y = y0;
+    while y <= y1 {
+        let mut x = x0;
+        while x <= x1 {
+            let px = img.get_pixel(x, y);
+            if is_inferno_core(px) {
+                core += 1;
+            } else if is_inferno_halo(px) {
+                halo += 1;
+            }
+            x += step;
+        }
+        y += step;
+    }
+    (core, halo)
+}
+
+/// True when an Inferno Tower near `(cx, cy)` shows active yellow-white beam core + orange-red fire halo.
+pub fn has_active_inferno_fire_near(img: &Image, cx: i32, cy: i32) -> bool {
+    let (core, halo) = count_inferno_fire_pixels(img, cx, cy, 18, 2);
+    core >= 2 && halo >= 5
+}
+
+/// Detect an actively firing Inferno Tower beam inside `diamond` near threatened troops.
+pub fn detect_active_inferno_fire_target(
+    img: &Image,
+    diamond: (i32, i32, i32, i32),
+    bounds: (i32, i32, i32, i32),
+    hits: &[HealthBarHit],
+    freeze_history: &[(i32, i32, Instant)],
+) -> Option<(i32, i32, usize, i32)> {
+    const FREEZE_R2: i32 = 150 * 150;
+    const MAX_FREEZES_PER_STATIC: usize = 2;
+    if hits.is_empty() {
+        return None;
+    }
+    let (iw, ih) = img.dimensions();
+    let x0 = diamond.0.max(bounds.0).max(16) as u32;
+    let x1 = diamond.1.min(bounds.1).min(iw as i32 - 17) as u32;
+    let y0 = diamond.2.max(bounds.2).max(16) as u32;
+    let y1 = diamond.3.min(bounds.3).min(ih as i32 - 17) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+
+    let mut best: Option<(i32, i32, usize, i32, usize)> = None;
+    let mut y = y0;
+    while y <= y1 {
+        let mut x = x0;
+        while x <= x1 {
+            let px = img.get_pixel(x, y);
+            if is_inferno_core(px) || is_inferno_halo(px) {
+                let cx = x as i32;
+                let cy = y as i32;
+                if is_inside_diamond(cx, cy, diamond) {
+                    let (core, halo) = count_inferno_fire_pixels(img, cx, cy, 14, 2);
+                    if core >= 3 && halo >= 10 {
+                        let count_near = freeze_history
+                            .iter()
+                            .filter(|&&(ux, uy, _)| (ux - cx).abs() < 65 && (uy - cy).abs() < 65)
+                            .count();
+                        let recently_frozen = freeze_history.iter().any(|&(ux, uy, t)| {
+                            (ux - cx).abs() < 65
+                                && (uy - cy).abs() < 65
+                                && t.elapsed() < Duration::from_secs(7)
+                        });
+                        if count_near < MAX_FREEZES_PER_STATIC && !recently_frozen {
+                            if let Some((near_troops, _, min_d2)) =
+                                eval_threat_near_point(cx, cy, hits, FREEZE_R2)
+                            {
+                                let fire_score = near_troops * 100 + (core + halo).min(80);
+                                let replace = match best {
+                                    None => true,
+                                    Some((_, _, _, best_d2, best_score)) => {
+                                        fire_score > best_score
+                                            || (fire_score == best_score && min_d2 < best_d2)
+                                    }
+                                };
+                                if replace {
+                                    best = Some((cx, cy, near_troops, min_d2, fire_score));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            x += 6;
+        }
+        y += 6;
+    }
+
+    best.map(|(fx, fy, near_troops, min_d2, _)| (fx, fy, near_troops, min_d2))
+}
+
 fn eval_threat_near_point(tx: i32, ty: i32, hits: &[HealthBarHit], max_r2: i32) -> Option<(usize, usize, i32)> {
     let (mut near_troops, mut near_damaged, mut min_d2) = (0usize, 0usize, i32::MAX);
     for h in hits {
@@ -914,17 +1040,24 @@ pub async fn step_mid_battle_spells(
     tracing::debug!("SmartFarm Spell ({}s): detected {} troop HP bars", elapsed.as_secs(), hits.len());
     let min_bars = if ctx.initial_troops <= 12 { 1 } else { 2 };
 
-    // 1. Freeze active threats FIRST (Weaponized TH12+ & pre-scanned Heavy Defenses)
+    let tile_px = bot.attack_roi.tile_px.max(14) as f32;
+    let boost_sides: Vec<Side4> = if ctx.sides.is_empty() { vec![ctx.primary_side] } else { ctx.sides.clone() };
+    let boost_max_perp = if boost_sides.len() >= 2 { 135.0 } else { 185.0 };
+
+    // 1. Freeze active threats FIRST (Weaponized TH12+ & pre-scanned Heavy Defenses, max 2x/target)
+    //    with smart fallback ahead of damaged troop clusters when no static threat applies.
     if elapsed >= Duration::from_secs(5) && !hits.is_empty() {
         if let Some(f_idx) = find_spell_slot_idx(bar, SpellKind::Freeze) {
             const FREEZE_R2: i32 = 150 * 150;
+            const MAX_FREEZES_PER_STATIC: usize = 2;
             let mut candidates: Vec<(i32, i32, usize, i32, String)> = Vec::new();
             if let Some((th_lvl, tx, ty)) = ctx.enemy_th {
                 if th_lvl >= 12 {
+                    let count_near = ctx.freeze_history.iter().filter(|&&(ux, uy, _)| (ux - tx).abs() < 65 && (uy - ty).abs() < 65).count();
                     let recently_frozen = ctx.freeze_history.iter().any(|&(ux, uy, t)| {
                         (ux - tx).abs() < 65 && (uy - ty).abs() < 65 && t.elapsed() < Duration::from_secs(7)
                     });
-                    if !recently_frozen {
+                    if count_near < MAX_FREEZES_PER_STATIC && !recently_frozen {
                         if let Some((near_troops, _, min_d2)) = eval_threat_near_point(tx, ty, &hits, FREEZE_R2) {
                             candidates.push((tx, ty, near_troops + 1, min_d2, format!("WeaponizedTH{}", th_lvl)));
                         }
@@ -932,12 +1065,20 @@ pub async fn step_mid_battle_spells(
                 }
             }
             for hd in &ctx.heavy_defenses {
+                let count_near = ctx.freeze_history.iter().filter(|&&(ux, uy, _)| (ux - hd.x).abs() < 65 && (uy - hd.y).abs() < 65).count();
                 let recently_frozen = ctx.freeze_history.iter().any(|&(ux, uy, t)| {
                     (ux - hd.x).abs() < 65 && (uy - hd.y).abs() < 65 && t.elapsed() < Duration::from_secs(7)
                 });
-                if !recently_frozen {
+                if count_near < MAX_FREEZES_PER_STATIC && !recently_frozen {
                     if let Some((near_troops, _, min_d2)) = eval_threat_near_point(hd.x, hd.y, &hits, FREEZE_R2) {
-                        candidates.push((hd.x, hd.y, near_troops, min_d2, hd.label.clone()));
+                        let fire_bonus = if hd.label.to_ascii_lowercase().contains("inferno")
+                            && has_active_inferno_fire_near(img, hd.x, hd.y)
+                        {
+                            2
+                        } else {
+                            0
+                        };
+                        candidates.push((hd.x, hd.y, near_troops + fire_bonus, min_d2, hd.label.clone()));
                     }
                 }
             }
@@ -947,6 +1088,38 @@ pub async fn step_mid_battle_spells(
                 cast_spell_at(bot, bar, f_idx, SpellKind::Freeze, target, ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
                 ctx.freeze_history.push((target.0, target.1, Instant::now()));
                 return Ok(true);
+            }
+            if let Some((fx, fy, _, _)) = detect_active_inferno_fire_target(
+                img,
+                ctx.diamond,
+                bounds,
+                &hits,
+                &ctx.freeze_history,
+            ) {
+                let target = clamp_bounds((fx, fy), bounds);
+                tracing::info!("SmartFarm Spell: Freeze Inferno aktif (api/beam) di ({},{})", target.0, target.1);
+                cast_spell_at(bot, bar, f_idx, SpellKind::Freeze, target, ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
+                ctx.freeze_history.push((target.0, target.1, Instant::now()));
+                return Ok(true);
+            }
+            if elapsed >= Duration::from_secs(9) {
+                let corridor_hits: Vec<HealthBarHit> = hits.iter().copied().filter(|h| {
+                    is_in_attack_corridor_with_limits((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.88, boost_max_perp)
+                }).collect();
+                if let Some(cl) = find_best_troop_cluster_with_center(&corridor_hits, &ctx.used_points, SpellGroup::Control, min_bars, bounds, Some(center)) {
+                    if cl.damaged_count >= 2 {
+                        let target = push_toward_center((cl.x, cl.y), center, tile_px * 1.8, bounds);
+                        let recently_frozen = ctx.freeze_history.iter().any(|&(ux, uy, t)| {
+                            (ux - target.0).abs() < 75 && (uy - target.1).abs() < 75 && t.elapsed() < Duration::from_secs(7)
+                        });
+                        if !recently_frozen {
+                            tracing::info!("SmartFarm Spell: Freeze fallback di depan cluster terluka ({},{})", target.0, target.1);
+                            cast_spell_at(bot, bar, f_idx, SpellKind::Freeze, target, ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
+                            ctx.freeze_history.push((target.0, target.1, Instant::now()));
+                            return Ok(true);
+                        }
+                    }
+                }
             }
         }
     }
@@ -961,11 +1134,8 @@ pub async fn step_mid_battle_spells(
         }
     }
 
-    let tile_px = bot.attack_roi.tile_px.max(14) as f32;
     let boost_lead_px = tile_px * 1.5;
-    let boost_sides: Vec<Side4> = if ctx.sides.is_empty() { vec![ctx.primary_side] } else { ctx.sides.clone() };
     let boost_max_t = if elapsed < Duration::from_secs(14) { 0.68 } else { 0.88 };
-    let boost_max_perp = if boost_sides.len() >= 2 { 135.0 } else { 185.0 };
     let boost_hits: Vec<HealthBarHit> = hits.iter().copied().filter(|h| {
         is_in_attack_corridor_with_limits((h.x, h.y), ctx.diamond, &boost_sides, bounds, boost_max_t, boost_max_perp)
     }).collect();
@@ -1289,5 +1459,44 @@ mod tests {
             HealthBarHit { x: 420, y: 310, damaged: false },
         ];
         assert!(eval_threat_near_point(430, 320, &pair_hits, 150 * 150).is_some());
+    }
+
+    #[test]
+    fn inferno_fire_detector_finds_active_beam_and_ignores_lightning_or_grass() {
+        let diamond = (100, 900, 60, 660);
+        let bounds = (18, 1062, 58, 588);
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([60, 120, 40, 255]));
+
+        // Bright cyan-blue Lightning bolt around (300, 250) -> must be ignored
+        for y in 236u32..=264u32 {
+            for x in 296u32..=304u32 {
+                img.put_pixel(x, y, Rgba([160, 235, 255, 255]));
+            }
+        }
+        assert!(!has_active_inferno_fire_near(&img, 300, 250));
+
+        // Active Inferno beam head around (520, 340): orange-red halo + yellow-white core
+        for y in 330u32..=350u32 {
+            for x in 510u32..=530u32 {
+                img.put_pixel(x, y, Rgba([240, 110, 25, 255]));
+            }
+        }
+        for y in 336u32..=344u32 {
+            for x in 516u32..=524u32 {
+                img.put_pixel(x, y, Rgba([255, 235, 110, 255]));
+            }
+        }
+        assert!(has_active_inferno_fire_near(&img, 520, 340));
+
+        let hits = vec![
+            HealthBarHit { x: 290, y: 260, damaged: true },
+            HealthBarHit { x: 470, y: 360, damaged: true },
+        ];
+        let found = detect_active_inferno_fire_target(&img, diamond, bounds, &hits, &[]).unwrap();
+        assert!((found.0 - 520).abs() <= 16);
+        assert!((found.1 - 340).abs() <= 16);
+
+        let history = vec![(found.0, found.1, Instant::now())];
+        assert!(detect_active_inferno_fire_target(&img, diamond, bounds, &hits, &history).is_none());
     }
 }

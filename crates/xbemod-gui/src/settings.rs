@@ -645,6 +645,8 @@ impl ConfigApp {
                         ui.label(RichText::new("Emulator").color(TEXT_SECONDARY));
                         let emu_label = if s.config.general.emulator.eq_ignore_ascii_case("MuMu") {
                             "MuMu"
+                        } else if xbemod_emulator::is_bluestacks_emulator(&s.config.general.emulator) {
+                            "BlueStacks5"
                         } else {
                             &s.config.general.emulator
                         };
@@ -656,12 +658,10 @@ impl ConfigApp {
                                     "MuMu".to_string(),
                                     "MuMu",
                                 );
-                                ui.add_enabled(
-                                    false,
-                                    egui::SelectableLabel::new(
-                                        false,
-                                        "BlueStacks5 (Coming soon)",
-                                    ),
+                                ui.selectable_value(
+                                    &mut s.config.general.emulator,
+                                    "BlueStacks5".to_string(),
+                                    "BlueStacks5",
                                 );
                             });
                         ui.end_row();
@@ -670,9 +670,9 @@ impl ConfigApp {
                         let resp = ui
                             .add(
                                 egui::TextEdit::singleline(&mut s.config.general.instance)
-                                    .desired_width(72.0),
+                                    .desired_width(96.0),
                             )
-                            .on_hover_text("MuMu instance index (0, 1, ...)");
+                            .on_hover_text("MuMu index (0, 1, ...) or BlueStacks5 instance (Pie64, BS5-Pie64, 0, ...)");
                         if resp.changed() {
                             s.emu.instance = s.config.general.instance.clone();
                         }

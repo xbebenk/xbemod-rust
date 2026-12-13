@@ -34,8 +34,20 @@ pub const KNOWN_EVENT_TROOPS: &[&str] = &[
 
 const SIEGE_NAMES: &[&str] = KNOWN_DONATE_SIEGES;
 
+/// Strip trailing `+` and `_<digits>` variant suffixes (e.g. `Ball_2` -> `Ball`).
+pub fn canonical_donate_stem(stem: &str) -> &str {
+    let base = stem.trim_end_matches('+');
+    if let Some((head, tail)) = base.rsplit_once('_') {
+        if !head.is_empty() && !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+            return head;
+        }
+    }
+    base
+}
+
 pub fn is_siege_stem(stem: &str) -> bool {
-    SIEGE_NAMES.iter().any(|s| s.eq_ignore_ascii_case(stem))
+    let canon = canonical_donate_stem(stem);
+    SIEGE_NAMES.iter().any(|s| s.eq_ignore_ascii_case(canon))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +184,7 @@ impl DonatePlan {
                     "siege" => has_siege = true,
                     _ => has_troop = true,
                 }
-                let key = u.name.to_ascii_lowercase();
+                let key = canonical_donate_stem(&u.name).to_ascii_lowercase();
                 plan.requested_categories.insert(key.clone(), u.category);
                 match plan.requested_remaining.get_mut(&key) {
                     Some(Some(existing)) => {
@@ -228,7 +240,8 @@ impl DonatePlan {
         if !is_spell_cat && !siege && (!self.need_troops || self.troop_max_clicks == 0) {
             return false;
         }
-        match self.requested_remaining.get(&name.to_ascii_lowercase()) {
+        let canon = canonical_donate_stem(name).to_ascii_lowercase();
+        match self.requested_remaining.get(&canon) {
             Some(Some(0)) => return false,
             Some(_) => return true,
             None => {
@@ -249,7 +262,8 @@ impl DonatePlan {
         } else {
             self.troop_max_clicks
         };
-        if let Some(Some(n)) = self.requested_remaining.get(&name.to_ascii_lowercase()) {
+        let canon = canonical_donate_stem(name).to_ascii_lowercase();
+        if let Some(Some(n)) = self.requested_remaining.get(&canon) {
             (*n as usize).min(cat_cap)
         } else {
             cat_cap
@@ -265,13 +279,14 @@ impl DonatePlan {
         } else {
             self.troop_max_clicks = self.troop_max_clicks.saturating_sub(1);
         }
-        if let Some(Some(n)) = self.requested_remaining.get_mut(&name.to_ascii_lowercase()) {
+        let canon = canonical_donate_stem(name).to_ascii_lowercase();
+        if let Some(Some(n)) = self.requested_remaining.get_mut(&canon) {
             *n = n.saturating_sub(1);
         }
     }
 
     pub fn mark_seen(&mut self, name: &str) {
-        self.seen_requested.insert(name.to_ascii_lowercase());
+        self.seen_requested.insert(canonical_donate_stem(name).to_ascii_lowercase());
     }
 
     pub fn has_unseen_troop_or_siege(&self) -> bool {
@@ -367,10 +382,14 @@ impl CardTemplateSet {
     }
 
     fn category_for(&self, stem: &str) -> &'static str {
-        let low = stem.to_ascii_lowercase();
-        if self.spell_stems.contains(&low) {
+        let low = canonical_donate_stem(stem).to_ascii_lowercase();
+        if self.spell_stems.contains(&low)
+            || KNOWN_DONATE_SPELLS.iter().any(|s| s.eq_ignore_ascii_case(&low))
+        {
             "spell"
-        } else if self.siege_stems.contains(&low) {
+        } else if self.siege_stems.contains(&low)
+            || KNOWN_DONATE_SIEGES.iter().any(|s| s.eq_ignore_ascii_case(&low))
+        {
             "siege"
         } else {
             "troop"
@@ -793,7 +812,8 @@ fn stems_in_dir(sub: &str) -> Vec<String> {
 }
 
 fn in_list(list: &[&str], stem: &str) -> bool {
-    list.iter().any(|s| s.eq_ignore_ascii_case(stem))
+    let canon = canonical_donate_stem(stem);
+    list.iter().any(|s| s.eq_ignore_ascii_case(canon))
 }
 
 /// Audit folder `assets/templates/donate/{troops,spells,sieges,requested,events}`

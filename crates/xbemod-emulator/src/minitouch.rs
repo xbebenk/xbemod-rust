@@ -216,6 +216,7 @@ pub struct MinitouchDaemon {
     serial: String,
     local_bin: PathBuf,
     socket_name: String,
+    rotate_90: bool,
     session: Mutex<Option<MinitouchSession>>,
 }
 
@@ -236,16 +237,26 @@ impl MinitouchDaemon {
             serial,
             local_bin: local_bin.into(),
             socket_name,
+            rotate_90: true,
             session: Mutex::new(None),
         }
     }
 
+    /// Configure whether device touch space is rotated 90 deg (true = MuMu, false = BlueStacks5).
+    pub fn with_rotate_90(mut self, rotate_90: bool) -> Self {
+        self.rotate_90 = rotate_90;
+        self
+    }
+
+    pub fn set_rotate_90(&mut self, rotate_90: bool) {
+        self.rotate_90 = rotate_90;
+    }
+
     /// Tap at game-space coordinates `(x, y)` via minitouch daemon.
     pub async fn tap(&self, x: i32, y: i32) -> Result<()> {
-        let (dx, dy) = adjust_click_coordinates(x, y);
         let mut guard = self.session.lock().await;
         let caps = self.ensure_connected(&mut guard).await?;
-        let (tx, ty) = Self::map_device_coords(dx, dy, caps);
+        let (tx, ty) = Self::map_game_to_device(x, y, self.rotate_90, caps);
         let p = caps.max_pressure.min(100).max(1);
         let cmd = format!("r\nd 0 {} {} {}\nc\nw 40\nu 0\nc\nw 10\n", tx, ty, p);
         self.write_and_wait(&mut guard, &cmd, 50).await
@@ -253,15 +264,54 @@ impl MinitouchDaemon {
 
     /// Swipe from `(x1, y1)` to `(x2, y2)` in game-space via minitouch daemon.
     pub async fn swipe(&self, x1: i32, y1: i32, x2: i32, y2: i32, stop_delay_ms: u32) -> Result<()> {
-        let (dx1, dy1) = adjust_click_coordinates(x1, y1);
-        let (dx2, dy2) = adjust_click_coordinates(x2, y2);
         let mut guard = self.session.lock().await;
         let caps = self.ensure_connected(&mut guard).await?;
-        let (sx, sy) = Self::map_device_coords(dx1, dy1, caps);
-        let (ex, ey) = Self::map_device_coords(dx2, dy2, caps);
+        let (sx, sy) = Self::map_game_to_device(x1, y1, self.rotate_90, caps);
+        let (ex, ey) = Self::map_game_to_device(x2, y2, self.rotate_90, caps);
         let script = build_drag_script_with_delay(sx, sy, ex, ey, stop_delay_ms);
         let wait_ms = estimate_script_duration_ms(&script);
         self.write_and_wait(&mut guard, &script, wait_ms).await
+    }
+
+    /// Two-finger pinch-in zoom-out generated dynamically for the connected device's caps.
+    pub async fn pinch_zoom_out(&self, fine: bool) -> Result<()> {
+        let mut guard = self.session.lock().await;
+        let caps = self.ensure_connected(&mut guard).await?;
+        let script = Self::build_pinch_zoom_out_script(fine, self.rotate_90, caps);
+        let wait_ms = estimate_script_duration_ms(&script);
+        self.write_and_wait(&mut guard, &script, wait_ms).await
+    }
+
+    fn build_pinch_zoom_out_script(fine: bool, rotate_90: bool, caps: MinitouchCaps) -> String {
+        let (f0_start, f0_end, f1_start, f1_end, steps) = if fine {
+            ((340, 260), (460, 340), (740, 500), (620, 420), 8i32)
+        } else {
+            ((220, 180), (480, 355), (860, 580), (600, 405), 14i32)
+        };
+        let p = caps.max_pressure.min(100).max(1);
+        let (s0x, s0y) = Self::map_game_to_device(f0_start.0, f0_start.1, rotate_90, caps);
+        let (e0x, e0y) = Self::map_game_to_device(f0_end.0, f0_end.1, rotate_90, caps);
+        let (s1x, s1y) = Self::map_game_to_device(f1_start.0, f1_start.1, rotate_90, caps);
+        let (e1x, e1y) = Self::map_game_to_device(f1_end.0, f1_end.1, rotate_90, caps);
+
+        let mut s = String::from("r\n");
+        s.push_str(&format!(
+            "d 0 {} {} {}\nd 1 {} {} {}\nc\nw 60\n",
+            s0x, s0y, p, s1x, s1y, p
+        ));
+        for i in 1..=steps {
+            let x0 = s0x + (e0x - s0x) * i / steps;
+            let y0 = s0y + (e0y - s0y) * i / steps;
+            let x1 = s1x + (e1x - s1x) * i / steps;
+            let y1 = s1y + (e1y - s1y) * i / steps;
+            let wait = if i == steps { 180 } else { 20 };
+            s.push_str(&format!(
+                "m 0 {} {} {}\nm 1 {} {} {}\nc\nw {}\n",
+                x0, y0, p, x1, y1, p, wait
+            ));
+        }
+        s.push_str("u 0\nu 1\nc\nw 120\n");
+        s
     }
 
     /// Execute an arbitrary device-space minitouch script via the daemon.
@@ -276,14 +326,31 @@ impl MinitouchDaemon {
         self.write_and_wait(&mut guard, &normalized, wait_ms).await
     }
 
-    fn map_device_coords(dx: i32, dy: i32, caps: MinitouchCaps) -> (i32, i32) {
-        // Jika device melaporkan resolusi virtual besar (mis. 0..32767), skalakan proporsional.
+    /// Map landscape game-space `(0..1080, 0..760)` to minitouch device-space.
+    pub fn map_game_to_device(x: i32, y: i32, rotate_90: bool, caps: MinitouchCaps) -> (i32, i32) {
+        let gx = x.clamp(0, 1080);
+        let gy = y.clamp(0, GAME_HEIGHT);
+        if rotate_90 && caps.max_x <= caps.max_y {
+            let (dx, dy) = adjust_click_coordinates(gx, gy);
+            if caps.max_x > 2000 && caps.max_y > 2000 {
+                let sx = ((dx as f32 / 760.0) * caps.max_x as f32).round() as i32;
+                let sy = ((dy as f32 / 1080.0) * caps.max_y as f32).round() as i32;
+                return (sx.clamp(0, caps.max_x), sy.clamp(0, caps.max_y));
+            }
+            return (dx, dy);
+        }
+        // Landscape touch space (e.g. BlueStacks 5: caps=32767x32767 -> Round(32767 / 1080 * x))
         if caps.max_x > 2000 && caps.max_y > 2000 {
-            let sx = ((dx as f32 / 760.0) * caps.max_x as f32).round() as i32;
-            let sy = ((dy as f32 / 1080.0) * caps.max_y as f32).round() as i32;
+            let sx = ((gx as f32 / 1080.0) * caps.max_x as f32).round() as i32;
+            let sy = ((gy as f32 / GAME_HEIGHT as f32) * caps.max_y as f32).round() as i32;
             return (sx.clamp(0, caps.max_x), sy.clamp(0, caps.max_y));
         }
-        (dx, dy)
+        if caps.max_x > 0 && caps.max_y > 0 && (caps.max_x != 1080 || caps.max_y != GAME_HEIGHT) {
+            let sx = ((gx as f32 / 1080.0) * caps.max_x as f32).round() as i32;
+            let sy = ((gy as f32 / GAME_HEIGHT as f32) * caps.max_y as f32).round() as i32;
+            return (sx.clamp(0, caps.max_x), sy.clamp(0, caps.max_y));
+        }
+        (gx, gy)
     }
 
     async fn write_and_wait(
@@ -519,5 +586,21 @@ async fn try_connect_and_handshake(port: u16) -> Result<(TcpStream, MinitouchCap
         Ok(Ok(())) => Err(anyhow!("missing minitouch capability line")),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(anyhow!("handshake timeout")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mumu_vs_bluestacks5_coordinate_mapping() {
+        let mumu_caps = MinitouchCaps { max_contacts: 10, max_x: 760, max_y: 1080, max_pressure: 100 };
+        assert_eq!(MinitouchDaemon::map_game_to_device(42, 707, true, mumu_caps), (53, 42));
+
+        let bs5_caps = MinitouchCaps { max_contacts: 10, max_x: 32767, max_y: 32767, max_pressure: 0 };
+        assert_eq!(MinitouchDaemon::map_game_to_device(540, 380, false, bs5_caps), (16384, 16384));
+        assert_eq!(MinitouchDaemon::map_game_to_device(1080, 760, false, bs5_caps), (32767, 32767));
+        assert_eq!(MinitouchDaemon::map_game_to_device(42, 707, false, bs5_caps), (1274, 30482));
     }
 }

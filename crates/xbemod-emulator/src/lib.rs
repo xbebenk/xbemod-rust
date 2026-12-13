@@ -4,6 +4,7 @@
 //! plus instance detection, launch, ADB connect, and shared-folder checks.
 
 mod app;
+pub mod bluestacks;
 pub mod capture;
 pub mod detect;
 pub mod launch;
@@ -16,6 +17,10 @@ pub mod window;
 
 pub use app::{pull_shared_prefs, push_shared_prefs, DEFAULT_PACKAGE};
 pub use capture::{AdbCapture, AdbMemoryCapture};
+pub use bluestacks::{
+    detect_bluestacks_paths, is_bluestacks_emulator, list_bluestacks_instances,
+    resolve_bluestacks_shared_folder, BlueStacksPaths,
+};
 pub use detect::{detect_mumu_paths, detect_running_mumu, list_mumu_instances};
 pub use launch::{build_control, launch_mumu, set_window, stop_instance, verify_adb_ready, wait_for_stopped};
 pub use mumu_adb::MuMuAdbControl;

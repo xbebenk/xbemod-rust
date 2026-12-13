@@ -468,6 +468,110 @@ pub fn refresh_remaining_bar(
     }
 }
 
+/// Re-scan the attack bar after an event card (`BattleCardChoice`) and merge any newly
+/// appeared or refilled slots (e.g. event troops/spells) without re-arming deployed Heroes.
+/// Returns indices in `bar.slots` that were newly added or refilled.
+pub fn merge_post_event_bar(
+    screen: &Image,
+    bar: &mut AttackBar,
+    ocr: &SymbolOcr,
+    roi: &AttackRoiConfig,
+    assets: &AttackBarAssets,
+) -> Vec<usize> {
+    let scanned = scan_attack_bar(screen, ocr, roi, assets, false);
+    merge_scanned_slots(bar, scanned.slots)
+}
+
+fn merge_scanned_slots(bar: &mut AttackBar, scanned_slots: Vec<AttackSlot>) -> Vec<usize> {
+    let mut updated_indices = Vec::new();
+    let mut matched_existing = vec![false; bar.slots.len()];
+
+    for mut cand in scanned_slots {
+        if cand.kind == UnitKind::Hero {
+            let hero_pos = bar
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(i, s)| {
+                    !matched_existing[*i]
+                        && s.kind == UnitKind::Hero
+                        && s.name.eq_ignore_ascii_case(&cand.name)
+                })
+                .min_by_key(|(_, s)| (s.tap_x - cand.tap_x).abs())
+                .map(|(i, _)| i);
+            if let Some(pos) = hero_pos {
+                matched_existing[pos] = true;
+                let existing = &mut bar.slots[pos];
+                // Sync shifted coordinates (useful for both undeployed heroes and active ability taps)
+                existing.tap_x = cand.tap_x;
+                existing.tap_y = cand.tap_y;
+                existing.ocr_x = cand.ocr_x;
+                existing.ocr_y = cand.ocr_y;
+                existing.header_pixel = cand.header_pixel;
+                continue;
+            }
+            if cand.amount == 0
+                || bar
+                    .slots
+                    .iter()
+                    .any(|s| s.kind == UnitKind::Hero && s.name.eq_ignore_ascii_case(&cand.name))
+            {
+                continue;
+            }
+        } else {
+            if cand.amount == 0 {
+                continue;
+            }
+            // Match by unit name first (nearest tap_x if duplicates exist) so inserted event
+            // troops/spells shifting the bar never collide with old x-coordinates.
+            let same_name_pos = bar
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(i, s)| {
+                    !matched_existing[*i]
+                        && s.kind == cand.kind
+                        && s.name.eq_ignore_ascii_case(&cand.name)
+                })
+                .min_by_key(|(_, s)| (s.tap_x - cand.tap_x).abs())
+                .map(|(i, _)| i);
+
+            if let Some(pos) = same_name_pos {
+                matched_existing[pos] = true;
+                let existing = &mut bar.slots[pos];
+                existing.tap_x = cand.tap_x;
+                existing.tap_y = cand.tap_y;
+                existing.ocr_x = cand.ocr_x;
+                existing.ocr_y = cand.ocr_y;
+                existing.header_pixel = cand.header_pixel;
+                if (existing.amount == 0 && !existing.kind.is_special())
+                    || (existing.kind == UnitKind::Spell && cand.amount > existing.amount)
+                {
+                    existing.amount = cand.amount;
+                    updated_indices.push(pos);
+                }
+                continue;
+            }
+        }
+
+        let new_idx = bar.slots.len();
+        cand.slot_index = new_idx;
+        tracing::info!(
+            "AttackBar (post-event): slot baru {} ({:?}) x{} di ({},{})",
+            cand.name,
+            cand.kind,
+            cand.amount,
+            cand.tap_x,
+            cand.tap_y
+        );
+        bar.slots.push(cand);
+        matched_existing.push(true);
+        updated_indices.push(new_idx);
+    }
+
+    updated_indices
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +610,157 @@ mod tests {
         };
         refresh_remaining_bar(&img, &mut bar, &ocr, &roi);
         assert_eq!(bar.slots[0].amount, 0);
+    }
+
+    #[test]
+    fn merge_post_event_bar_skips_deployed_heroes_and_keeps_active_slots() {
+        let roi = AttackRoiConfig::default();
+        let ocr = SymbolOcr::new();
+        let assets = AttackBarAssets::default();
+        let img = ImageBuf::from_pixel(1080, 760, Rgba([40, 60, 90, 255]));
+        let mut bar = AttackBar {
+            slots: vec![AttackSlot {
+                slot_index: 0,
+                name: "King".to_string(),
+                kind: UnitKind::Hero,
+                amount: 0,
+                tap_x: 374,
+                tap_y: 682,
+                ocr_x: 374,
+                ocr_y: 682,
+                header_pixel: None,
+            }],
+        };
+        let added = merge_post_event_bar(&img, &mut bar, &ocr, &roi, &assets);
+        assert!(added.is_empty());
+        assert_eq!(bar.slots[0].amount, 0);
+    }
+
+    #[test]
+    fn merge_scanned_slots_handles_shifted_slots_and_middle_event_insert() {
+        let mut bar = AttackBar {
+            slots: vec![
+                AttackSlot {
+                    slot_index: 0,
+                    name: "EDrag".to_string(),
+                    kind: UnitKind::Troop,
+                    amount: 0,
+                    tap_x: 94,
+                    tap_y: 695,
+                    ocr_x: 94,
+                    ocr_y: 652,
+                    header_pixel: None,
+                },
+                AttackSlot {
+                    slot_index: 1,
+                    name: "King".to_string(),
+                    kind: UnitKind::Hero,
+                    amount: 0,
+                    tap_x: 374,
+                    tap_y: 682,
+                    ocr_x: 374,
+                    ocr_y: 682,
+                    header_pixel: None,
+                },
+                AttackSlot {
+                    slot_index: 2,
+                    name: "RSpell".to_string(),
+                    kind: UnitKind::Spell,
+                    amount: 1,
+                    tap_x: 557,
+                    tap_y: 708,
+                    ocr_x: 557,
+                    ocr_y: 652,
+                    header_pixel: None,
+                },
+                AttackSlot {
+                    slot_index: 3,
+                    name: "LSpell".to_string(),
+                    kind: UnitKind::Spell,
+                    amount: 0,
+                    tap_x: 899,
+                    tap_y: 703,
+                    ocr_x: 899,
+                    ocr_y: 652,
+                    header_pixel: None,
+                },
+            ],
+        };
+
+        let scanned = vec![
+            // Event troop inserted at far left where EDrag used to sit
+            AttackSlot {
+                slot_index: 0,
+                name: "SQGiwiz".to_string(),
+                kind: UnitKind::Troop,
+                amount: 6,
+                tap_x: 94,
+                tap_y: 695,
+                ocr_x: 94,
+                ocr_y: 652,
+                header_pixel: None,
+            },
+            // Deployed King shifted right
+            AttackSlot {
+                slot_index: 1,
+                name: "King".to_string(),
+                kind: UnitKind::Hero,
+                amount: 0,
+                tap_x: 415,
+                tap_y: 682,
+                ocr_x: 415,
+                ocr_y: 682,
+                header_pixel: None,
+            },
+            // Second event troop inserted between Hero and Spell
+            AttackSlot {
+                slot_index: 2,
+                name: "IceWizard".to_string(),
+                kind: UnitKind::Troop,
+                amount: 4,
+                tap_x: 495,
+                tap_y: 695,
+                ocr_x: 495,
+                ocr_y: 652,
+                header_pixel: None,
+            },
+            // LSpell granted +4 and shifted left to old RSpell spot
+            AttackSlot {
+                slot_index: 3,
+                name: "LSpell".to_string(),
+                kind: UnitKind::Spell,
+                amount: 4,
+                tap_x: 560,
+                tap_y: 703,
+                ocr_x: 560,
+                ocr_y: 652,
+                header_pixel: None,
+            },
+            // Existing RSpell x1 shifted right
+            AttackSlot {
+                slot_index: 4,
+                name: "RSpell".to_string(),
+                kind: UnitKind::Spell,
+                amount: 1,
+                tap_x: 640,
+                tap_y: 708,
+                ocr_x: 640,
+                ocr_y: 652,
+                header_pixel: None,
+            },
+        ];
+
+        let updated = merge_scanned_slots(&mut bar, scanned);
+        assert_eq!(updated, vec![4, 5, 3]);
+        assert_eq!(bar.slots[1].amount, 0);
+        assert_eq!(bar.slots[1].tap_x, 415);
+        assert_eq!(bar.slots[2].amount, 1);
+        assert_eq!(bar.slots[2].tap_x, 640);
+        assert_eq!(bar.slots[3].amount, 4);
+        assert_eq!(bar.slots[3].tap_x, 560);
+        assert_eq!(bar.slots[4].name, "SQGiwiz");
+        assert_eq!(bar.slots[4].amount, 6);
+        assert_eq!(bar.slots[5].name, "IceWizard");
+        assert_eq!(bar.slots[5].amount, 4);
     }
 }

@@ -28,10 +28,11 @@ use xbemod_core::village::size::get_village_size_with_scope;
 use xbemod_core::village::view::converge_view;
 use xbemod_core::{CoCScreenConfig, RunState};
 use xbemod_emulator::{
-    check_shared_folder, connect_mumu_session, detect_mumu_paths, detect_settings,
-    get_window_rect, list_mumu_instances, rename_instance, resolve_shared_folder, set_density,
-    set_font_scale, set_renderer, set_resolution, set_window, stop_instance,
-    EmulatorSessionConfig, EmulatorState, RendererMode,
+    check_shared_folder, connect_mumu_session, detect_bluestacks_paths, detect_mumu_paths,
+    detect_settings, get_window_rect, is_bluestacks_emulator, list_bluestacks_instances,
+    list_mumu_instances, rename_instance, resolve_bluestacks_shared_folder,
+    resolve_shared_folder, set_density, set_font_scale, set_renderer, set_resolution,
+    set_window, stop_instance, EmulatorSessionConfig, EmulatorState, RendererMode,
 };
 
 use xbemod_vision::{SymbolOcr, Template, TemplateMatcher};
@@ -475,6 +476,28 @@ async fn list_instances(
 ) -> Result<()> {
     let profile = Profile::load(profiles_dir.join(&profile_name))?;
     let cfg = &profile.config.general;
+    if is_bluestacks_emulator(&cfg.emulator) {
+        let bs_paths = detect_bluestacks_paths(&cfg.install_dir, &cfg.adb_path)?;
+        let instances = list_bluestacks_instances(&bs_paths).await?;
+        if instances.is_empty() {
+            println!("No BlueStacks 5 instances detected.");
+            return Ok(());
+        }
+        let shared = resolve_bluestacks_shared_folder(&bs_paths, &cfg.shared_folder_path);
+        println!("{:<6} {:<32} {:<10} {:<16} {}", "INDEX", "NAME", "STATE", "SERIAL", "SHARED");
+        for i in &instances {
+            println!(
+                "{:<6} {:<32} {:<10} {:<16} {}",
+                i.index,
+                i.name,
+                format!("{:?}", i.state),
+                i.serial,
+                shared.display()
+            );
+        }
+        return Ok(());
+    }
+
     let paths = detect_mumu_paths(&cfg.install_dir, &cfg.adb_path)?;
     let instances = list_mumu_instances(&paths).await?;
 

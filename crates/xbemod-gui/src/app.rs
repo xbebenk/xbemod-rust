@@ -186,6 +186,7 @@ impl VisionTaskResult {
 
 #[derive(Clone, PartialEq, Eq)]
 struct VisionSessionKey {
+    emulator: String,
     install_dir: String,
     adb_path: String,
     shared_folder_path: Option<PathBuf>,
@@ -199,6 +200,7 @@ struct VisionSessionKey {
 impl VisionSessionKey {
     fn from_cfg(cfg: &EmulatorSessionConfig) -> Self {
         Self {
+            emulator: cfg.emulator.clone(),
             install_dir: cfg.install_dir.clone(),
             adb_path: cfg.adb_path.clone(),
             shared_folder_path: cfg.shared_folder_path.clone(),
@@ -3319,6 +3321,11 @@ impl ConfigApp {
 
     fn emu_paths(&self) -> Option<MuMuPaths> {
         let cfg = &self.config.general;
+        if xbemod_emulator::is_bluestacks_emulator(&cfg.emulator) {
+            return xbemod_emulator::detect_bluestacks_paths(&cfg.install_dir, &cfg.adb_path)
+                .map(|b| b.as_mumu_paths())
+                .ok();
+        }
         detect_mumu_paths(&cfg.install_dir, &cfg.adb_path).ok()
     }
 
