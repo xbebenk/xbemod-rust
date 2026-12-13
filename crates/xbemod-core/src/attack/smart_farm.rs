@@ -7,7 +7,8 @@ use crate::attack::roi::AttackRoiConfig;
 use crate::attack::search::{end_battle_and_return_home_with_report, read_enemy_loot, read_return_home_loot};
 use crate::attack::spells::{
     deploy_pre_troop_spells, detect_army_style, detect_troop_health_bars,
-    step_mid_battle_spells, ArmyStyle, SpellBattleContext,
+    scan_static_heavy_defenses, step_mid_battle_spells, ArmyStyle, SpellBattleContext,
+    StaticDefenseTarget,
 };
 use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
@@ -18,8 +19,10 @@ use crate::village::scenery::{expand_diamond_tiles, is_inside_diamond, ScanScope
 use crate::village::size::get_village_size_with_scope;
 use crate::village::townhall::{detect_enemy_th_in_cache, ThMatch};
 use anyhow::Result;
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use xbemod_vision::{ColorAnalyzer, Image, SymbolOcr, Template, TemplateMatcher};
 
 /// Four quadrants of the village diamond.
@@ -144,11 +147,47 @@ fn load_pngs_with_weight(dir: &Path, weight: u32, out: &mut Vec<(String, Templat
 
 fn load_smartfarm_building_templates(dir: &Path) -> Vec<(String, Template, u32)> {
     let mut out = Vec::new();
-    // Flat PNGs in smartfarm/ + weighted collector/storage subfolders (TH is scanned separately once)
     load_pngs_with_weight(dir, 1, &mut out);
     load_pngs_with_weight(&dir.join("collector"), 1, &mut out);
     load_pngs_with_weight(&dir.join("storage"), 2, &mut out);
     out
+}
+
+fn smartfarm_dir_signature(dir: &Path) -> Vec<(String, u64, u128)> {
+    let mut sig = Vec::new();
+    for (tag, sub) in [("root", dir.to_path_buf()), ("collector", dir.join("collector")), ("storage", dir.join("storage"))] {
+        if let Ok(entries) = std::fs::read_dir(&sub) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("png")) != Some(true) { continue; }
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                let meta = entry.metadata().ok();
+                let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let mtime = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+                sig.push((format!("{}/{}", tag, name), len, mtime));
+            }
+        }
+    }
+    sig.sort();
+    sig
+}
+
+type SmartFarmCacheEntry = (Vec<(String, u64, u128)>, Arc<Vec<(String, Template, u32)>>);
+
+fn cached_smartfarm_building_templates(dir: &Path) -> Arc<Vec<(String, Template, u32)>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, SmartFarmCacheEntry>>> = OnceLock::new();
+    let sig = smartfarm_dir_signature(dir);
+    let key = dir.to_path_buf();
+    let lock = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = lock.lock() {
+        if let Some((old_sig, tmpls)) = guard.get(&key) {
+            if *old_sig == sig { return Arc::clone(tmpls); }
+        }
+        let loaded = Arc::new(load_smartfarm_building_templates(dir));
+        guard.insert(key, (sig, Arc::clone(&loaded)));
+        return loaded;
+    }
+    Arc::new(load_smartfarm_building_templates(dir))
 }
 
 fn side_idx(s: Side4) -> usize {
@@ -246,11 +285,47 @@ pub fn choose_sides_from_scores(
 }
 
 struct SmartFarmPlan {
+    scenery: String,
     raw_diamond: (i32, i32, i32, i32),
     small_diamond: (i32, i32, i32, i32),
     sides: Vec<Side4>,
+    scores: [u32; 4],
+    in_count: u32,
+    out_count: u32,
     enemy_th: Option<ThMatch>,
     detected_pts: Vec<(i32, i32, bool, u32)>,
+    matched_labels: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SmartFarmInspectReport {
+    pub scenery: String,
+    pub diamond: (i32, i32, i32, i32),
+    pub sides: Vec<Side4>,
+    pub scores: [u32; 4],
+    pub in_count: u32,
+    pub out_count: u32,
+    pub enemy_th: Option<ThMatch>,
+    pub matched_buildings: Vec<String>,
+    pub airdef_hits: Vec<StaticDefenseTarget>,
+    pub heavy_defenses: Vec<StaticDefenseTarget>,
+}
+
+impl SmartFarmInspectReport {
+    pub fn format_summary(&self) -> String {
+        let th_str = self.enemy_th.as_ref()
+            .map(|t| format!("TH{}@({},{},{:.2})", t.level, t.center.0, t.center.1, t.confidence))
+            .unwrap_or_else(|| "none".to_string());
+        let sides_str: Vec<&str> = self.sides.iter().map(|s| s.as_str()).collect();
+        let ad_str: Vec<String> = self.airdef_hits.iter().map(|d| format!("{}@({},{})", d.label, d.x, d.y)).collect();
+        let hd_str: Vec<String> = self.heavy_defenses.iter().map(|d| format!("{}@({},{})", d.label, d.x, d.y)).collect();
+        format!(
+            "scenery={} diamond={:?} | TH={} | sides={:?} scores(TL={} TR={} BL={} BR={}) In={}/Out={} | buildings({})={:?} | airdef={:?} | freeze={:?}",
+            if self.scenery.is_empty() { "?" } else { &self.scenery },
+            self.diamond, th_str, sides_str, self.scores[0], self.scores[1], self.scores[2], self.scores[3],
+            self.in_count, self.out_count, self.matched_buildings.len(), self.matched_buildings, ad_str, hd_str
+        )
+    }
 }
 
 fn draw_diamond_outline(img: &mut Image, d: (i32, i32, i32, i32), rgba: (u8, u8, u8, u8), thick: i32) {
@@ -309,7 +384,7 @@ fn save_smartfarm_debug_overlay(
     for &side in &plan.sides {
         let (start, end) = edge_from_diamond(deploy_diamond, side, 1, bounds);
         draw_line(&mut ov, start, end, (40, 255, 80, 255), 2);
-        for (px, py) in interpolate_points(start, end, 10) {
+        for (px, py) in interpolate_deploy_points(start, end, 10) {
             draw_rect(&mut ov, px - 3, py - 3, 7, 7, (0, 255, 0, 255), 2);
         }
     }
@@ -330,7 +405,7 @@ fn plan_smart_farm_sides(screen: &Image, roi: &AttackRoiConfig) -> SmartFarmPlan
     let diamond = vs.diamond.unwrap_or((99, 903, 59, 672));
     let small_diamond = inner_diamond(diamond);
 
-    let templates = load_smartfarm_building_templates(&roi.smartfarm_templates_dir);
+    let templates = cached_smartfarm_building_templates(&roi.smartfarm_templates_dir);
 
     let matcher = TemplateMatcher {
         min_confidence: roi.smartfarm_min_confidence,
@@ -348,11 +423,16 @@ fn plan_smart_farm_sides(screen: &Image, roi: &AttackRoiConfig) -> SmartFarmPlan
     let Some(cache) = TemplateMatcher::prepare_region_cache(screen, region) else {
         let chosen = fallback_adjacent_sides(roi.smartfarm_max_sides);
         return SmartFarmPlan {
+            scenery: vs.scenery,
             raw_diamond: diamond,
             small_diamond,
             sides: chosen,
+            scores: [0; 4],
+            in_count: 0,
+            out_count: 0,
             enemy_th: None,
             detected_pts: Vec::new(),
+            matched_labels: Vec::new(),
         };
     };
 
@@ -360,6 +440,7 @@ fn plan_smart_farm_sides(screen: &Image, roi: &AttackRoiConfig) -> SmartFarmPlan
     let mut in_count = 0u32;
     let mut out_count = 0u32;
     let mut detected_pts: Vec<(i32, i32, bool, u32)> = Vec::new();
+    let mut matched_labels: Vec<String> = Vec::new();
 
     // 1. Detect single best Enemy TH once using the shared RegionCache
     let enemy_th = detect_enemy_th_in_cache(&cache, diamond, &vs.scenery, roi.smartfarm_min_confidence);
@@ -377,27 +458,18 @@ fn plan_smart_farm_sides(screen: &Image, roi: &AttackRoiConfig) -> SmartFarmPlan
     }
 
     // 2. Scan collector/storage/flat SmartFarm templates
-    for (_name, tmpl, weight) in &templates {
+    for (name, tmpl, weight) in templates.iter() {
         for m in matcher.find_all_region_cached(&cache, tmpl) {
             let (cx, cy) = m.center();
-            if !is_inside_diamond(cx, cy, diamond) {
-                continue;
-            }
-            let dedup = detected_pts
-                .iter()
-                .any(|&(px, py, _, _)| (px - cx).abs() < 12 && (py - cy).abs() < 12);
-            if dedup {
-                continue;
-            }
+            if !is_inside_diamond(cx, cy, diamond) { continue; }
+            let dedup = detected_pts.iter().any(|&(px, py, _, _)| (px - cx).abs() < 12 && (py - cy).abs() < 12);
+            if dedup { continue; }
             let is_in = is_inside_diamond(cx, cy, small_diamond);
-            if is_in {
-                in_count += 1;
-            } else {
-                out_count += 1;
-            }
+            if is_in { in_count += 1; } else { out_count += 1; }
             let s = classify_side(cx, cy, diamond);
             scores[side_idx(s)] += *weight;
             detected_pts.push((cx, cy, is_in, *weight));
+            matched_labels.push(format!("{}@({},{},{:.2})", name, cx, cy, m.confidence));
         }
     }
 
@@ -429,16 +501,61 @@ fn plan_smart_farm_sides(screen: &Image, roi: &AttackRoiConfig) -> SmartFarmPlan
     );
 
     SmartFarmPlan {
+        scenery: vs.scenery,
         raw_diamond: diamond,
         small_diamond,
         sides: chosen,
+        scores,
+        in_count,
+        out_count,
         enemy_th,
         detected_pts,
+        matched_labels,
+    }
+}
+
+pub fn inspect_smartfarm_plan(screen: &Image, roi: &AttackRoiConfig, save_debug: bool) -> SmartFarmInspectReport {
+    let plan = plan_smart_farm_sides(screen, roi);
+    let deploy_diamond = expand_diamond_tiles(plan.raw_diamond, 1.5);
+    let ad_dir = Path::new("assets").join("templates").join("spells").join("airdef");
+    let freeze_dir = Path::new("assets").join("templates").join("spells").join("freeze");
+    let airdef_hits = scan_static_heavy_defenses(screen, deploy_diamond, &ad_dir);
+    let heavy_defenses = scan_static_heavy_defenses(screen, deploy_diamond, &freeze_dir);
+    if save_debug {
+        let dir = Path::new("Logs").join("attack_crops");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = screen.save(dir.join("smartfarm_raw.png"));
+        let mut extra = Vec::new();
+        let funnel_pt = funnel_corner_point_for_sides(deploy_diamond, &plan.sides, roi.deploy_bounds);
+        let (_solo_side, solo_pt) = solo_flank_point(deploy_diamond, &plan.sides, roi.deploy_bounds);
+        extra.push((funnel_pt, (255, 215, 0, 255)));
+        extra.push((solo_pt, (0, 200, 255, 255)));
+        for d in &airdef_hits { extra.push(((d.x, d.y), (120, 180, 255, 255))); }
+        for d in &heavy_defenses { extra.push(((d.x, d.y), (255, 80, 160, 255))); }
+        save_smartfarm_debug_overlay(screen, &plan, deploy_diamond, roi.deploy_bounds, &extra);
+    }
+    SmartFarmInspectReport {
+        scenery: plan.scenery,
+        diamond: plan.raw_diamond,
+        sides: plan.sides,
+        scores: plan.scores,
+        in_count: plan.in_count,
+        out_count: plan.out_count,
+        enemy_th: plan.enemy_th,
+        matched_buildings: plan.matched_labels,
+        airdef_hits,
+        heavy_defenses,
     }
 }
 
 /// Tactical deploy wave priority (lower = deployed first, mirroring AutoIt `$listInfoDeploy`).
+#[inline]
+fn canonical_unit_stem(name: &str) -> &str {
+    name.split('_').next().unwrap_or(name).trim_end_matches('+')
+}
+
 fn troop_deploy_priority(name: &str) -> (u8, usize) {
+    let name = canonical_unit_stem(name);
     let order: &[(&str, u8)] = &[
         ("Gole", 1),
         ("Lava", 1),
@@ -517,6 +634,25 @@ pub(crate) fn interpolate_points(
     let mut pts = Vec::with_capacity(count);
     for i in 0..count {
         let t = i as f32 / (count - 1) as f32;
+        let x = (start.0 as f32 + (end.0 - start.0) as f32 * t).round() as i32;
+        let y = (start.1 as f32 + (end.1 - start.1) as f32 * t).round() as i32;
+        pts.push((x, y));
+    }
+    pts
+}
+
+/// Deploy-safe edge point interpolation: avoids dumping low-count waves (tanks / wall breakers)
+/// on extreme corner vertices by using midpoint cells (`<= 4`) or an inset span (`>= 5`).
+pub(crate) fn interpolate_deploy_points(start: (i32, i32), end: (i32, i32), count: usize) -> Vec<(i32, i32)> {
+    if count == 0 { return Vec::new(); }
+    if count == 1 { return vec![((start.0 + end.0) / 2, (start.1 + end.1) / 2)]; }
+    let mut pts = Vec::with_capacity(count);
+    for i in 0..count {
+        let t = if count <= 4 {
+            (i as f32 + 0.5) / count as f32
+        } else {
+            0.06 + 0.88 * (i as f32 / (count - 1) as f32)
+        };
         let x = (start.0 as f32 + (end.0 - start.0) as f32 * t).round() as i32;
         let y = (start.1 as f32 + (end.1 - start.1) as f32 * t).round() as i32;
         pts.push((x, y));
@@ -659,7 +795,7 @@ async fn deploy_slot_along_diamond(
         );
         let drop_n = edge_quota.min(max_points_per_edge.max(1)).max(1);
         tracing::debug!("SmartFarm: edge {} {:?} -> {:?} (pts={})", side.as_str(), start, end, drop_n);
-        let pts = interpolate_points(start, end, drop_n);
+        let pts = interpolate_deploy_points(start, end, drop_n);
         let base_taps = edge_quota / drop_n;
         let extra_taps = edge_quota % drop_n;
 
@@ -1104,23 +1240,7 @@ pub(crate) async fn monitor_battle_with_spells(
                 }
             }
             ScreenStep::AttackPage => {
-                for hero in &mut dropped_heroes {
-                    let hero_delay = Duration::from_secs(
-                        bot.config
-                            .attack
-                            .hero_delays
-                            .delay_for(&hero.name, bot.config.attack.hero_ability_delay_secs),
-                    );
-                    if !hero.activated && hero.dropped_at.elapsed() >= hero_delay {
-                        tracing::info!(
-                            "Battle: aktivasi ability Hero {} ({}s sejak turun)",
-                            hero.name,
-                            hero.dropped_at.elapsed().as_secs()
-                        );
-                        let _ = tap(&*bot.emulator, hero.tap_x, hero.tap_y).await;
-                        hero.activated = true;
-                    }
-                }
+                activate_due_hero_abilities(bot, &mut dropped_heroes, "Battle").await;
 
                 let (rem_units, cur_loot, cur_pct) = {
                     let ocr = bot.auto_upgrade_ocr.borrow();
@@ -1345,34 +1465,55 @@ pub(crate) async fn monitor_battle_with_spells(
 }
 
 fn is_funnel_hero(name: &str) -> bool {
-    matches!(name.to_ascii_lowercase().as_str(), "king" | "queen")
+    matches!(canonical_unit_stem(name).to_ascii_lowercase().as_str(), "king" | "queen")
 }
 
 fn is_solo_hero(name: &str) -> bool {
-    name.eq_ignore_ascii_case("duke")
+    canonical_unit_stem(name).eq_ignore_ascii_case("duke")
 }
 
 fn is_cleanup_hero(name: &str) -> bool {
-    name.eq_ignore_ascii_case("champion")
+    canonical_unit_stem(name).eq_ignore_ascii_case("champion")
 }
 
 fn is_air_siege(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "battleb" | "stones" | "skyw"
-    )
+    matches!(canonical_unit_stem(name).to_ascii_lowercase().as_str(), "battleb" | "stones" | "skyw")
+}
+
+async fn activate_due_hero_abilities(bot: &Bot, dropped_heroes: &mut [DroppedHero], phase: &str) {
+    for hero in dropped_heroes {
+        let hero_delay = Duration::from_secs(
+            bot.config.attack.hero_delays.delay_for(&hero.name, bot.config.attack.hero_ability_delay_secs),
+        );
+        if !hero.activated && hero.dropped_at.elapsed() >= hero_delay {
+            tracing::info!("{}: aktivasi ability Hero {} ({}s sejak turun)", phase, hero.name, hero.dropped_at.elapsed().as_secs());
+            let _ = tap(&*bot.emulator, hero.tap_x, hero.tap_y).await;
+            hero.activated = true;
+        }
+    }
 }
 
 /// Right-hand outer corner point on `side` edge for King/Queen funneling.
-pub fn funnel_corner_point(
-    diamond: (i32, i32, i32, i32),
-    side: Side4,
-    bounds: (i32, i32, i32, i32),
-) -> (i32, i32) {
+pub fn funnel_corner_point(diamond: (i32, i32, i32, i32), side: Side4, bounds: (i32, i32, i32, i32)) -> (i32, i32) {
     let (s, e) = edge_from_diamond(diamond, side, 1, bounds);
     let (right_pt, other_pt) = if e.0 >= s.0 { (e, s) } else { (s, e) };
     let x = (right_pt.0 as f32 + (other_pt.0 - right_pt.0) as f32 * 0.18).round() as i32;
     let y = (right_pt.1 as f32 + (other_pt.1 - right_pt.1) as f32 * 0.18).round() as i32;
+    (x.clamp(bounds.0, bounds.1), y.clamp(bounds.2, bounds.3))
+}
+
+/// Outer corner on `sides[0]` away from `sides[1]` when attacking 2 adjacent sides.
+pub fn funnel_corner_point_for_sides(diamond: (i32, i32, i32, i32), sides: &[Side4], bounds: (i32, i32, i32, i32)) -> (i32, i32) {
+    let primary = sides.first().copied().unwrap_or(Side4::TopLeft);
+    if sides.len() < 2 { return funnel_corner_point(diamond, primary, bounds); }
+    let (s, e) = edge_from_diamond(diamond, primary, 1, bounds);
+    let (s2, e2) = edge_from_diamond(diamond, sides[1], 1, bounds);
+    let m2 = ((s2.0 + e2.0) / 2, (s2.1 + e2.1) / 2);
+    let d2_s = (s.0 - m2.0) * (s.0 - m2.0) + (s.1 - m2.1) * (s.1 - m2.1);
+    let d2_e = (e.0 - m2.0) * (e.0 - m2.0) + (e.1 - m2.1) * (e.1 - m2.1);
+    let (outer_pt, other_pt) = if d2_s >= d2_e { (s, e) } else { (e, s) };
+    let x = (outer_pt.0 as f32 + (other_pt.0 - outer_pt.0) as f32 * 0.18).round() as i32;
+    let y = (outer_pt.1 as f32 + (other_pt.1 - outer_pt.1) as f32 * 0.18).round() as i32;
     (x.clamp(bounds.0, bounds.1), y.clamp(bounds.2, bounds.3))
 }
 
@@ -1428,7 +1569,7 @@ pub async fn run_smart_farm(
     let initial_troops = bar.total_troops();
     let army_style = detect_army_style(bar);
 
-    let funnel_pt = funnel_corner_point(diamond, primary_side, bounds);
+    let funnel_pt = funnel_corner_point_for_sides(diamond, &sides, bounds);
     let (duke_side, duke_pt) = solo_flank_point(diamond, &sides, bounds);
 
     if save_debug {
@@ -1452,9 +1593,7 @@ pub async fn run_smart_farm(
     // 0. Pre-deploy spells (Earthquake wall-break / optional AirDef Lightning)
     let pre_spells = deploy_pre_troop_spells(bot, bar, &initial_img, diamond, &sides).await?;
     if pre_spells > 0 {
-        let now = Instant::now();
-        started.get_or_insert(now);
-        deploy_started.get_or_insert(now);
+        started.get_or_insert_with(Instant::now);
         units_deployed += pre_spells;
     }
 
@@ -1555,19 +1694,7 @@ pub async fn run_smart_farm(
         let wait_start = Instant::now();
         while wait_start.elapsed() < Duration::from_secs(FUNNEL_WAIT_SECS) {
             check_control().await?;
-            for hero in &mut dropped_heroes {
-                let hero_delay = Duration::from_secs(
-                    bot.config
-                        .attack
-                        .hero_delays
-                        .delay_for(&hero.name, bot.config.attack.hero_ability_delay_secs),
-                );
-                if !hero.activated && hero.dropped_at.elapsed() >= hero_delay {
-                    tracing::info!("SmartFarm Funnel: aktivasi ability Hero {}", hero.name);
-                    let _ = tap(&*bot.emulator, hero.tap_x, hero.tap_y).await;
-                    hero.activated = true;
-                }
-            }
+            activate_due_hero_abilities(bot, &mut dropped_heroes, "SmartFarm Funnel").await;
             sleep_control(Duration::from_millis(500)).await?;
         }
     }
@@ -1612,6 +1739,7 @@ pub async fn run_smart_farm(
             deploy_started.get_or_insert(now);
         }
         units_deployed += n;
+        activate_due_hero_abilities(bot, &mut dropped_heroes, "SmartFarm Deploy").await;
         sleep_control(Duration::from_millis(140)).await?;
     }
 
@@ -1730,8 +1858,11 @@ pub async fn run_smart_farm(
         }
     }
 
+    activate_due_hero_abilities(bot, &mut dropped_heroes, "SmartFarm Deploy").await;
+
     // 4. Shared 2-pass leftover sweep (pass 1 primary side, pass 2 safe corner points)
     units_deployed += sweep_leftover_troops(bot, bar, diamond, primary_side, &mut last_card_check).await?;
+    activate_due_hero_abilities(bot, &mut dropped_heroes, "SmartFarm Leftover").await;
 
     // 5. Cleanup Hero (Champion) deployed LAST behind surviving troops
     for (idx, name, tap_pos) in hero_slots.iter().filter(|(_, n, _)| is_cleanup_hero(n)).cloned() {
@@ -1789,7 +1920,8 @@ pub async fn run_smart_farm(
     let enemy_th_pos = plan.enemy_th.as_ref().map(|t| (t.level, t.center.0, t.center.1));
     let spell_ctx = SpellBattleContext::new(diamond, &sides, initial_troops)
         .with_enemy_th(enemy_th_pos)
-        .with_army_style(army_style);
+        .with_army_style(army_style)
+        .with_initial_scan(&initial_img);
     let outcome = monitor_battle_with_spells(
         bot,
         bar,
@@ -1873,5 +2005,35 @@ mod tests {
         assert!(funnel.0 >= bounds.0 && funnel.0 <= bounds.1 && funnel.1 >= bounds.2 && funnel.1 <= bounds.3);
         assert!(solo_pt.0 >= bounds.0 && solo_pt.0 <= bounds.1 && solo_pt.1 >= bounds.2 && solo_pt.1 <= bounds.3);
         assert_ne!(funnel, solo_pt);
+    }
+
+    #[test]
+    fn deploy_points_avoid_extreme_corners_for_wall_breakers_and_tanks() {
+        let s = (100, 400);
+        let e = (500, 100);
+        let wb = interpolate_deploy_points(s, e, 2);
+        assert_eq!(wb, vec![(200, 325), (400, 175)]);
+        let tanks = interpolate_deploy_points(s, e, 3);
+        assert_eq!(tanks.len(), 3);
+        assert_eq!(tanks[1], (300, 250));
+        assert!(tanks[0].0 > s.0 && tanks[2].0 < e.0);
+    }
+
+    #[test]
+    fn funnel_corner_for_two_adjacent_sides_avoids_shared_vertex() {
+        let diamond = (100, 900, 60, 660);
+        let bounds = (18, 1062, 58, 588);
+        let pt = funnel_corner_point_for_sides(diamond, &[Side4::TopLeft, Side4::TopRight], bounds);
+        assert!(pt.0 < 250 && pt.1 > 220, "expected outer TL corner, got {:?}", pt);
+    }
+
+    #[test]
+    fn canonical_names_keep_priority_and_hero_roles() {
+        assert_eq!(troop_deploy_priority("Giant+"), troop_deploy_priority("Giant"));
+        assert_eq!(troop_deploy_priority("Wall_2"), troop_deploy_priority("Wall"));
+        assert!(is_funnel_hero("King_2"));
+        assert!(is_solo_hero("Duke+"));
+        assert!(is_cleanup_hero("Champion_2"));
+        assert!(is_air_siege("BattleB_2"));
     }
 }

@@ -7,6 +7,8 @@ use crate::village::scenery::{is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 use xbemod_vision::template::RegionCache;
 use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
 
@@ -101,6 +103,39 @@ pub fn load_default_townhall_templates() -> Vec<(u8, String, Template)> {
         return primary;
     }
     load_townhall_templates(Path::new(LEGACY_TOWNHALL_TEMPLATES_DIR))
+}
+
+fn dir_png_signature(dir: &Path) -> Option<Vec<(String, u64, u128)>> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut sig = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("png")) != Some(true) { continue; }
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let meta = entry.metadata().ok();
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let mtime = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+        sig.push((name, len, mtime));
+    }
+    sig.sort();
+    Some(sig)
+}
+
+type ThCacheEntry = (Option<Vec<(String, u64, u128)>>, Arc<Vec<(u8, String, Template)>>);
+
+pub fn cached_default_townhall_templates() -> Arc<Vec<(u8, String, Template)>> {
+    static CACHE: OnceLock<Mutex<Option<ThCacheEntry>>> = OnceLock::new();
+    let sig = dir_png_signature(active_templates_dir());
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        if let Some((ref old_sig, ref tmpls)) = *guard {
+            if !tmpls.is_empty() && *old_sig == sig { return Arc::clone(tmpls); }
+        }
+        let loaded = Arc::new(load_default_townhall_templates());
+        if !loaded.is_empty() { *guard = Some((sig, Arc::clone(&loaded))); }
+        return loaded;
+    }
+    Arc::new(load_default_townhall_templates())
 }
 
 fn active_templates_dir() -> &'static Path {
@@ -203,7 +238,7 @@ pub fn detect_enemy_th_in_cache(
     scenery: &str,
     min_confidence: f32,
 ) -> Option<ThMatch> {
-    let templates = load_default_townhall_templates();
+    let templates = cached_default_townhall_templates();
     if templates.is_empty() {
         return None;
     }

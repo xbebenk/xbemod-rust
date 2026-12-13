@@ -20,4 +20,4 @@ pub use search::{
     click_next_base, end_battle_and_return_home, enter_search, matches_search_filters,
     end_battle_and_return_home_with_report, read_enemy_loot, read_return_home_loot, read_win_bonus, run_village_search, ReturnHomeReportLoot,
 };
-pub use smart_farm::{inspect_battle_ebo, run_smart_farm, BattleEboSnapshot};
+pub use smart_farm::{inspect_battle_ebo, inspect_smartfarm_plan, run_smart_farm, BattleEboSnapshot, SmartFarmInspectReport};

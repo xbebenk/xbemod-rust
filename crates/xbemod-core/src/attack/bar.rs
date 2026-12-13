@@ -227,7 +227,7 @@ pub fn scan_attack_bar(
             handles.push(s.spawn(move || {
                 let mut local = Vec::new();
                 for &(stem, tmpl) in chunk {
-                    for m in matcher_ref.find_all_cached(cache_ref, tmpl) {
+                    for m in matcher_ref.find_all_region_cached(cache_ref, tmpl) {
                         let (cx, cy) = m.center();
                         local.push((
                             canonical_unit_name(stem).to_string(),
@@ -274,7 +274,7 @@ pub fn scan_attack_bar(
         let mut found_x: Option<(i32, i32, f32)> = None;
         if let Some(x_cache) = TemplateMatcher::prepare_region_cache(screen, search_bounds) {
             for (_, x_tmpl) in &assets.amount_x {
-                if let Some(xm) = x_matcher.find_best_cached(&x_cache, x_tmpl) {
+                if let Some(xm) = x_matcher.find_best_region_cached(&x_cache, x_tmpl) {
                     if found_x.map_or(true, |prev| xm.confidence > prev.2) {
                         found_x = Some((xm.x + xm.w as i32, xm.y, xm.confidence));
                     }
@@ -446,15 +446,23 @@ pub fn refresh_remaining_bar(
             continue;
         }
         if !slot.kind.is_special() {
-            let r = (
-                slot.ocr_x,
-                slot.ocr_y,
-                roi.amount_after_x_crop.2,
-                roi.amount_after_x_crop.3,
-            );
-            let rem = ocr_slot_amount(screen, ocr, r, &roi.bar_font, None);
-            if rem > 0 && rem <= slot.amount {
-                slot.amount = rem;
+            let (cw, ch) = if slot.ocr_y == roi.amount_fallback_crop.1 {
+                (roi.amount_fallback_crop.2, roi.amount_fallback_crop.3)
+            } else {
+                (roi.amount_after_x_crop.2, roi.amount_after_x_crop.3)
+            };
+            let r = (slot.ocr_x, slot.ocr_y, cw, ch);
+            let white_px = isolate_white_digits(&crop_safe(screen, r), 200)
+                .pixels()
+                .filter(|p| p[0] == 255)
+                .count();
+            if white_px < 3 {
+                slot.amount = 0;
+            } else {
+                let rem = ocr_slot_amount(screen, ocr, r, &roi.bar_font, None);
+                if rem > 0 && rem <= slot.amount {
+                    slot.amount = rem;
+                }
             }
         }
     }
@@ -472,5 +480,31 @@ mod tests {
         assert_eq!(classify_unit("LogL"), UnitKind::Siege);
         assert_eq!(classify_unit("LSpell_2"), UnitKind::Spell);
         assert_eq!(classify_unit("EDrag"), UnitKind::Troop);
+    }
+
+    #[test]
+    fn refresh_remaining_bar_clears_slot_when_digits_gone() {
+        let roi = AttackRoiConfig::default();
+        let ocr = SymbolOcr::new();
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([40, 60, 90, 255]));
+        let hx = 100u32;
+        let hy = roi.normal_header_pixel.1 as u32;
+        let hdr_col = Rgba([90, 140, 210, 255]);
+        img.put_pixel(hx, hy, hdr_col);
+        let mut bar = AttackBar {
+            slots: vec![AttackSlot {
+                slot_index: 0,
+                name: "Barb".to_string(),
+                kind: UnitKind::Troop,
+                amount: 45,
+                tap_x: 115,
+                tap_y: roi.slot_tap_y,
+                ocr_x: 114,
+                ocr_y: roi.amount_after_x_crop.1,
+                header_pixel: Some((hx, hy, hdr_col)),
+            }],
+        };
+        refresh_remaining_bar(&img, &mut bar, &ocr, &roi);
+        assert_eq!(bar.slots[0].amount, 0);
     }
 }

@@ -2568,6 +2568,34 @@ impl ConfigApp {
                                 );
                             }
 
+                            if ui.button(format!("{}  Test SmartFarm Plan", icons::SCAN)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test SmartFarm Plan...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Attack,
+                                    true,
+                                    false,
+                                    "Running Test SmartFarm Plan...",
+                                    |mut b| async move {
+                                        if !b.screenshot_path.as_os_str().is_empty() {
+                                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                        }
+                                        let img = b.capture.capture(None).await?;
+                                        let rep = xbemod_core::attack::inspect_smartfarm_plan(
+                                            &img,
+                                            &b.attack_roi,
+                                            true,
+                                        );
+                                        Ok(VisionTaskResult::ok(
+                                            VisionTarget::Attack,
+                                            format!(
+                                                "{} | saved Logs/attack_crops/smartfarm_debug.png",
+                                                rep.format_summary()
+                                            ),
+                                        ))
+                                    },
+                                );
+                            }
+
                             if ui.button(format!("{}  Test ReturnHome Loot", icons::COINS)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test ReturnHome Loot (Gain + Bonus)...");
                                 s.spawn_vision_task(
