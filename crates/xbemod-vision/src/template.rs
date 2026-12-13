@@ -422,134 +422,10 @@ impl TemplateMatcher {
 
     /// Find all non-overlapping matches of `needle` inside a precomputed `RegionCache`
     /// (supports multiple slots of the same unit/spell on a horizontal bar).
+    /// Uses an exact 1x1 scan so small/sharp templates at odd coordinates are never skipped
+    /// by a 2x2 coarse stride, followed by 2D IoU NMS.
     pub fn find_all_cached(&self, cache: &RegionCache, needle: &Template) -> Vec<Match> {
-        let (n_w, n_h) = needle.image.dimensions();
-        if n_w == 0 || n_h == 0 {
-            return Vec::new();
-        }
-        let nw = n_w as usize;
-        let nh = n_h as usize;
-        if cache.roi_w < nw || cache.roi_h < nh {
-            return Vec::new();
-        }
-        let max_rx = cache.roi_w - nw;
-        let max_ry = cache.roi_h - nh;
-
-        let needle_raw = needle.image.as_raw();
-        let area_c = (nw * nh * 3) as f64;
-        let mut sum_n = 0u64;
-        for px in needle_raw.chunks_exact(4) {
-            sum_n += px[0] as u64 + px[1] as u64 + px[2] as u64;
-        }
-        let n_mean = (sum_n as f64 / area_c) as f32;
-
-        let mut needle_rgba = Vec::with_capacity(nw * nh * 4);
-        let mut n_norm_sq = 0.0f64;
-        for px in needle_raw.chunks_exact(4) {
-            let r = px[0] as f32 - n_mean;
-            let g = px[1] as f32 - n_mean;
-            let b = px[2] as f32 - n_mean;
-            needle_rgba.push(r);
-            needle_rgba.push(g);
-            needle_rgba.push(b);
-            needle_rgba.push(0.0);
-            n_norm_sq += (r as f64) * (r as f64) + (g as f64) * (g as f64) + (b as f64) * (b as f64);
-        }
-        let n_norm = n_norm_sq.sqrt();
-        if n_norm < 1e-6 {
-            return Vec::new();
-        }
-
-        let row_floats = nw * 4;
-        let roi_stride_floats = cache.roi_w * 4;
-
-        let eval_at = |rx: usize, ry: usize| -> f32 {
-            let (sum_x, sum_x2) = cache.sat.query(rx, ry, nw, nh);
-            let x_var = (sum_x2 - (sum_x * sum_x) / area_c).max(0.0);
-            if x_var < 1e-6 {
-                return -1.0;
-            }
-
-            let mut sum_xy = 0.0f32;
-            let mut h_idx = (ry * cache.roi_w + rx) * 4;
-            let mut n_idx = 0;
-
-            for _ in 0..nh {
-                let h_slice = &cache.hay_roi[h_idx..h_idx + row_floats];
-                let n_slice = &needle_rgba[n_idx..n_idx + row_floats];
-                sum_xy += dot_product_f32(h_slice, n_slice);
-                h_idx += roi_stride_floats;
-                n_idx += row_floats;
-            }
-
-            let denom = x_var.sqrt() * n_norm;
-            ((sum_xy as f64) / denom).clamp(-1.0, 1.0) as f32
-        };
-
-        let coarse_thresh = (self.min_confidence - 0.15).max(0.45);
-        let mut coarse_hits: Vec<(u32, u32, f32)> = Vec::new();
-        let mut ry = 0;
-        while ry <= max_ry {
-            let mut rx = 0;
-            while rx <= max_rx {
-                let conf = eval_at(rx, ry);
-                if conf >= coarse_thresh {
-                    coarse_hits.push((rx as u32, ry as u32, conf));
-                }
-                rx += 2;
-            }
-            ry += 2;
-        }
-
-        if coarse_hits.is_empty() {
-            return Vec::new();
-        }
-
-        coarse_hits.sort_by(|a, b| b.2.total_cmp(&a.2));
-        let sep_x = (nw as i32 / 2).max(8);
-        let sep_y = (nh as i32 / 2).max(8);
-        let mut peaks: Vec<(u32, u32)> = Vec::new();
-        for (cx, cy, _) in coarse_hits {
-            let near = peaks.iter().any(|&(px, py)| {
-                (px as i32 - cx as i32).abs() < sep_x && (py as i32 - cy as i32).abs() < sep_y
-            });
-            if !near {
-                peaks.push((cx, cy));
-                if peaks.len() >= 32 {
-                    break;
-                }
-            }
-        }
-
-        let mut raw_matches: Vec<Match> = Vec::new();
-        for (cx, cy) in peaks {
-            let fx0 = cx.saturating_sub(1) as usize;
-            let fy0 = cy.saturating_sub(1) as usize;
-            let fx1 = (cx as usize + 1).min(max_rx);
-            let fy1 = (cy as usize + 1).min(max_ry);
-            let mut best_local: Option<(i32, i32, f32)> = None;
-            for fy in fy0..=fy1 {
-                for fx in fx0..=fx1 {
-                    let conf = eval_at(fx, fy);
-                    if conf >= self.min_confidence {
-                        if best_local.as_ref().map_or(true, |&(_, _, bc)| conf > bc) {
-                            best_local = Some(((cache.xs + fx) as i32, (cache.ys + fy) as i32, conf));
-                        }
-                    }
-                }
-            }
-            if let Some((x, y, conf)) = best_local {
-                raw_matches.push(Match {
-                    x,
-                    y,
-                    w: n_w,
-                    h: n_h,
-                    confidence: conf,
-                    scale: 1.0,
-                });
-            }
-        }
-
+        let mut raw_matches = find_all_single_scale_cached(cache, needle, self.min_confidence);
         raw_matches.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
         let mut kept: Vec<Match> = Vec::with_capacity(raw_matches.len());
         for m in raw_matches {
@@ -1021,5 +897,31 @@ mod tests {
         assert!(m.is_some());
         let m = m.unwrap();
         assert!(m.confidence > 0.9);
+    }
+
+    #[test]
+    fn find_all_cached_detects_sharp_peak_at_odd_coords() {
+        let mut hay = ImageBuf::from_pixel(64, 64, image::Rgba([20, 40, 60, 255]));
+        let mut tmpl_img = ImageBuf::from_pixel(16, 16, image::Rgba([0, 0, 0, 255]));
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let v = if (x + y) % 2 == 0 { 240 } else { 15 };
+                let r = if x % 2 == 0 { v } else { 255 - v };
+                let px = image::Rgba([r, v, ((x * 37 + y * 53) % 256) as u8, 255]);
+                tmpl_img.put_pixel(x, y, px);
+                hay.put_pixel(23 + x, 21 + y, px);
+            }
+        }
+        let cache = TemplateMatcher::prepare_region_cache(&hay, (0, 0, 64, 64)).unwrap();
+        let tmpl = Template::from_image(tmpl_img).with_scales(vec![1.0]);
+        let matcher = TemplateMatcher {
+            min_confidence: 0.85,
+            scales: vec![1.0],
+            ..Default::default()
+        };
+        let hits = matcher.find_all_cached(&cache, &tmpl);
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].x, hits[0].y), (23, 21));
+        assert!(hits[0].confidence > 0.99);
     }
 }

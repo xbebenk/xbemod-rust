@@ -514,9 +514,10 @@ async fn donate_scan_current_view(
             break;
         }
 
+        let canon_name = card::canonical_donate_stem(name).to_ascii_lowercase();
         let has_exact = plan
             .requested_remaining
-            .get(&name.to_ascii_lowercase())
+            .get(&canon_name)
             .and_then(|v| *v)
             .is_some();
 
@@ -990,11 +991,11 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
     }
 
     if has_badge {
-        // Badge merah terdeteksi -> Donate dulu, lalu sekalian Request bila due.
+        // Badge merah terdeteksi -> Donate dulu, lalu sekalian coba Request selagi chat terbuka.
         let served = run_donate_cc_in_open_chat(bot).await?;
         bot.last_donate = Some(Instant::now());
         bot.last_donate_empty = if served == 0 { Some(Instant::now()) } else { None };
-        if request_due {
+        if donate_cfg.request_enabled {
             let _ = run_request_cc_in_open_chat(bot).await?;
             bot.last_request = Some(Instant::now());
         }

@@ -541,7 +541,7 @@ impl Default for DonateConfig {
     fn default() -> Self {
         Self {
             request_enabled: true,
-            request_interval_secs: 600,
+            request_interval_secs: 60,
             donate_enabled: true,
             min_elixir_to_donate: 0,
             request_troops: vec!["Balloon".to_string(), "Dragon".to_string()],

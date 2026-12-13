@@ -122,6 +122,7 @@ pub struct Bot {
     pub session_started: Instant,
     pub attack_report: crate::attack::report::SessionLootReport,
     pub last_village_report: Option<crate::village::report::VillageReport>,
+    visit_attacks_done: u8,
 }
 
 impl Bot {
@@ -293,6 +294,7 @@ impl Bot {
             session_started: Instant::now(),
             attack_report: crate::attack::report::SessionLootReport::default(),
             last_village_report: None,
+            visit_attacks_done: 0,
         };
         bot.sync_account_th_to_runtime(None);
         bot
@@ -525,11 +527,8 @@ impl Bot {
         Ok(ran_upgrade)
     }
 
-    async fn check_storage_halted(&mut self) -> Result<(bool, crate::village::report::MainStorageStatus)> {
+    async fn inspect_main_storage_status(&mut self) -> Result<(bool, crate::village::report::MainStorageStatus)> {
         let halt_when = self.config.search.halt_attack_when;
-        if halt_when == HaltAttackWhen::Disabled {
-            return Ok((false, crate::village::report::MainStorageStatus::default()));
-        }
         let vcfg = VillageConfig::default();
         let frame = crate::screen::capture_screen(
             &*self.emulator,
@@ -539,6 +538,13 @@ impl Bot {
         .await?;
         let status = detect_main_storage_full(&frame, &vcfg, &self.screen_cfg);
         Ok((should_halt_attack(&status, halt_when), status))
+    }
+
+    async fn check_storage_halted(&mut self) -> Result<(bool, crate::village::report::MainStorageStatus)> {
+        if self.config.search.halt_attack_when == HaltAttackWhen::Disabled {
+            return Ok((false, crate::village::report::MainStorageStatus::default()));
+        }
+        self.inspect_main_storage_status().await
     }
 
     /// FirstCheck routine: MainScreen -> Converge -> VillageReport + TH ->
@@ -639,29 +645,18 @@ impl Bot {
         Ok((halted, upgraded, None))
     }
 
-    /// Attack loop: up to `attacks_per_cycle` (1..=10) iterations of Search -> Attack -> Request/Donate.
+    /// Attack loop: up to `attacks_per_cycle` (1..=10) iterations of
+    /// Search -> Attack -> Request/Donate -> VillageReport -> OwnStorage/Halt check.
     /// Returns `(did_attack, mid_halted, abort_signal)`.
     async fn attack_loop(&mut self) -> Result<(bool, bool, Option<bool>)> {
         let max_attacks = self.config.search.attacks_per_cycle.clamp(1, 10);
         let mut did_attack = false;
         let mut mid_halted = false;
+        let start_idx = self.visit_attacks_done.min(max_attacks);
 
-        for idx in 0..max_attacks {
+        for idx in start_idx..max_attacks {
             if let Some(cont) = self.check_abort() {
                 return Ok((did_attack, mid_halted, Some(cont)));
-            }
-
-            if idx > 0 {
-                let (halted_now, _) = self.check_storage_halted().await?;
-                if halted_now {
-                    tracing::warn!(
-                        "attack_loop: storage penuh setelah attack #{}/{}; hentikan sisa attack pada cycle ini.",
-                        idx,
-                        max_attacks
-                    );
-                    mid_halted = true;
-                    break;
-                }
             }
 
             self.set_telemetry_step(&format!("Attack {}/{}", idx + 1, max_attacks));
@@ -675,6 +670,7 @@ impl Bot {
             };
 
             did_attack = true;
+            self.visit_attacks_done = idx + 1;
             let active_acc = self.switch_accounts.get(self.account_cursor).copied();
             let entry = self.attack_report.record_attack(active_acc, &summary);
             let elapsed_secs = self.session_started.elapsed().as_secs();
@@ -711,8 +707,45 @@ impl Bot {
                     return Ok((did_attack, mid_halted, Some(cont)));
                 }
             }
+
+            self.set_telemetry_step(&format!(
+                "Village Report & Storage (post-attack {}/{})",
+                idx + 1,
+                max_attacks
+            ));
+            let post_report = self.read_village_report().await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok((did_attack, mid_halted, Some(cont)));
+            }
+
+            let halt_when = self.config.search.halt_attack_when;
+            let (halted_now, st) = self.inspect_main_storage_status().await?;
+            tracing::info!(
+                "Post-attack {}/{}: storage G={} E={} D={} (has_dark={}) | halt_when={:?} -> halted={} | builders {}/{}",
+                idx + 1,
+                max_attacks,
+                st.gold_full,
+                st.elixir_full,
+                st.dark_full,
+                st.has_dark,
+                halt_when,
+                halted_now,
+                post_report.free_builders,
+                post_report.total_builders
+            );
+            if halted_now {
+                tracing::warn!(
+                    "attack_loop: storage penuh ({:?}) setelah attack #{}/{}; hentikan sisa attack pada cycle ini.",
+                    halt_when,
+                    idx + 1,
+                    max_attacks
+                );
+                mid_halted = true;
+                break;
+            }
         }
 
+        self.visit_attacks_done = 0;
         Ok((did_attack, mid_halted, None))
     }
 
@@ -826,6 +859,7 @@ impl Bot {
             }
             self.sync_account_th_to_runtime(next_state.detected_th_level);
 
+            self.visit_attacks_done = 0;
             self.needs_converge = true;
             self.village_diamond = None;
             self.just_switched_account = true;
@@ -886,6 +920,7 @@ impl Bot {
             }
             self.sync_account_th_to_runtime(next_state.detected_th_level);
 
+            self.visit_attacks_done = 0;
             self.needs_converge = true;
             self.village_diamond = None;
             self.just_switched_account = true;
@@ -1099,6 +1134,7 @@ impl Bot {
                 }
             }
         } else {
+            self.visit_attacks_done = 0;
             tracing::info!(
                 "FirstCheck: halted=true (action={:?}); skip chat/attack pada cycle ini.",
                 self.config.search.halt_attack_action
@@ -1137,12 +1173,21 @@ impl Bot {
             .last_upgrade_check
             .map(|t| t.elapsed() >= self.upgrade_interval)
             .unwrap_or(true);
+        let mut ran_upgrade_end = false;
         if self.auto_upgrade_config.enabled && (did_attack || (!upgraded_in_first_check && upgrade_due))
         {
-            let _ = self.run_upgrade_phase().await?;
+            ran_upgrade_end = self.run_upgrade_phase().await?;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
             }
+        }
+        if halted && ran_upgrade_end {
+            let _ = self.recover_main_screen(Duration::from_secs(60)).await;
+            let (still_halted, _) = self.check_storage_halted().await?;
+            if !still_halted {
+                tracing::info!("Post-upgrade: resource berkurang; reset halted=false sebelum switch/halt.");
+            }
+            halted = still_halted;
         }
 
         // 9. Builder Base routine

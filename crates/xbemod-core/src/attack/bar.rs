@@ -116,28 +116,81 @@ fn crop_safe(img: &Image, r: OcrRegion) -> ImageBuf {
     image::imageops::crop_imm(img, x, y, w, h).to_image()
 }
 
-/// Keep only near-white pixels (`min(R,G,B) >= min_rgb`) and zero out cyan/blue card highlights.
+/// Keep only near-white, low-saturation digit pixels and reject cyan/blue card highlights.
 fn isolate_white_digits(img: &Image, min_rgb: u8) -> ImageBuf {
     let (w, h) = img.dimensions();
     let mut out = ImageBuf::from_pixel(w, h, Rgba([0, 0, 0, 255]));
     for (x, y, p) in img.enumerate_pixels() {
         let min_c = p[0].min(p[1]).min(p[2]);
-        if min_c >= min_rgb {
+        let max_c = p[0].max(p[1]).max(p[2]);
+        if min_c >= min_rgb && max_c.saturating_sub(min_c) <= 45 {
             out.put_pixel(x, y, Rgba([255, 255, 255, 255]));
         }
     }
     out
 }
 
-fn ocr_slot_amount(
+fn region_luma_chroma(
+    img: &Image,
+    x0: i32,
+    y0: i32,
+    w: u32,
+    h: u32,
+    ignore_transparent: bool,
+) -> (f32, f32) {
+    let iw = img.width() as i32;
+    let ih = img.height() as i32;
+    let rx0 = x0.max(0);
+    let ry0 = y0.max(0);
+    let rx1 = (x0 + w as i32).min(iw);
+    let ry1 = (y0 + h as i32).min(ih);
+    let mut sum_luma = 0.0f64;
+    let mut sum_chroma = 0.0f64;
+    let mut count = 0u64;
+    for y in ry0..ry1 {
+        for x in rx0..rx1 {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            if ignore_transparent && p[3] < 128 {
+                continue;
+            }
+            let r = p[0] as f64;
+            let g = p[1] as f64;
+            let b = p[2] as f64;
+            sum_luma += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            sum_chroma += r.max(g).max(b) - r.min(g).min(b);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return (0.0, 0.0);
+    }
+    ((sum_luma / count as f64) as f32, (sum_chroma / count as f64) as f32)
+}
+
+fn slot_chroma_active(screen: &Image, cx: i32, cy: i32, mw: u32, mh: u32, tmpl: &Template) -> bool {
+    let (tl, tc) = region_luma_chroma(&tmpl.image, 0, 0, tmpl.image.width(), tmpl.image.height(), true);
+    let x0 = cx - (mw as i32) / 2;
+    let y0 = cy - (mh as i32) / 2;
+    let (pl, pc) = region_luma_chroma(screen, x0, y0, mw, mh, false);
+    if pl < tl * 0.60 {
+        return false;
+    }
+    if tc >= 10.0 && pc < (tc * 0.40).max(6.0) {
+        return false;
+    }
+    true
+}
+
+fn ocr_slot_amount_opt(
     img: &Image,
     ocr: &SymbolOcr,
     region: OcrRegion,
     font: &str,
     debug_crop_name: Option<&str>,
-) -> u32 {
+) -> (Option<u32>, usize) {
     let raw_crop = crop_safe(img, region);
-    let crop = isolate_white_digits(&raw_crop, 200);
+    let crop = isolate_white_digits(&raw_crop, 215);
+    let white_px = crop.pixels().filter(|p| p[0] == 255).count();
     if let Some(fname) = debug_crop_name {
         let dir = Path::new("Logs").join("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
@@ -162,25 +215,42 @@ fn ocr_slot_amount(
     match ocr.recognize(&crop, active_font) {
         Ok(res) => {
             let digits: String = res.text.chars().filter(|c| c.is_ascii_digit()).collect();
-            let val: u32 = digits.parse().unwrap_or(0);
-            let out = if val == 111 { 10 } else { val };
+            let parsed = if digits.is_empty() {
+                None
+            } else {
+                let val: u32 = digits.parse().unwrap_or(0);
+                Some(if val == 111 { 10 } else { val })
+            };
             if debug_crop_name.is_some() {
                 tracing::info!(
-                    "attack_bar OCR {:?} font={} raw={:?} -> {} (conf={:.2})",
+                    "attack_bar OCR {:?} font={} raw={:?} -> {:?} (white_px={}, conf={:.2})",
                     region,
                     font,
                     res.text,
-                    out,
+                    parsed,
+                    white_px,
                     res.confidence
                 );
             }
-            out
+            (parsed, white_px)
         }
         Err(e) => {
             tracing::warn!("attack_bar: OCR count error ({}): {}", font, e);
-            0
+            (None, white_px)
         }
     }
+}
+
+fn ocr_slot_amount(
+    img: &Image,
+    ocr: &SymbolOcr,
+    region: OcrRegion,
+    font: &str,
+    debug_crop_name: Option<&str>,
+) -> u32 {
+    ocr_slot_amount_opt(img, ocr, region, font, debug_crop_name)
+        .0
+        .unwrap_or(0)
 }
 
 /// Scan the bottom attack bar on `AttackPage`, returning slots sorted left-to-right.
@@ -218,7 +288,7 @@ pub fn scan_attack_bar(
         .min(unit_list.len().max(1));
     let chunk_size = (unit_list.len() + threads - 1) / threads;
 
-    let mut raw_hits: Vec<(String, i32, i32, u32, u32, f32)> = Vec::new();
+    let mut raw_hits: Vec<(String, i32, i32, u32, u32, f32, bool)> = Vec::new();
     let matcher_ref = &unit_matcher;
     let cache_ref = &bar_cache;
     std::thread::scope(|s| {
@@ -229,6 +299,7 @@ pub fn scan_attack_bar(
                 for &(stem, tmpl) in chunk {
                     for m in matcher_ref.find_all_region_cached(cache_ref, tmpl) {
                         let (cx, cy) = m.center();
+                        let active = slot_chroma_active(screen, cx, cy, m.w, m.h, tmpl);
                         local.push((
                             canonical_unit_name(stem).to_string(),
                             cx,
@@ -236,6 +307,7 @@ pub fn scan_attack_bar(
                             m.w,
                             m.h,
                             m.confidence,
+                            active,
                         ));
                     }
                 }
@@ -255,14 +327,24 @@ pub fn scan_attack_bar(
         ..Default::default()
     };
 
-    // 2. Untuk Troop/Spell, validasi AmountX dulu SEBELUM deduplikasi agar false-match tanpa 'x'
-    //    tidak menggeser Hero/CC yang berdekatan.
-    let mut validated: Vec<(String, i32, i32, u32, u32, f32, Option<(i32, i32, f32)>)> =
+    // 2. Untuk Troop/Spell, tolak slot abu-abu (x0) & validasi AmountX dulu SEBELUM deduplikasi
+    //    agar false-match tanpa 'x' tidak menggeser Hero/CC yang berdekatan.
+    let mut validated: Vec<(String, i32, i32, u32, u32, f32, bool, Option<(i32, i32, f32)>)> =
         Vec::with_capacity(raw_hits.len());
-    for (name, cx, cy, mw, mh, conf) in raw_hits {
+    for (name, cx, cy, mw, mh, conf, active) in raw_hits {
         let kind = classify_unit(&name);
         if kind.is_special() {
-            validated.push((name, cx, cy, mw, mh, conf, None));
+            validated.push((name, cx, cy, mw, mh, conf, active, None));
+            continue;
+        }
+        if !active {
+            tracing::debug!(
+                "attack_bar: abaikan kandidat abu-abu {} di ({},{}) conf={:.2}",
+                name,
+                cx,
+                cy,
+                conf
+            );
             continue;
         }
         let search_bounds = (
@@ -291,13 +373,13 @@ pub fn scan_attack_bar(
             );
             continue;
         }
-        validated.push((name, cx, cy, mw, mh, conf, found_x));
+        validated.push((name, cx, cy, mw, mh, conf, active, found_x));
     }
 
     // 3. Deduplikasi per kolom X (confidence desc), lalu urutkan X asc.
     let dedup_x = roi.slot_dedup_x.max(48);
     validated.sort_by(|a, b| b.5.total_cmp(&a.5));
-    let mut deduped: Vec<(String, i32, i32, u32, u32, f32, Option<(i32, i32, f32)>)> = Vec::new();
+    let mut deduped: Vec<(String, i32, i32, u32, u32, f32, bool, Option<(i32, i32, f32)>)> = Vec::new();
     for hit in validated {
         let overlaps = deduped.iter().any(|k| (k.1 - hit.1).abs() < dedup_x);
         if !overlaps {
@@ -311,13 +393,14 @@ pub fn scan_attack_bar(
     let mut overlay = if save_debug { Some(screen.clone()) } else { None };
     let mut slots = Vec::with_capacity(deduped.len());
 
-    for (idx, (name, cx, cy, mw, mh, conf, found_x)) in deduped.into_iter().enumerate() {
+    for (idx, (name, cx, cy, mw, mh, conf, active, found_x)) in deduped.into_iter().enumerate() {
         let kind = classify_unit(&name);
 
         let (amount, ocr_x, ocr_y, header_pos) = if kind.is_special() {
             let hx = cx + roi.special_header_pixel.0;
             let hy = roi.special_header_pixel.1;
-            (1u32, cx, cy, (hx, hy))
+            let amt = if active { 1u32 } else { 0u32 };
+            (amt, cx, cy, (hx, hy))
         } else {
             let (crop_region, anchor_x) = if let Some((ax, ay, xconf)) = found_x {
                 if save_debug {
@@ -348,14 +431,23 @@ pub fn scan_attack_bar(
             };
 
             let crop_fname = save_debug.then(|| format!("bar_slot_{}_{}_qty.png", idx, name));
-            let qty = ocr_slot_amount(
+            let (parsed_qty, white_px) = ocr_slot_amount_opt(
                 screen,
                 ocr,
                 crop_region,
                 &roi.bar_font,
                 crop_fname.as_deref(),
-            )
-            .max(1);
+            );
+            let qty = match parsed_qty {
+                Some(0) => 0,
+                Some(v) => v,
+                None if white_px >= 3 => 1,
+                None => 0,
+            };
+            if qty == 0 {
+                tracing::debug!("attack_bar: skip {} di ({},{}) karena qty=0", name, cx, cy);
+                continue;
+            }
             if let Some(ov) = overlay.as_mut() {
                 draw_rect(
                     ov,
@@ -466,6 +558,59 @@ pub fn refresh_remaining_bar(
             }
         }
     }
+}
+
+/// Fast hero-only rescan inside `bar_region` to sync shifted `Hero` tap coordinates right after
+/// an event card alters the bar (without waiting 7.5s for full `merge_post_event_bar`).
+pub fn sync_hero_positions(
+    screen: &Image,
+    bar: &mut AttackBar,
+    roi: &AttackRoiConfig,
+    assets: &AttackBarAssets,
+) -> usize {
+    if assets.units.is_empty() {
+        return 0;
+    }
+    let Some(bar_cache) = TemplateMatcher::prepare_region_cache(screen, roi.bar_region) else {
+        return 0;
+    };
+    let matcher = TemplateMatcher {
+        min_confidence: (roi.bar_min_confidence - 0.05).max(0.68),
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let mut found: Vec<(String, i32, f32)> = Vec::new();
+    for (stem, tmpl) in &assets.units {
+        let name = canonical_unit_name(stem);
+        if classify_unit(name) != UnitKind::Hero {
+            continue;
+        }
+        for m in matcher.find_all_region_cached(&bar_cache, tmpl) {
+            let (cx, _) = m.center();
+            found.push((name.to_string(), cx, m.confidence));
+        }
+    }
+    found.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut updated = 0usize;
+    for slot in &mut bar.slots {
+        if slot.kind != UnitKind::Hero {
+            continue;
+        }
+        if let Some((_, nx, _)) = found.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&slot.name)) {
+            if slot.tap_x != *nx {
+                tracing::info!(
+                    "AttackBar (hero sync): {} geser tap_x {} -> {}",
+                    slot.name,
+                    slot.tap_x,
+                    nx
+                );
+                slot.tap_x = *nx;
+                slot.tap_y = roi.slot_tap_y;
+                updated += 1;
+            }
+        }
+    }
+    updated
 }
 
 /// Re-scan the attack bar after an event card (`BattleCardChoice`) and merge any newly
@@ -762,5 +907,17 @@ mod tests {
         assert_eq!(bar.slots[4].amount, 6);
         assert_eq!(bar.slots[5].name, "IceWizard");
         assert_eq!(bar.slots[5].amount, 4);
+    }
+
+    #[test]
+    fn isolate_white_digits_rejects_cyan_event_glow() {
+        let mut img = ImageBuf::from_pixel(10, 10, Rgba([0, 0, 0, 255]));
+        // Bright cyan glow around event troop border (high G/B, lower R)
+        img.put_pixel(1, 1, Rgba([130, 235, 250, 255]));
+        // Pure white digit core
+        img.put_pixel(5, 5, Rgba([248, 250, 252, 255]));
+        let bin = isolate_white_digits(&img, 215);
+        assert_eq!(bin.get_pixel(1, 1).0[0], 0);
+        assert_eq!(bin.get_pixel(5, 5).0[0], 255);
     }
 }

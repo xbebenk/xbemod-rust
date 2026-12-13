@@ -171,7 +171,7 @@ impl Default for AttackRoiConfig {
             normal_header_pixel: (-15, 656),
             header_tolerance: 30,
 
-            attack_page_timeout_secs: 25,
+            attack_page_timeout_secs: 45,
             post_cloud_settle_ms: 800,
             max_battle_secs: 185,
             hero_ability_delay_secs: 12,
@@ -212,9 +212,9 @@ impl Default for AttackRoiConfig {
                 PixelPoint::rgb(959,597, 0xFF, 0xFF, 0xFF), // 959,597, FFFFFF
             ],
             own_storage_full: [
-                PixelPoint::rgb(833,41, 0xE7, 0xC0, 0x0D), // 833,41, E7C00D
-                PixelPoint::rgb(833, 82, 0xC0, 0x27, 0xC0), // 833,82, C027C0
-                PixelPoint::rgb(893, 128, 0x3B, 0x30, 0x33),  //893,128, 3B3033
+                PixelPoint::rgb(833, 41, 0xE7, 0xC0, 0x0D),  // 833,41, E7C00D
+                PixelPoint::rgb(833, 82, 0xC0, 0x27, 0xC0),  // 833,82, C027C0
+                PixelPoint::rgb(893, 128, 0x27, 0x0D, 0x33), // 893,128, 270D33
             ],
 
             // TODO: calibrate ReturnHome Gain OCR regions (x, y, w, h) on ReturnHome / ReturnHomeLose 1080x760

@@ -739,11 +739,12 @@ fn find_best_troop_cluster_with_center(
     best.map(|(c, _)| c)
 }
 
-fn is_in_attack_corridor_with_limits(
+fn is_in_attack_corridor_range(
     pt: (i32, i32),
     diamond: (i32, i32, i32, i32),
     sides: &[Side4],
     bounds: (i32, i32, i32, i32),
+    min_t: f32,
     max_t: f32,
     max_perp: f32,
 ) -> bool {
@@ -765,11 +766,22 @@ fn is_in_attack_corridor_with_limits(
         let py = (pt.1 - mid.1) as f32;
         let t = (px * vx + py * vy) / len2;
         let perp = (px * (-vy) + py * vx).abs() / len;
-        if (0.05..=max_t).contains(&t) && perp <= max_perp {
+        if (min_t..=max_t).contains(&t) && perp <= max_perp {
             return true;
         }
     }
     false
+}
+
+fn is_in_attack_corridor_with_limits(
+    pt: (i32, i32),
+    diamond: (i32, i32, i32, i32),
+    sides: &[Side4],
+    bounds: (i32, i32, i32, i32),
+    max_t: f32,
+    max_perp: f32,
+) -> bool {
+    is_in_attack_corridor_range(pt, diamond, sides, bounds, 0.05, max_t, max_perp)
 }
 
 fn is_in_attack_corridor(
@@ -793,7 +805,7 @@ fn fallback_boost_target(
     } else {
         ctx.sides.clone()
     };
-    for depth in [0.28_f32, 0.48_f32] {
+    for depth in [0.38_f32, 0.56_f32] {
         for &side in &sides {
             let (es, ee) = edge_from_diamond(ctx.diamond, side, 0, bounds);
             let edge_mid = lerp_point(es, ee, 0.5);
@@ -1137,7 +1149,7 @@ pub async fn step_mid_battle_spells(
     let boost_lead_px = tile_px * 1.5;
     let boost_max_t = if elapsed < Duration::from_secs(14) { 0.68 } else { 0.88 };
     let boost_hits: Vec<HealthBarHit> = hits.iter().copied().filter(|h| {
-        is_in_attack_corridor_with_limits((h.x, h.y), ctx.diamond, &boost_sides, bounds, boost_max_t, boost_max_perp)
+        is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.18, boost_max_t, boost_max_perp)
     }).collect();
 
     // 3. Jump spell for Ground / Mixed armies advancing into walls
@@ -1171,7 +1183,10 @@ pub async fn step_mid_battle_spells(
             let target_opt = if let Some(cl) = find_best_troop_cluster_with_center(&boost_hits, &ctx.used_points, SpellGroup::Boost, min_bars, bounds, Some(center)) {
                 Some(push_toward_center((cl.x, cl.y), center, boost_lead_px, bounds))
             } else if elapsed >= Duration::from_secs(12) {
-                if let Some(cl) = find_best_troop_cluster_with_center(&boost_hits, &ctx.used_points, SpellGroup::Boost, 1, bounds, Some(center)) {
+                let inner_hits: Vec<HealthBarHit> = boost_hits.iter().copied().filter(|h| {
+                    is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.24, boost_max_t, boost_max_perp)
+                }).collect();
+                if let Some(cl) = find_best_troop_cluster_with_center(&inner_hits, &ctx.used_points, SpellGroup::Boost, 1, bounds, Some(center)) {
                     Some(push_toward_center((cl.x, cl.y), center, boost_lead_px, bounds))
                 } else if (bar.total_troops() == 0 && elapsed >= Duration::from_secs(14)) || elapsed >= Duration::from_secs(16) {
                     let fb = fallback_boost_target(ctx, bounds);

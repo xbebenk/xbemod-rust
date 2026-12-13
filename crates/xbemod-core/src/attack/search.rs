@@ -507,7 +507,7 @@ pub async fn end_battle_and_return_home(bot: &mut Bot) -> Result<()> {
 /// and return safely to `MainScreen`.
 pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<ReturnHomeReportLoot> {
     let analyzer = ColorAnalyzer::new();
-    let timeout = Duration::from_secs(30);
+    let timeout = Duration::from_secs(60);
     let mut deadline = tokio::time::Instant::now() + timeout;
     let mut tapped_end = false;
     let mut report_loot = ReturnHomeReportLoot::default();
@@ -549,16 +549,20 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                         .await?;
                     tapped_end = true;
                     sleep_control(Duration::from_millis(700)).await?;
-                    // Jika muncul popup konfirmasi Surrender, tap surrender_ok_btn.
+                    // Jika muncul popup konfirmasi Surrender (bukan fade auto-finish 100%), tap surrender_ok_btn.
                     let after =
                         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
                             .await?;
                     let next_step = detect_screen(&analyzer, &after, &bot.screen_cfg);
-                    if !matches!(next_step, ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose | ScreenStep::MainScreen) {
+                    if matches!(next_step, ScreenStep::ConfirmSurrenderWindow | ScreenStep::AttackPage) {
                         tracing::info!("Attack: tap confirm Surrender OK");
                         tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
                     }
                 }
+            }
+            ScreenStep::ConfirmSurrenderWindow => {
+                tracing::info!("Attack: ConfirmSurrenderWindow terdeteksi -> tap confirm Surrender OK");
+                tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
             }
             other => {
                 dismiss_screen_step_with_image(&*bot.emulator, other, Some(&img), &bot.screen_cfg)

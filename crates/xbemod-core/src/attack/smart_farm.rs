@@ -1,7 +1,7 @@
 //! SmartFarm deployment (collector-side scoring, inner/outer diamond, tank-first waves)
 //! and live battle monitor.
 
-use crate::attack::bar::{merge_post_event_bar, refresh_remaining_bar};
+use crate::attack::bar::{merge_post_event_bar, refresh_remaining_bar, sync_hero_positions};
 use crate::attack::models::{AttackBar, AttackSummary, LootInfo, UnitKind};
 use crate::attack::roi::AttackRoiConfig;
 use crate::attack::search::{end_battle_and_return_home_with_report, read_enemy_loot, read_return_home_loot};
@@ -1195,6 +1195,7 @@ pub struct BattleEboSnapshot {
     pub star_hits: [bool; 3],
     pub storage_hits: [bool; 3],
     pub storage_full: bool,
+    pub storage_debug: String,
 }
 
 fn isolate_white_digits_pct(img: &Image, min_rgb: u8) -> xbemod_vision::ImageBuf {
@@ -1280,9 +1281,20 @@ fn detect_battle_stars(analyzer: &ColorAnalyzer, img: &Image, roi: &AttackRoiCon
     stars
 }
 
+fn own_has_dark_storage(analyzer: &ColorAnalyzer, img: &Image) -> bool {
+    crate::village::report::VillageConfig::default()
+        .has_dark
+        .map(|p| p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 25))
+        .unwrap_or(true)
+}
+
 fn own_storage_is_full(analyzer: &ColorAnalyzer, img: &Image, roi: &AttackRoiConfig) -> bool {
+    let has_dark = own_has_dark_storage(analyzer, img);
     let mut calibrated = 0usize;
-    for p in &roi.own_storage_full {
+    for (idx, p) in roi.own_storage_full.iter().enumerate() {
+        if idx == 2 && !has_dark {
+            continue;
+        }
         if !p.is_calibrated() {
             continue;
         }
@@ -1313,13 +1325,21 @@ pub fn inspect_battle_ebo(
         }
     }
 
+    let has_dark = own_has_dark_storage(&analyzer, img);
+    let labels = ["G", "E", "D"];
     let mut storage_hits = [false; 3];
+    let mut debug_parts = Vec::new();
     for (idx, p) in roi.own_storage_full.iter().enumerate() {
-        if p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 25) {
-            storage_hits[idx] = true;
-        }
+        let hit = p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 25);
+        storage_hits[idx] = hit;
+        let hex = analyzer
+            .pixel_color(img, p.x, p.y)
+            .map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]))
+            .unwrap_or_else(|| "OOB".to_string());
+        debug_parts.push(format!("{}{}={}", labels[idx], if hit { "+" } else { "" }, hex));
     }
     let storage_full = own_storage_is_full(&analyzer, img, roi);
+    let storage_debug = format!("{} has_dark={}", debug_parts.join(" "), has_dark);
 
     if save_debug {
         let mut ov = img.clone();
@@ -1351,6 +1371,7 @@ pub fn inspect_battle_ebo(
         star_hits,
         storage_hits,
         storage_full,
+        storage_debug,
     }
 }
 
@@ -1413,6 +1434,8 @@ pub(crate) async fn monitor_battle_with_spells(
     let mut event_rescan_at: Option<Instant> =
         take_recent_battle_card_dismissal(Duration::from_secs(15))
             .map(|ts| ts + Duration::from_millis(7500));
+    let mut hero_sync_at: Option<Instant> =
+        event_rescan_at.map(|_| Instant::now() + Duration::from_millis(1200));
 
     loop {
         check_control().await?;
@@ -1459,6 +1482,7 @@ pub(crate) async fn monitor_battle_with_spells(
                 if dismiss_battle_card_from_image(bot, &img).await? {
                     let _ = take_recent_battle_card_dismissal(Duration::from_secs(30));
                     event_rescan_at = Some(Instant::now() + Duration::from_millis(7500));
+                    hero_sync_at = Some(Instant::now() + Duration::from_millis(1200));
                     tracing::info!(
                         "Battle monitor: BattleCardChoice ditutup, jadwal scan event troop dalam 7.5s (non-blocking)..."
                     );
@@ -1468,6 +1492,28 @@ pub(crate) async fn monitor_battle_with_spells(
                 }
             }
             ScreenStep::AttackPage => {
+                if let Some(due_sync) = hero_sync_at {
+                    let any_hero_due = dropped_heroes.iter().any(|h| {
+                        let d = Duration::from_secs(
+                            bot.config.attack.hero_delays.delay_for(&h.name, bot.config.attack.hero_ability_delay_secs),
+                        );
+                        !h.activated && h.dropped_at.elapsed() >= d
+                    });
+                    if Instant::now() >= due_sync || any_hero_due {
+                        hero_sync_at = None;
+                        sync_hero_positions(&img, bar, &bot.attack_roi, &bot.attack_assets);
+                        for dh in dropped_heroes.iter_mut() {
+                            if let Some(slot) = bar
+                                .slots
+                                .iter()
+                                .find(|s| s.kind == UnitKind::Hero && s.name.eq_ignore_ascii_case(&dh.name))
+                            {
+                                dh.tap_x = slot.tap_x;
+                                dh.tap_y = slot.tap_y;
+                            }
+                        }
+                    }
+                }
                 activate_due_hero_abilities(bot, &mut dropped_heroes, "Battle").await;
 
                 if let Some(due) = event_rescan_at {
@@ -1561,18 +1607,26 @@ pub(crate) async fn monitor_battle_with_spells(
                         max_battle.as_secs().saturating_sub(elapsed.as_secs())
                     ),
                 };
+                let storage_full_now =
+                    ebo.stop_when_storage_full && own_storage_is_full(&analyzer, &img, &bot.attack_roi);
                 let pct_str = cur_pct
                     .map(|p| format!("{}%", p))
                     .unwrap_or_else(|| "-".to_string());
+                let full_str = if ebo.stop_when_storage_full {
+                    format!(" [FULL={}]", storage_full_now)
+                } else {
+                    String::new()
+                };
                 tracing::info!(
-                    "EBO ({}): [G] {} [E] {} [DE] {} [%] {} [★] {} (unit={})",
+                    "EBO ({}): [G] {} [E] {} [DE] {} [%] {} [★] {} (unit={}){}",
                     exit_str,
                     cur_loot.gold,
                     cur_loot.elixir,
                     cur_loot.dark,
                     pct_str,
                     stars,
-                    rem_units
+                    rem_units,
+                    full_str
                 );
                 if loot_changed || pct_changed {
                     let what = match (loot_changed, pct_changed) {
@@ -1642,7 +1696,7 @@ pub(crate) async fn monitor_battle_with_spells(
                         break;
                     }
                 }
-                if ebo.stop_when_storage_full && own_storage_is_full(&analyzer, &img, &bot.attack_roi) {
+                if storage_full_now {
                     tracing::info!("Battle EBO: storage penuh -> End Battle");
                     won = Some(last_stars >= 1);
                     end_reason = "Full".to_string();

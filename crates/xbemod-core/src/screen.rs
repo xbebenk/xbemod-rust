@@ -92,8 +92,10 @@ pub struct CoCScreenConfig {
     /// Rect/coord of the button to collect/dismiss Snack Pack.
     pub snackpack_collect_ok: Rect,
 
-    /// Problem popup (e.g. disconnected): greyed screen at two points.
+    /// Problem popup (e.g. disconnected): greyed screen at two points (Android 12 Material).
     pub problem: [PixelPoint; 2],
+    /// Problem popup alternate grey points for Android 9 Pie (`#424242`).
+    pub problem_pie: [PixelPoint; 2],
     /// Rect/coord of the "Okay" button on the problem popup (fallback tap target).
     pub problem_ok: Rect,
     /// Crop rect `(x, y, w, h)` inside the Problem popup used to classify [`ProblemKind`]
@@ -305,8 +307,12 @@ impl Default for CoCScreenConfig {
             snackpack_collect_ok: (520, 600, 0, 0),
 
             problem: [
-                PixelPoint::rgb(335, 305, 0x1C, 0x1B, 0x1B), // check gray
-                PixelPoint::rgb(750, 305, 0x1C, 0x1B, 0x1B), // check gray
+                PixelPoint::rgb(335, 305, 0x1C, 0x1B, 0x1B), // check gray (Android 12)
+                PixelPoint::rgb(750, 305, 0x1C, 0x1B, 0x1B), // check gray (Android 12)
+            ],
+            problem_pie: [
+                PixelPoint::rgb(355, 305, 0x42, 0x42, 0x42), // check gray (Android 9 Pie)
+                PixelPoint::rgb(750, 305, 0x42, 0x42, 0x42), // check gray (Android 9 Pie)
             ],
             problem_ok: (355, 430, 0, 0),
             problem_crop_rect: (325, 310, 380, 75), // (x, y, w, h) area teks/judul popup Problem
@@ -928,6 +934,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "logo", &cfg.logo, cfg.tolerance);
     log_stage(analyzer, img, "loading", &cfg.loading, cfg.tolerance);
     log_stage(analyzer, img, "problem", &cfg.problem, cfg.tolerance);
+    log_stage(analyzer, img, "problem_pie", &cfg.problem_pie, cfg.tolerance);
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
     log_stage(analyzer, img, "star_bonus_page", &cfg.star_bonus_page, cfg.tolerance);
     log_stage(analyzer, img, "return_home", &cfg.return_home, cfg.tolerance);
@@ -1382,6 +1389,7 @@ pub fn is_snackpack_collect_page(
 /// Problem popup (disconnected / another login / etc.).
 pub fn is_problem_affect(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.problem, cfg.tolerance)
+        || all_match(analyzer, img, &cfg.problem_pie, cfg.tolerance)
 }
 
 /// Chest page (open chest bonus).
@@ -2128,6 +2136,7 @@ mod tests {
             ScreenStep::SnackPackCollect
         );
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.problem), &cfg), ScreenStep::Problem);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.problem_pie), &cfg), ScreenStep::Problem);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.chestpage), &cfg), ScreenStep::ChestPage);
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.chestpage_collect), &cfg),

@@ -2723,13 +2723,14 @@ impl ConfigApp {
                                         Ok(VisionTaskResult::ok(
                                             VisionTarget::Attack,
                                             format!(
-                                                "EBO -> pct={:?} raw={:?} | stars={} {:?} | storage_full={} {:?} | saved Logs/attack_crops/ebo_overlay.png",
+                                                "EBO -> pct={:?} raw={:?} | stars={} {:?} | storage_full={} {:?} ({}) | saved Logs/attack_crops/ebo_overlay.png",
                                                 snap.damage_pct,
                                                 snap.damage_raw,
                                                 snap.stars,
                                                 snap.star_hits,
                                                 snap.storage_full,
                                                 snap.storage_hits,
+                                                snap.storage_debug,
                                             ),
                                         ))
                                     },

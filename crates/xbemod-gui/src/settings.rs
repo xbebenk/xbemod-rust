@@ -1503,16 +1503,16 @@ impl ConfigApp {
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Interval:").color(TEXT_SECONDARY));
+                    ui.add(
+                        egui::DragValue::new(&mut s.config.donate.request_interval_secs)
+                            .range(30..=3600)
+                            .suffix(" s"),
+                    );
+                });
+                ui.add_space(4.0);
                 ui.add_enabled_ui(false, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Interval:").color(TEXT_SECONDARY));
-                        ui.add(
-                            egui::DragValue::new(&mut s.config.donate.request_interval_secs)
-                                .range(30..=3600)
-                                .suffix(" s"),
-                        );
-                    });
-                    ui.add_space(4.0);
                     ui.add(
                         egui::Label::new(
                             RichText::new(
