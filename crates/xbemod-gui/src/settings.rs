@@ -585,6 +585,8 @@ impl ConfigApp {
                         |ui| {
                             ui.set_width(right_w);
                             self.card_multi_account(ui);
+                            ui.add_space(10.0);
+                            self.card_shared_prefs(ui);
                         },
                     );
                 });
@@ -1657,6 +1659,107 @@ impl ConfigApp {
                 "Allow multi-instance",
             );
         });
+    }
+
+    fn card_shared_prefs(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::USER,
+            "Supercell ID Data (shared_prefs)",
+            Some("Pull backup akun dari MuMu atau push shared_prefs (butuh Root ON di MuMu)"),
+            |s, ui| {
+                ui.label(
+                    RichText::new(
+                        "Folder target berisi file .xml akun Supercell ID (mis. storage.xml, storage_new.xml). \
+                         Bisa arahkan ke backup MyBot.run atau folder profile default.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+                );
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Folder").color(TEXT_SECONDARY));
+                    let w = (ui.available_width() - 185.0).max(120.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut s.prefs_dir_input)
+                            .desired_width(w)
+                            .hint_text("Profiles/<name>/shared_prefs"),
+                    );
+                    if ui
+                        .button("Profile")
+                        .on_hover_text("Reset ke folder Profiles/<profile>/shared_prefs")
+                        .clicked()
+                    {
+                        s.reset_prefs_dir_to_profile();
+                    }
+                    if ui
+                        .button(format!("{} Open", icons::FOLDER))
+                        .on_hover_text("Buka folder di Windows Explorer")
+                        .clicked()
+                    {
+                        s.open_prefs_folder();
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut s.prefs_relaunch,
+                    "Launch Clash of Clans automatically after Push",
+                );
+                ui.add_space(6.0);
+
+                ui.add_enabled_ui(!s.prefs_pending, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if widgets::cta_button(
+                            ui,
+                            icons::ARROW_DOWN,
+                            "Pull from MuMu",
+                            crate::theme::ACCENT,
+                        )
+                        .clicked()
+                        {
+                            s.start_shared_prefs_op(false);
+                        }
+                        if widgets::cta_button(
+                            ui,
+                            icons::ARROW_UP,
+                            "Push to MuMu",
+                            crate::theme::SUCCESS_SOLID,
+                        )
+                        .clicked()
+                        {
+                            s.start_shared_prefs_op(true);
+                        }
+                        if s.prefs_pending {
+                            ui.spinner();
+                        }
+                    });
+                });
+
+                if !s.prefs_status.is_empty() {
+                    ui.add_space(8.0);
+                    let col = if s.prefs_status_err {
+                        crate::theme::DANGER_SOLID
+                    } else {
+                        TEXT_SECONDARY
+                    };
+                    egui::Frame::none()
+                        .fill(crate::theme::BG_INPUT)
+                        .stroke(egui::Stroke::new(1.0_f32, crate::theme::BORDER_SUBTLE))
+                        .rounding(egui::Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(&s.prefs_status)
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(col),
+                            );
+                        });
+                }
+            },
+        );
     }
 
     fn settings_adb_tools(&mut self, ui: &mut egui::Ui) {

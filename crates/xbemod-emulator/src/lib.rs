@@ -14,7 +14,7 @@ pub mod settings;
 pub mod shared;
 pub mod window;
 
-pub use app::DEFAULT_PACKAGE;
+pub use app::{pull_shared_prefs, push_shared_prefs, DEFAULT_PACKAGE};
 pub use capture::{AdbCapture, AdbMemoryCapture};
 pub use detect::{detect_mumu_paths, detect_running_mumu, list_mumu_instances};
 pub use launch::{build_control, launch_mumu, set_window, stop_instance, verify_adb_ready, wait_for_stopped};

@@ -258,6 +258,12 @@ pub struct ConfigApp {
     pub config_status: String,
     pub config_status_err: bool,
     pub adb_shell_status: String,
+    pub prefs_dir_input: String,
+    pub prefs_relaunch: bool,
+    pub prefs_pending: bool,
+    pub prefs_status: String,
+    pub prefs_status_err: bool,
+    prefs_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     last_window_state: Option<crate::WindowState>,
     last_window_save: Option<std::time::Instant>,
     window_state_dirty: bool,
@@ -373,6 +379,14 @@ impl ConfigApp {
             .as_ref()
             .and_then(|p| p.root.parent().map(|d| d.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from(PROFILES_DIR));
+        let active_name = profile
+            .as_ref()
+            .map(|p| p.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| config.general.profile_name.clone());
+        let prefs_dir_input = Self::default_prefs_dir(&profiles_dir, &active_name)
+            .to_string_lossy()
+            .to_string();
         let log_show_debug = config.general.debug_log;
         apply_runtime_debug_flag(log_show_debug);
 
@@ -416,6 +430,12 @@ impl ConfigApp {
             config_status: String::new(),
             config_status_err: false,
             adb_shell_status: String::new(),
+            prefs_dir_input: String::new(),
+            prefs_relaunch: true,
+            prefs_pending: false,
+            prefs_status: String::new(),
+            prefs_status_err: false,
+            prefs_rx: None,
             last_window_state: None,
             last_window_save: None,
             window_state_dirty: false,
@@ -693,10 +713,47 @@ impl ConfigApp {
         }
     }
 
+    pub(crate) fn default_prefs_dir(profiles_dir: &std::path::Path, profile_name: &str) -> PathBuf {
+        let name = if profile_name.trim().is_empty() {
+            "xbemod"
+        } else {
+            profile_name.trim()
+        };
+        profiles_dir.join(name).join("shared_prefs")
+    }
+
+    pub(crate) fn reset_prefs_dir_to_profile(&mut self) {
+        let active = self
+            .profile
+            .as_ref()
+            .map(|p| p.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.config.general.profile_name.clone());
+        self.prefs_dir_input = Self::default_prefs_dir(&self.profiles_dir, &active)
+            .to_string_lossy()
+            .to_string();
+    }
+
     fn reload_profile(&mut self, name: &str) {
+        let prev_name = self
+            .profile
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| self.config.general.profile_name.clone());
+        let prev_default = Self::default_prefs_dir(&self.profiles_dir, &prev_name)
+            .to_string_lossy()
+            .to_string();
+        let keep_following = self.prefs_dir_input.trim().is_empty()
+            || self.prefs_dir_input.trim() == prev_default;
+
         match Profile::load(self.profiles_dir.join(name)) {
             Ok(p) => {
                 self.emu.instance = p.config.general.instance.clone();
+                if keep_following {
+                    self.prefs_dir_input = Self::default_prefs_dir(&self.profiles_dir, &p.name)
+                        .to_string_lossy()
+                        .to_string();
+                }
                 self.log_show_debug = p.config.general.debug_log;
                 apply_runtime_debug_flag(self.log_show_debug);
                 self.config = p.config.clone();
@@ -1163,7 +1220,7 @@ impl eframe::App for ConfigApp {
                 }
             });
 
-        if self.running || self.emu.pending || self.vision_pending {
+        if self.running || self.emu.pending || self.vision_pending || self.prefs_pending {
             let ms = if self.vision_pending { 50 } else { 200 };
             ctx.request_repaint_after(std::time::Duration::from_millis(ms));
         }
@@ -3201,6 +3258,115 @@ impl ConfigApp {
         }
     }
 
+    pub(crate) fn open_prefs_folder(&mut self) {
+        let dir_str = self.prefs_dir_input.trim();
+        if dir_str.is_empty() {
+            self.prefs_status = "Path folder shared_prefs masih kosong.".to_string();
+            self.prefs_status_err = true;
+            return;
+        }
+        let path = PathBuf::from(dir_str);
+        if let Err(e) = std::fs::create_dir_all(&path) {
+            self.prefs_status = format!("Gagal buat folder: {}", e);
+            self.prefs_status_err = true;
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("explorer.exe").arg(&path).spawn();
+        }
+    }
+
+    pub(crate) fn start_shared_prefs_op(&mut self, is_push: bool) {
+        if self.prefs_pending || self.running {
+            return;
+        }
+        let dir_str = self.prefs_dir_input.trim().to_string();
+        if dir_str.is_empty() {
+            self.prefs_status = "Path folder shared_prefs tidak boleh kosong.".to_string();
+            self.prefs_status_err = true;
+            return;
+        }
+        let Some(paths) = self.emu_paths() else {
+            self.prefs_status = "MuMu / ADB path tidak terdeteksi — cek Settings -> General.".to_string();
+            self.prefs_status_err = true;
+            return;
+        };
+        let Some(idx) = self.emu_index() else {
+            self.prefs_status = "Instance index MuMu tidak valid.".to_string();
+            self.prefs_status_err = true;
+            return;
+        };
+
+        let pkg = self.config.general.package_name.clone();
+        let relaunch = self.prefs_relaunch;
+        let dir = PathBuf::from(dir_str);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.prefs_rx = Some(rx);
+        self.prefs_pending = true;
+        self.prefs_status_err = false;
+        self.prefs_status = if is_push {
+            format!("Pushing shared_prefs ke instance #{}...", idx)
+        } else {
+            format!("Pulling shared_prefs dari instance #{}...", idx)
+        };
+
+        std::thread::spawn(move || {
+            let rt = match tokio::runtime::Runtime::new() {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(Err(format!("Tokio runtime error: {}", e)));
+                    return;
+                }
+            };
+            let res: Result<String, String> = rt.block_on(async move {
+                let serial = xbemod_emulator::detect::get_adb_serial(&paths, idx)
+                    .await
+                    .ok_or_else(|| {
+                        format!(
+                            "Instance MuMu #{} belum running atau ADB serial tidak terbaca.",
+                            idx
+                        )
+                    })?;
+                if is_push {
+                    let count = xbemod_emulator::push_shared_prefs(
+                        &paths.adb,
+                        &serial,
+                        &pkg,
+                        &dir,
+                        relaunch,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    Ok(format!(
+                        "Berhasil push {} file XML ke instance #{} ({}){}.",
+                        count,
+                        idx,
+                        serial,
+                        if relaunch { " & launch game" } else { "" }
+                    ))
+                } else {
+                    let count = xbemod_emulator::pull_shared_prefs(
+                        &paths.adb,
+                        &serial,
+                        &pkg,
+                        &dir,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    Ok(format!(
+                        "Berhasil pull {} file XML dari instance #{} ({}) ke {}",
+                        count,
+                        idx,
+                        serial,
+                        dir.display()
+                    ))
+                }
+            });
+            let _ = tx.send(res);
+        });
+    }
+
     fn toggle_emulator_visibility(&mut self) {
         let Some(paths) = self.emu_paths() else {
             self.emu.status = "Cannot detect MuMu paths.".to_string();
@@ -3640,6 +3806,29 @@ impl ConfigApp {
     }
 
     fn poll_bg_messages(&mut self) {
+        if let Some(prx) = self.prefs_rx.take() {
+            match prx.try_recv() {
+                Ok(Ok(msg)) => {
+                    self.prefs_pending = false;
+                    self.prefs_status_err = false;
+                    self.prefs_status = msg.clone();
+                    self.add_log("INFO", &format!("shared_prefs: {}", msg));
+                }
+                Ok(Err(err)) => {
+                    self.prefs_pending = false;
+                    self.prefs_status_err = true;
+                    self.prefs_status = err.clone();
+                    self.add_log("ERROR", &format!("shared_prefs: {}", err));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.prefs_rx = Some(prx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.prefs_pending = false;
+                }
+            }
+        }
+
         if let Some(vrx) = self.vision_rx.take() {
             match vrx.try_recv() {
                 Ok(outcome) => {
@@ -4177,6 +4366,12 @@ mod tests {
             config_status: String::new(),
             config_status_err: false,
             adb_shell_status: String::new(),
+            prefs_dir_input: String::new(),
+            prefs_relaunch: true,
+            prefs_pending: false,
+            prefs_status: String::new(),
+            prefs_status_err: false,
+            prefs_rx: None,
             last_window_state: None,
             last_window_save: None,
             window_state_dirty: false,

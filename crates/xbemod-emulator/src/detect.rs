@@ -1,4 +1,4 @@
-﻿//! MuMu instance detection and path resolution.
+//! MuMu instance detection and path resolution.
 //!
 //! Detection uses `MuMuManager.exe info -v all` (JSON) as the primary source,
 //! with `adb devices` as a fallback.
@@ -10,8 +10,9 @@ use tokio::process::Command;
 
 /// Resolve MuMu install paths from optional config overrides.
 ///
-/// - install_dir: override, else known path, else scan `C:\Program Files*\Netease\MuMuPlayerGlobal-*`.
-/// - adb: override, else `<install>\shell\adb.exe`.
+/// - install_dir: override, else known/scanned path across drives (C..Z) & registry.
+/// - adb: override, else probe `<install>\shell\adb.exe`, `<install>\nx_main\adb.exe`,
+///   and `<install>\nx_device\*\shell\adb.exe`.
 pub fn detect_mumu_paths(install_dir: &str, adb_path: &str) -> Result<MuMuPaths> {
     let install_dir = resolve_install_dir(install_dir)?;
     let mumu_manager = install_dir.join("nx_main").join("MuMuManager.exe");
@@ -22,18 +23,86 @@ pub fn detect_mumu_paths(install_dir: &str, adb_path: &str) -> Result<MuMuPaths>
         ));
     }
     let adb = if adb_path.is_empty() {
-        install_dir.join("shell").join("adb.exe")
+        resolve_adb_in_dir(&install_dir).ok_or_else(|| {
+            anyhow!(
+                "adb.exe not found under {} (checked shell/adb.exe, nx_main/adb.exe, nx_device/*/shell/adb.exe)",
+                install_dir.display()
+            )
+        })?
     } else {
-        PathBuf::from(adb_path)
+        let custom = PathBuf::from(adb_path);
+        if !custom.exists() {
+            return Err(anyhow!("adb.exe not found at {}", custom.display()));
+        }
+        custom
     };
-    if !adb.exists() {
-        return Err(anyhow!("adb.exe not found at {}", adb.display()));
-    }
     Ok(MuMuPaths {
         install_dir,
         mumu_manager,
         adb,
     })
+}
+
+/// Find `adb.exe` inside a MuMu installation root (supports classic MuMu 12 and MuMu 5 / `MuMuPlayer`).
+pub(crate) fn resolve_adb_in_dir(install_dir: &Path) -> Option<PathBuf> {
+    let fixed_candidates = [
+        install_dir.join("shell").join("adb.exe"),
+        install_dir.join("nx_main").join("adb.exe"),
+        install_dir.join("nx_device").join("12.0").join("shell").join("adb.exe"),
+        install_dir.join("nx_device").join("15.0").join("shell").join("adb.exe"),
+    ];
+    for c in fixed_candidates {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+
+    let nx_device = install_dir.join("nx_device");
+    if let Ok(entries) = std::fs::read_dir(&nx_device) {
+        let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        versions.sort();
+        for ver_dir in versions {
+            let cand = ver_dir.join("shell").join("adb.exe");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+
+    None
+}
+
+fn is_valid_mumu_install_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && dir.join("nx_main").join("MuMuManager.exe").is_file()
+        && resolve_adb_in_dir(dir).is_some()
+}
+
+fn is_mumu_folder_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("mumuplayer") || lower.starts_with("mumu player") || lower.starts_with("mumunx")
+}
+
+pub(crate) fn find_mumu_in_parent(parent: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(parent).ok()?;
+    let mut candidates: Vec<(u8, String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_mumu_folder_name(&name) && is_valid_mumu_install_dir(&p) {
+            let prio = if name.to_ascii_lowercase().starts_with("mumuplayerglobal") {
+                0
+            } else {
+                1
+            };
+            candidates.push((prio, name, p));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    candidates.into_iter().next().map(|(_, _, p)| p)
 }
 
 fn resolve_install_dir(install_dir: &str) -> Result<PathBuf> {
@@ -46,11 +115,16 @@ fn resolve_install_dir(install_dir: &str) -> Result<PathBuf> {
     }
 
     let known = PathBuf::from(r"C:\Program Files\Netease\MuMuPlayerGlobal-12.0");
-    if known.is_dir() {
+    if is_valid_mumu_install_dir(&known) {
         return Ok(known);
     }
 
     if let Some(found) = scan_install_dirs() {
+        return Ok(found);
+    }
+
+    #[cfg(windows)]
+    if let Some(found) = scan_registry_install_dirs() {
         return Ok(found);
     }
 
@@ -60,17 +134,72 @@ fn resolve_install_dir(install_dir: &str) -> Result<PathBuf> {
 }
 
 fn scan_install_dirs() -> Option<PathBuf> {
-    let bases = [
-        PathBuf::from(r"C:\Program Files\Netease"),
-        PathBuf::from(r"C:\Program Files (x86)\Netease"),
+    let mut drives: Vec<String> = Vec::new();
+    drives.push("C:".to_string());
+    for letter in 'D'..='Z' {
+        let root = format!("{}:\\", letter);
+        if Path::new(&root).exists() {
+            drives.push(format!("{}:", letter));
+        }
+    }
+
+    for drive in &drives {
+        let netease_parents = [
+            PathBuf::from(format!(r"{}\Program Files\Netease", drive)),
+            PathBuf::from(format!(r"{}\Program Files (x86)\Netease", drive)),
+            PathBuf::from(format!(r"{}\Netease", drive)),
+        ];
+        for base in &netease_parents {
+            if let Some(found) = find_mumu_in_parent(base) {
+                return Some(found);
+            }
+        }
+
+        let direct_parents = [
+            PathBuf::from(format!(r"{}\Program Files", drive)),
+            PathBuf::from(format!(r"{}\Program Files (x86)", drive)),
+            PathBuf::from(format!(r"{}\", drive)),
+        ];
+        for base in &direct_parents {
+            if let Some(found) = find_mumu_in_parent(base) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn scan_registry_install_dirs() -> Option<PathBuf> {
+    let reg_roots = [
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
     ];
-    for base in bases {
-        let entries = std::fs::read_dir(&base).ok()?;
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if p.is_dir() && name.starts_with("MuMuPlayerGlobal-") && p.join("nx_main").is_dir() {
-                return Some(p);
+    for root in reg_roots {
+        let Ok(out) = std::process::Command::new("reg")
+            .args(["query", root, "/s", "/f", "MuMuManager.exe"])
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(idx) = trimmed.to_ascii_lowercase().find("mumumanager.exe") {
+                let prefix = &trimmed[..idx + "mumumanager.exe".len()];
+                if let Some(colon) = prefix.find(':') {
+                    let start = colon.checked_sub(1).unwrap_or(0);
+                    let exe_path = Path::new(prefix[start..].trim().trim_matches('"'));
+                    if let Some(install_dir) = exe_path.parent().and_then(|p| p.parent()) {
+                        if is_valid_mumu_install_dir(install_dir) {
+                            return Some(install_dir.to_path_buf());
+                        }
+                    }
+                }
             }
         }
     }
@@ -375,6 +504,46 @@ mod tests {
     fn detect_paths_missing_install() {
         let err = detect_mumu_paths(r"C:\nonexistent\mumu", "").unwrap_err();
         assert!(err.to_string().contains("install_dir"));
+    }
+
+    #[test]
+    fn detect_mumu_paths_supports_mumu5_nx_main_adb_layout() {
+        let tmp = std::env::temp_dir().join(format!("xbemod_mumu5_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let install = tmp.join("Netease").join("MuMuPlayer");
+        std::fs::create_dir_all(install.join("nx_main")).unwrap();
+        std::fs::create_dir_all(install.join("nx_device").join("12.0").join("shell")).unwrap();
+        std::fs::write(install.join("nx_main").join("MuMuManager.exe"), b"").unwrap();
+        std::fs::write(install.join("nx_main").join("adb.exe"), b"").unwrap();
+        std::fs::write(
+            install.join("nx_device").join("12.0").join("shell").join("adb.exe"),
+            b"",
+        )
+        .unwrap();
+
+        let found = find_mumu_in_parent(&tmp.join("Netease")).unwrap();
+        assert_eq!(found, install);
+
+        let paths = detect_mumu_paths(install.to_str().unwrap(), "").unwrap();
+        assert_eq!(paths.mumu_manager, install.join("nx_main").join("MuMuManager.exe"));
+        assert_eq!(paths.adb, install.join("nx_main").join("adb.exe"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_adb_falls_back_to_nx_device_shell() {
+        let tmp = std::env::temp_dir().join(format!("xbemod_nxdev_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("nx_main")).unwrap();
+        std::fs::create_dir_all(tmp.join("nx_device").join("12.0").join("shell")).unwrap();
+        std::fs::write(tmp.join("nx_main").join("MuMuManager.exe"), b"").unwrap();
+        std::fs::write(tmp.join("nx_device").join("12.0").join("shell").join("adb.exe"), b"").unwrap();
+
+        let adb = resolve_adb_in_dir(&tmp).unwrap();
+        assert_eq!(adb, tmp.join("nx_device").join("12.0").join("shell").join("adb.exe"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

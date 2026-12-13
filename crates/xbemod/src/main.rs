@@ -189,6 +189,23 @@ enum Commands {
     /// One-shot test for Clan Chat Request & Donate.
     #[command(name = "test-donate")]
     TestDonate(commands::TestDonateArgs),
+    /// Pull Clash of Clans shared_prefs (*.xml) from MuMu via ADB + su.
+    #[command(name = "pull-prefs")]
+    PullPrefs {
+        /// Output directory (default: Profiles/<profile>/shared_prefs).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Push Clash of Clans shared_prefs (*.xml) to MuMu via ADB + su.
+    #[command(name = "push-prefs")]
+    PushPrefs {
+        /// Source directory containing *.xml files (default: Profiles/<profile>/shared_prefs).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Do not relaunch Clash of Clans after pushing.
+        #[arg(long)]
+        no_launch: bool,
+    },
 }
 
 /// Hanya membuat Tokio runtime untuk subcommand async agar GUI & perintah sync
@@ -199,6 +216,16 @@ fn block_on_async<F: Future<Output = Result<()>>>(fut: F) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    // Saat dijalankan sebagai binary standalone di PC lain (via shortcut/CMD dari folder mana pun),
+    // pastikan path relatif Profiles/ & Logs/ selalu mengarah ke folder lokasi xbemod.exe.
+    if !std::path::Path::new("Cargo.toml").exists() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                let _ = std::env::set_current_dir(exe_dir);
+            }
+        }
+    }
 
     let file_appender = rolling::daily("Logs", "xbemod.log");
     let has_rust_log = std::env::var_os("RUST_LOG").is_some();
@@ -377,7 +404,68 @@ fn main() -> Result<()> {
             cli.instance,
             args,
         )),
+        Commands::PullPrefs { dir } => block_on_async(pull_prefs_cmd(
+            cli.profile,
+            cli.profiles_dir,
+            cli.instance,
+            dir,
+        )),
+        Commands::PushPrefs { dir, no_launch } => block_on_async(push_prefs_cmd(
+            cli.profile,
+            cli.profiles_dir,
+            cli.instance,
+            dir,
+            !no_launch,
+        )),
     }
+}
+
+async fn pull_prefs_cmd(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+    dir: Option<PathBuf>,
+) -> Result<()> {
+    let (profile, paths, index, _) =
+        crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
+    let serial = xbemod_emulator::detect::get_adb_serial(&paths, index)
+        .await
+        .ok_or_else(|| anyhow!("Instance #{} belum running atau ADB serial tidak terbaca.", index))?;
+    let dest = dir.unwrap_or_else(|| profile.root.join("shared_prefs"));
+    let count = xbemod_emulator::pull_shared_prefs(
+        &paths.adb,
+        &serial,
+        &profile.config.general.package_name,
+        &dest,
+    )
+    .await?;
+    println!("Pulled {} XML file(s) -> {}", count, dest.display());
+    Ok(())
+}
+
+async fn push_prefs_cmd(
+    profile_name: String,
+    profiles_dir: PathBuf,
+    instance_override: Option<String>,
+    dir: Option<PathBuf>,
+    relaunch: bool,
+) -> Result<()> {
+    let (profile, paths, index, _) =
+        crate::setup::resolve_target(profile_name, profiles_dir, instance_override).await?;
+    let serial = xbemod_emulator::detect::get_adb_serial(&paths, index)
+        .await
+        .ok_or_else(|| anyhow!("Instance #{} belum running atau ADB serial tidak terbaca.", index))?;
+    let src = dir.unwrap_or_else(|| profile.root.join("shared_prefs"));
+    let count = xbemod_emulator::push_shared_prefs(
+        &paths.adb,
+        &serial,
+        &profile.config.general.package_name,
+        &src,
+        relaunch,
+    )
+    .await?;
+    println!("Pushed {} XML file(s) from {} -> instance #{} ({})", count, src.display(), index, serial);
+    Ok(())
 }
 
 async fn list_instances(

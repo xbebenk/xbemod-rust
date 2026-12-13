@@ -8,45 +8,8 @@ use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-fn builtin_zoomout_script() -> String {
-    let (mw, mh) = (760u32, 1080u32);
-    let sx = mw as f32 / 1080.0;
-    let sy = mh as f32 / 720.0;
-    let p = |x: i32, y: i32| -> (i32, i32) {
-        (
-            ((x as f32 * sx) as i32).clamp(0, mw as i32 - 1),
-            ((y as f32 * sy) as i32).clamp(0, mh as i32 - 1),
-        )
-    };
-
-    let (x1, y1) = p(516, 460);
-    let (x2, y2) = p(206, 460);
-    let (mx1, my1) = p(486, 460);
-    let (mx2, my2) = p(226, 460);
-    let (mx1b, my1b) = p(456, 460);
-    let (mx2b, my2b) = p(266, 460);
-    let (mx1c, my1c) = p(426, 460);
-    let (mx2c, my2c) = p(296, 460);
-    let (mx1d, my1d) = p(396, 460);
-    let (mx2d, my2d) = p(326, 460);
-    let (mx1e, my1e) = p(366, 460);
-    let (mx2e, my2e) = p(326, 460);
-
-    format!(
-        "r\nd 1 {} {} 200\nd 0 {} {} 200\nc\nw 200\n\
-         m 0 {} {} 200\nm 1 {} {} 200\nc\nw 200\n\
-         m 1 {} {} 200\nm 0 {} {} 200\nc\nw 200\n\
-         m 0 {} {} 200\nm 1 {} {} 200\nc\nw 200\n\
-         m 1 {} {} 200\nm 0 {} {} 200\nc\nw 200\n\
-         m 0 {} {} 200\nm 1 {} {} 200\nc\nu 1\nu 0\nc\n",
-        x1, y1, x2, y2,
-        mx1, my1, mx2, my2,
-        mx1b, my1b, mx2b, my2b,
-        mx1c, my1c, mx2c, my2c,
-        mx1d, my1d, mx2d, my2d,
-        mx1e, my1e, mx2e, my2e,
-    )
-}
+static EMBEDDED_ZOOM_OUT: &str = include_str!("../../../tools/minitouch/ZoomOut.MuMu.minitouch");
+static EMBEDDED_ZOOM_OUT_FINE: &str = include_str!("../../../tools/minitouch/ZoomOutFine.MuMu.minitouch");
 
 /// MuMu emulator controlled through ADB + minitouch daemon.
 pub struct MuMuAdbControl {
@@ -195,11 +158,15 @@ impl EmulatorControl for MuMuAdbControl {
             Ok(s) => s,
             Err(e) => {
                 tracing::debug!(
-                    "zoom_out: preset {} tidak terbaca ({}), pakai script built-in",
+                    "zoom_out: preset {} tidak terbaca ({}), pakai preset embedded",
                     preset_path.display(),
                     e
                 );
-                builtin_zoomout_script()
+                if fine {
+                    EMBEDDED_ZOOM_OUT_FINE.to_string()
+                } else {
+                    EMBEDDED_ZOOM_OUT.to_string()
+                }
             }
         };
         self.minitouch.send_script(&script).await

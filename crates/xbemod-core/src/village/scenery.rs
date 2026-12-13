@@ -18,7 +18,7 @@ pub struct SceneryRef {
 }
 
 pub const VILLAGE_REF_SIZE: &[SceneryRef] = &[
-    SceneryRef { code: "DS", name: "Classic", stone2tree_dist: 675.36, diamond_left: 99, diamond_right: 903, diamond_top: 59, diamond_bottom: 672, calibrated_1080: true },
+    SceneryRef { code: "DS", name: "Classic", stone2tree_dist: 692.03, diamond_left: 120, diamond_right: 942, diamond_top: 61, diamond_bottom: 678, calibrated_1080: true },
     SceneryRef { code: "DM", name: "Classic Meteor", stone2tree_dist: 732.01, diamond_left: 119, diamond_right: 961, diamond_top: 41, diamond_bottom: 669, calibrated_1080: true },
     SceneryRef { code: "CS", name: "Classic Skeleton", stone2tree_dist: 695.80, diamond_left: 119, diamond_right: 961, diamond_top: 41, diamond_bottom: 669, calibrated_1080: true },
     SceneryRef { code: "JS", name: "Jungle", stone2tree_dist: 655.46, diamond_left: 131, diamond_right: 955, diamond_top: 47, diamond_bottom: 666, calibrated_1080: true },
