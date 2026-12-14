@@ -2,8 +2,9 @@
 
 use crate::village::report::{run_village_report, VillageConfig, VillageReport};
 use crate::auto_upgrade::models::{
-    AutoUpgradeConfig, UpgradeCandidate, UpgradeSession,
+    AutoUpgradeConfig, UpgradeCandidate, UpgradeSession, UpgradeTab,
 };
+use crate::auto_upgrade::vision::{detect_active_drawer_tab, read_drawer_header_text};
 use crate::auto_upgrade::assets::AutoUpgradeAssets;
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
 use crate::helpers::click::{click_away, tap, tap_rect_center, tap_rect_random, wait_ms};
@@ -226,7 +227,7 @@ async fn tap_upgrade_button(
             tap_rect_random(emu, (m.x, m.y, m.w, m.h)).await?;
             return Ok(true);
         }
-        let bar_region = (150, 560, 780, 160);
+        let bar_region = (150, 350, 780, 370);
         if let Some(m) = match_in_rect(&screen, upgrade_btn, rect_bounds(bar_region), 0.82) {
             tracing::info!(
                 "upgrade_button ditemukan di ({}, {}, w={}, h={}) di luar roi.upgrade_btn {:?}",
@@ -502,4 +503,209 @@ pub async fn read_builder_count(
     _roi: &AutoUpgradeRoiConfig,
 ) -> (u32, u32) {
     (0, 0)
+}
+
+/// Pindah tab di dalam Builder Menu (`Buildings`, `Laboratory`, `Blacksmith`, `PetHouse`)
+/// dengan verifikasi header template (`menu/tab_*.png`), fallback OCR & kecerahan tab bawah.
+pub async fn switch_builder_tab(
+    emu: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    assets: &AutoUpgradeAssets,
+    ocr: &SymbolOcr,
+    roi: &AutoUpgradeRoiConfig,
+    target: UpgradeTab,
+) -> Result<bool> {
+    let screen = grab_screen(emu, capture, screenshot_path).await?;
+    if detect_active_drawer_tab(&screen, Some(assets), Some(ocr), roi) == Some(target) {
+        return Ok(true);
+    }
+
+    let (tx, ty) = match target {
+        UpgradeTab::Buildings => roi.tab_buildings,
+        UpgradeTab::Laboratory => roi.tab_lab,
+        UpgradeTab::Blacksmith => roi.tab_blacksmith,
+        UpgradeTab::PetHouse => roi.tab_pet_house,
+    };
+
+    for attempt in 1..=2 {
+        tracing::info!("Switch BuilderMenu tab -> {:?} (attempt {}/2) tap ({}, {})", target, attempt, tx, ty);
+        tap(emu, tx, ty).await?;
+        wait_ms(500).await;
+        let fresh = grab_screen(emu, capture, screenshot_path).await?;
+        if detect_active_drawer_tab(&fresh, Some(assets), Some(ocr), roi) == Some(target) {
+            return Ok(true);
+        }
+        if let Some(hdr) = read_drawer_header_text(&fresh, ocr, roi) {
+            tracing::debug!("switch_builder_tab: header terbaca {:?}", hdr);
+        }
+    }
+
+    tracing::info!(
+        "Tab {:?} tidak aktif setelah tap ({}, {}); kemungkinan tab belum terbuka di TH ini",
+        target,
+        tx,
+        ty
+    );
+    Ok(false)
+}
+
+/// Cari tombol hijau `Confirm` di popup Blacksmith (`ScreenStep::UpgradeWindow`)
+/// pada area kanan bawah `(500, 585, 535, 95)` dan tap di bagian tengahnya.
+fn find_blacksmith_confirm_rect(screen: &Image) -> Option<(i32, i32, u32, u32)> {
+    let (rx, ry, rw, rh) = (500i32, 585i32, 535i32, 95i32);
+    let x0 = rx.max(0);
+    let y0 = ry.max(0);
+    let x1 = (rx + rw).min(screen.width() as i32);
+    let y1 = (ry + rh).min(screen.height() as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+
+    let mut min_x = x1;
+    let mut max_x = x0;
+    let mut min_y = y1;
+    let mut max_y = y0;
+    let mut green_cnt = 0u32;
+
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = screen.get_pixel(x as u32, y as u32);
+            let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+            if g >= 160 && g > r + 15 && g > b + 55 {
+                green_cnt += 1;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+
+    if green_cnt < 1200 {
+        return None;
+    }
+    let bw = (max_x - min_x + 1) as u32;
+    let bh = (max_y - min_y + 1) as u32;
+    if bw < 100 || bh < 35 {
+        return None;
+    }
+    // Perkecil 20% margin tepi supaya klik selalu tepat di dalam tombol hijau Confirm
+    let pad_x = (bw / 5) as i32;
+    let pad_y = (bh / 5) as i32;
+    Some((
+        min_x + pad_x,
+        min_y + pad_y,
+        bw.saturating_sub((pad_x * 2) as u32).max(20),
+        bh.saturating_sub((pad_y * 2) as u32).max(16),
+    ))
+}
+
+async fn tap_blacksmith_confirm_button(
+    emu: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    screen_cfg: &CoCScreenConfig,
+) -> Result<bool> {
+    if wait_for_screen_step(
+        emu,
+        capture,
+        screenshot_path,
+        screen_cfg,
+        ScreenStep::UpgradeWindow,
+        Duration::from_millis(1800),
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!("Blacksmith popup (UpgradeWindow) tidak muncul setelah klik kartu");
+        return Ok(false);
+    }
+
+    let screen = grab_screen(emu, capture, screenshot_path).await?;
+    let Some(rect) = find_blacksmith_confirm_rect(&screen) else {
+        tracing::warn!("Tombol hijau Confirm Blacksmith tidak ditemukan (kemungkinan max / ore kurang)");
+        return Ok(false);
+    };
+
+    tracing::info!("Blacksmith Confirm button terdeteksi di {:?}, tap", rect);
+    tap_rect_random(emu, rect).await?;
+    Ok(true)
+}
+
+/// Eksekusi klik baris & tombol Upgrade/Confirm untuk kartu di tab Lab / Blacksmith / Pet House.
+pub async fn do_drawer_upgrade(
+    emu: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    candidate: &UpgradeCandidate,
+    assets: &AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+    config: &AutoUpgradeConfig,
+    screen_cfg: &CoCScreenConfig,
+) -> Result<bool> {
+    tap(emu, candidate.click_x, candidate.click_y).await?;
+    wait_ms(950).await;
+
+    let is_blacksmith = candidate.ore_cost.is_some();
+
+    if config.test_mode {
+        tracing::info!(
+            "[TEST MODE] Popup drawer terbuka untuk '{}' di ({}, {}), cancel/dismiss",
+            candidate.name,
+            candidate.click_x,
+            candidate.click_y
+        );
+        let screen = grab_screen(emu, capture, screenshot_path).await?;
+        let analyzer = ColorAnalyzer::new();
+        if detect_screen(&analyzer, &screen, screen_cfg) == ScreenStep::UpgradeWindow {
+            let _ = dismiss_screen_step(emu, ScreenStep::UpgradeWindow, screen_cfg).await?;
+        } else {
+            click_away(emu, roi.cancel_btn).await?;
+        }
+        wait_ms(400).await;
+        return Ok(false);
+    }
+
+    let clicked = if is_blacksmith {
+        tap_blacksmith_confirm_button(emu, capture, screenshot_path, screen_cfg).await?
+    } else {
+        tap_upgrade_button(emu, capture, screenshot_path, assets, roi).await?
+    };
+
+    if !clicked {
+        let screen = grab_screen(emu, capture, screenshot_path).await?;
+        let analyzer = ColorAnalyzer::new();
+        if detect_screen(&analyzer, &screen, screen_cfg) == ScreenStep::UpgradeWindow {
+            let _ = dismiss_screen_step(emu, ScreenStep::UpgradeWindow, screen_cfg).await?;
+        } else {
+            click_away(emu, roi.cancel_btn).await?;
+        }
+        wait_ms(400).await;
+        return Ok(false);
+    }
+    wait_ms(550).await;
+
+    let screen = grab_screen(emu, capture, screenshot_path).await?;
+    if is_gem_open(&screen, roi).await {
+        tracing::warn!("Gem window terbuka saat drawer upgrade '{}', batal", candidate.name);
+        click_away(emu, roi.cancel_btn).await?;
+        wait_ms(400).await;
+        return Ok(false);
+    }
+
+    // Jika popup detail masih terbuka (misal Blacksmith instant upgrade), tutup rapi
+    let analyzer = ColorAnalyzer::new();
+    if detect_screen(&analyzer, &screen, screen_cfg) == ScreenStep::UpgradeWindow {
+        let _ = dismiss_screen_step(emu, ScreenStep::UpgradeWindow, screen_cfg).await?;
+        wait_ms(350).await;
+    }
+
+    tracing::info!(
+        "Drawer upgrade '{}' berhasil (cost={}, ore={:?})",
+        candidate.name,
+        candidate.cost,
+        candidate.ore_cost
+    );
+    Ok(true)
 }

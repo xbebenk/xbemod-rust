@@ -678,6 +678,11 @@ impl ConfigApp {
                 if load_ocr {
                     init_bot_ocr_only(&mut bot)?;
                 }
+                if target == VisionTarget::Upgrade {
+                    let dir = std::path::Path::new("assets").join("templates").join("auto_upgrade");
+                    bot.auto_upgrade_assets =
+                        xbemod_core::auto_upgrade::assets::AutoUpgradeAssets::load(&dir);
+                }
                 if load_attack_bar {
                     let dir = std::path::Path::new("assets").join("templates").join("attack_bar");
                     bot.attack_assets = xbemod_core::attack::AttackBarAssets::load(&dir);
@@ -2506,6 +2511,31 @@ impl ConfigApp {
                                 },
                             );
                         }
+                        if ui.button(format!("{}  Zoom In", icons::MAGNIFYING_GLASS)).clicked() {
+                            s.add_log("INFO", "VisionTester: running Zoom In (coarse)...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Zoom In...",
+                                |b| async move {
+                                    let msg = b
+                                        .emulator
+                                        .zoom_in(false)
+                                        .await
+                                        .map(|_| "zoom_in: ok".to_string())
+                                        .unwrap_or_else(|e| format!("zoom_in error: {}", e));
+                                    Ok(VisionTaskResult {
+                                        target: VisionTarget::Village,
+                                        level: "INFO",
+                                        log: Some(format!("VisionTester [Zoom In]: {}", msg)),
+                                        status: msg,
+                                        scenery: None,
+                                        detected_th: None,
+                                    })
+                                },
+                            );
+                        }
                         if ui.button(format!("{}  Test Converge", icons::CROSSHAIR)).clicked() {
                             s.add_log("INFO", "VisionTester: running Test Converge (6, tol=25, zoom=0.9..1.2)...");
                             s.spawn_vision_task(
@@ -2765,6 +2795,24 @@ impl ConfigApp {
                                 );
                             }
 
+                            if ui.button(format!("{}  Test Enemy Base Size", icons::CROSSHAIR)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Enemy Base Size (AllSceneries)...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Attack,
+                                    false,
+                                    false,
+                                    "Running Test Enemy Base Size...",
+                                    |mut b| async move {
+                                        if !b.screenshot_path.as_os_str().is_empty() {
+                                            b.emulator.take_screenshot(&b.screenshot_path).await?;
+                                        }
+                                        let img = b.capture.capture(None).await?;
+                                        let msg = xbemod_core::village::size::inspect_enemy_base_size(&img);
+                                        Ok(VisionTaskResult::ok(VisionTarget::Attack, msg))
+                                    },
+                                );
+                            }
+
                             if ui.button(format!("{}  Test ReturnHome Loot", icons::COINS)).clicked() {
                                 s.add_log("INFO", "VisionTester: running Test ReturnHome Loot (Gain + Bonus)...");
                                 s.spawn_vision_task(
@@ -2858,6 +2906,25 @@ impl ConfigApp {
                                             VisionTarget::Upgrade,
                                             format!("{} rows", rows.len()),
                                         ))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Inspect Drawer Tab & HUD", icons::EYE))
+                                .on_hover_text(
+                                    "Deteksi Tab aktif (Buildings/Lab/Blacksmith/PetHouse), stok HUD kiri, progress bar, & kartu di drawer",
+                                )
+                                .clicked()
+                            {
+                                s.spawn_vision_task(
+                                    VisionTarget::Upgrade,
+                                    true,
+                                    false,
+                                    "Inspecting Upgrade Drawer Tab & HUD...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::inspect_upgrade_drawer_tab(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Upgrade, msg))
                                     },
                                 );
                             }

@@ -23,11 +23,11 @@ impl Default for ResourceCostOcrConfig {
     fn default() -> Self {
         Self {
             gold_icon: (1042, 29, 26, 24),
-            gold_cost: (925, 30, 120, 22),
+            gold_cost: (885, 30, 160, 22),
             elixir_icon: (1042, 29, 26, 24),
-            elixir_cost: (925, 30, 120, 22),
+            elixir_cost: (885, 30, 160, 22),
             dark_icon: (1042, 29, 26, 24),
-            dark_cost: (925, 30, 120, 22),
+            dark_cost: (885, 30, 160, 22),
         }
     }
 }
@@ -116,6 +116,31 @@ pub struct AutoUpgradeRoiConfig {
     pub list_swipe: (i32, i32, i32),
     /// Region teks waktu pada progress bar upgrade baris ke-1 (x, y, w, h).
     pub least_upgrade_time: (i32, i32, u32, u32),
+    /// Koordinat tap 4 tab bawah Builder Menu: Buildings, Lab, Blacksmith, Pet House.
+    pub tab_buildings: (i32, i32),
+    pub tab_lab: (i32, i32),
+    pub tab_blacksmith: (i32, i32),
+    pub tab_pet_house: (i32, i32),
+    /// Y garis pengecekan tab aktif (tab aktif lebih terang & sedikit lebih tinggi).
+    pub tab_active_check_y: i32,
+    /// Region judul header tab Builder Menu di atas kanan (x, y, w, h).
+    pub drawer_header_title: (i32, i32, u32, u32),
+    /// Area daftar kartu/section di dalam Builder Menu (x0, y0, x1, y1).
+    pub drawer_list_bounds: (i32, i32, i32, i32),
+    /// Strip cek progress bar hijau baris paling atas (anti-Goblin untuk Lab & Pet House).
+    pub top_progress_bar_region: (i32, i32, u32, u32),
+    /// HUD resource yang bergeser ke kiri saat Builder Menu terbuka (x, y, w, h).
+    pub drawer_gold_hud: (i32, i32, u32, u32),
+    pub drawer_elixir_hud: (i32, i32, u32, u32),
+    pub drawer_dark_hud: (i32, i32, u32, u32),
+    pub drawer_has_dark_pixel: (i32, i32),
+    /// HUD Ore yang bergeser ke kiri saat tab Blacksmith terbuka (x, y, w, h).
+    pub drawer_shiny_hud: (i32, i32, u32, u32),
+    pub drawer_glowy_hud: (i32, i32, u32, u32),
+    pub drawer_starry_hud: (i32, i32, u32, u32),
+    /// Crop X nama kartu: 1 ikon (Lab) vs 2 ikon (Blacksmith & Pet House).
+    pub name_crop_one_icon: (i32, u32),
+    pub name_crop_two_icon: (i32, u32),
 }
 
 impl Default for AutoUpgradeRoiConfig {
@@ -126,7 +151,7 @@ impl Default for AutoUpgradeRoiConfig {
             builder_btn: (1055, 685),
             builder_close_pixel: (1054, 42),
             builder_close_red: (0xCF, 0x1B, 0x24, 255),
-            corner_search: (1030, 40, 1080, 720),
+            corner_search: (1030, 40, 1080, 665),
             name_crop: (730, 8, 190, 26),
             resource_cost: ResourceCostOcrConfig::default(),
             gear_badge: (725, 35, 50, 22),
@@ -161,6 +186,23 @@ impl Default for AutoUpgradeRoiConfig {
             apprentice_confirm_btn: (410, 530, 270, 95),
             list_swipe: (850, 580, 250),
             least_upgrade_time: (990, 70, 30, 25),
+            tab_buildings: (715, 715),
+            tab_lab: (818, 715),
+            tab_blacksmith: (921, 715),
+            tab_pet_house: (1024, 715),
+            tab_active_check_y: 678,
+            drawer_header_title: (715, 14, 320, 42),
+            drawer_list_bounds: (668, 66, 1072, 664),
+            top_progress_bar_region: (680, 80, 60, 18),
+            drawer_gold_hud: (442, 24, 180, 19),
+            drawer_elixir_hud: (442, 67, 180, 19),
+            drawer_dark_hud: (510, 110, 112, 19),
+            drawer_has_dark_pixel: (632, 121),
+            drawer_shiny_hud: (442, 24, 180, 19),
+            drawer_glowy_hud: (442, 67, 180, 19),
+            drawer_starry_hud: (442, 110, 180, 19),
+            name_crop_one_icon: (728, 210),
+            name_crop_two_icon: (772, 190),
         }
     }
 }

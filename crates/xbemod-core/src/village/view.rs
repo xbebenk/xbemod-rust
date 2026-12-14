@@ -52,6 +52,7 @@ pub async fn converge_view(
 ) -> anyhow::Result<CenterResult> {
     let mut last = CenterResult::default();
     let mut prev_drag_from: Option<(i32, i32)> = None;
+    let mut centered_tree_misses = 0usize;
     let analyzer = ColorAnalyzer::new();
     let mut popup_retries = 0usize;
 
@@ -99,20 +100,9 @@ pub async fn converge_view(
         // Cek lagi setelah screenshot & vision (jaga-jaga Stop/Pause masuk di tengah proses)
         crate::control::check_control_or(&bot.control).await?;
 
-        if let Some((px, py)) = prev_drag_from {
-            let moved = ((stone.x - px) * (stone.x - px) + (stone.y - py) * (stone.y - py)) as f32;
-            if moved.sqrt() < 3.0 {
-                tracing::warn!(
-                    "converge_view: stone bergeser <3px setelah drag (no_move); exit iter {}",
-                    i
-                );
-                last.iterations = i;
-                last.reason = "no_move".to_string();
-                return Ok(last);
-            }
-        }
-
         if stone.scenery.is_empty() {
+            prev_drag_from = None;
+            centered_tree_misses = 0;
             tracing::warn!(
                 "converge_view (iter {}/{}): stone belum terdeteksi, zoom-out coarse...",
                 i, max_iters
@@ -123,6 +113,13 @@ pub async fn converge_view(
             crate::control::sleep_control(std::time::Duration::from_millis(500)).await?;
             continue;
         }
+
+        let no_move_after_drag = prev_drag_from
+            .map(|(px, py)| {
+                let d2 = ((stone.x - px) * (stone.x - px) + (stone.y - py) * (stone.y - py)) as f32;
+                d2.sqrt() < 3.0
+            })
+            .unwrap_or(false);
 
         let reference = match (stone.reference, get_scenery_ref(&stone.scenery)) {
             (Some(pos), Some(r)) => resolve_stone_ref_1080(r, pos),
@@ -145,22 +142,45 @@ pub async fn converge_view(
         };
 
         if vs.tree.template.is_empty() || vs.size <= 0.0 {
+            if no_move_after_drag {
+                tracing::warn!(
+                    "converge_view (iter {}/{}): stone {} bergeser <3px setelah drag & tree belum ketemu -> fallback zoom-out coarse...",
+                    i, max_iters, stone.scenery
+                );
+                prev_drag_from = None;
+                centered_tree_misses = 0;
+                if !dry_run {
+                    run_zoomout(bot, ZoomPreset::Coarse).await;
+                }
+                crate::control::sleep_control(std::time::Duration::from_millis(500)).await?;
+                continue;
+            }
+
             tracing::info!(
-                "converge_view (iter {}/{}): scenery={} belum terukur (tree?); centered={} delta=({},{})",
+                "converge_view (iter {}/{}): scenery={} stone ketemu, tree belum terukur; centered={} delta=({},{})",
                 i, max_iters, stone.scenery, centered, dx, dy
             );
             if !dry_run {
                 if !centered {
+                    centered_tree_misses = 0;
                     prev_drag_from = Some((stone.x, stone.y));
                     random_center_drag(&*bot.emulator, dx, dy, sw, sh).await;
                 } else {
-                    run_zoomout(bot, ZoomPreset::Fine).await;
+                    prev_drag_from = None;
+                    centered_tree_misses += 1;
+                    let preset = if centered_tree_misses >= 2 {
+                        ZoomPreset::Coarse
+                    } else {
+                        ZoomPreset::Fine
+                    };
+                    run_zoomout(bot, preset).await;
                 }
             }
             crate::control::sleep_control(std::time::Duration::from_millis(500)).await?;
             continue;
         }
 
+        centered_tree_misses = 0;
         let z = vs.zoom;
         tracing::info!(
             "converge_view (iter {}/{}): scenery={} size={:.2} zoom={:.3} centered={} delta=({},{})",
@@ -188,11 +208,34 @@ pub async fn converge_view(
             return Ok(last);
         }
 
+        if no_move_after_drag && !centered {
+            if z > zmax {
+                tracing::warn!(
+                    "converge_view (iter {}/{}): drag tidak menggeser stone (mentok tepi?) saat zoom={:.3} > zmax -> zoom-out fine...",
+                    i, max_iters, z
+                );
+                prev_drag_from = None;
+                if !dry_run {
+                    run_zoomout(bot, ZoomPreset::Fine).await;
+                }
+                crate::control::sleep_control(std::time::Duration::from_millis(500)).await?;
+                continue;
+            }
+            tracing::warn!(
+                "converge_view: stone bergeser <3px setelah drag (no_move); exit iter {}",
+                i
+            );
+            last.iterations = i;
+            last.reason = "no_move".to_string();
+            return Ok(last);
+        }
+
         if !dry_run {
             if !centered {
                 prev_drag_from = Some((stone.x, stone.y));
                 random_center_drag(&*bot.emulator, dx, dy, sw, sh).await;
             } else {
+                prev_drag_from = None;
                 run_zoomout(bot, ZoomPreset::Fine).await;
             }
         }

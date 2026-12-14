@@ -1,8 +1,10 @@
 //! Logika pure untuk Auto-Upgrade (tanpa I/O).
 
 use crate::auto_upgrade::models::{
-    AutoUpgradeConfig, ResourceType, UpgradeCandidate, UpgradeCategory, UpgradeScore,
+    AutoUpgradeConfig, OreBalance, OreCost, ResourceType, UpgradeCandidate, UpgradeCategory,
+    UpgradeScore, UpgradeSection,
 };
+use xbemod_common::{BlacksmithConfig, LabConfig, PetHouseConfig};
 
 /// Kata kunci hero untuk prioritas & ignore.
 const HERO_PRIORITY_KEYWORDS: [&str; 6] = ["Barbarian", "Queen", "Warden", "Champion", "Prince", "Duke"];
@@ -63,13 +65,24 @@ fn bypasses_smart_min(name: &str) -> bool {
             .any(|k| n.contains(&k.to_ascii_lowercase()))
 }
 
+/// Strip trailing OCR count artifact `'x'` (e.g. `"goldminex"` when font lacks digits),
+/// while keeping real words ending in `'x'` such as `"phoenix"` / `"spiritfox"`.
+#[inline]
+pub fn strip_ocr_trailing_x(norm: &str) -> &str {
+    if norm == "phoenix" || norm == "spiritfox" || norm.len() < 4 {
+        return norm;
+    }
+    norm.strip_suffix('x').unwrap_or(norm)
+}
+
 /// Apakah upgrade ini diabaikan berdasarkan konfigurasi.
 pub fn check_ignore_upgrade(name: &str, config: &AutoUpgradeConfig) -> bool {
     let norm = if name.contains("Wall") { "Wall" } else { name };
     if norm == "Wall" && !config.walls.enabled {
         return true;
     }
-    let cand_norm = normalize_name(norm);
+    let cand_norm_raw = normalize_name(norm);
+    let cand_norm = strip_ocr_trailing_x(&cand_norm_raw);
     if (cand_norm.contains("townhall") || cand_norm == "town")
         && config.stay_at_th_level > 0
         && config.town_hall_level >= config.stay_at_th_level
@@ -79,9 +92,13 @@ pub fn check_ignore_upgrade(name: &str, config: &AutoUpgradeConfig) -> bool {
     if config.ignored_upgrades.contains(norm) {
         return true;
     }
+    let cand_il = cand_norm.replace('l', "i");
     if config.ignored_upgrades.iter().any(|ig| {
         let ig_norm = normalize_name(ig);
-        !ig_norm.is_empty() && cand_norm == ig_norm
+        !ig_norm.is_empty()
+            && (cand_norm_raw == ig_norm
+                || cand_norm == ig_norm
+                || cand_il == ig_norm.replace('l', "i"))
     }) {
         return true;
     }
@@ -232,6 +249,164 @@ pub fn can_use_builder(free_builders: i32, config: &AutoUpgradeConfig) -> bool {
         || (config.use_wall_reserve_builder && free_builders > 0)
 }
 
+fn edit_distance_at_most_one(a: &[u8], b: &[u8]) -> bool {
+    let (la, lb) = (a.len(), b.len());
+    if la.abs_diff(lb) > 1 {
+        return false;
+    }
+    let (mut i, mut j, mut edits) = (0usize, 0usize, 0usize);
+    while i < la && j < lb {
+        if a[i] == b[j] {
+            i += 1;
+            j += 1;
+        } else {
+            edits += 1;
+            if edits > 1 {
+                return false;
+            }
+            if la > lb {
+                i += 1;
+            } else if lb > la {
+                j += 1;
+            } else {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    if i < la || j < lb {
+        edits += 1;
+    }
+    edits <= 1
+}
+
+/// Cari indeks item di `priority` yang cocok dengan nama kandidat (exact normalized, l/i, lalu toleransi 1 huruf untuk nama >= 7 char).
+fn find_priority_index(cand_name: &str, priority: &[String]) -> Option<usize> {
+    let cand = normalize_name(cand_name);
+    if cand.is_empty() {
+        return None;
+    }
+    if let Some(exact) = priority.iter().position(|p| {
+        let pn = normalize_name(p);
+        !pn.is_empty() && cand == pn
+    }) {
+        return Some(exact);
+    }
+    let cand_il = cand.replace('l', "i");
+    if let Some(il) = priority.iter().position(|p| {
+        let pn = normalize_name(p);
+        !pn.is_empty() && cand_il == pn.replace('l', "i")
+    }) {
+        return Some(il);
+    }
+    if cand_il.len() >= 7 {
+        return priority.iter().position(|p| {
+            let pn = normalize_name(p).replace('l', "i");
+            pn.len() >= 7 && edit_distance_at_most_one(cand_il.as_bytes(), pn.as_bytes())
+        });
+    }
+    None
+}
+
+/// Cek kecukupan Ore untuk kandidat Blacksmith dengan memperhitungkan stok minimum yang disimpan user.
+pub fn check_ores_for_upgrade(cost: &OreCost, ores: &OreBalance, cfg: &BlacksmithConfig) -> bool {
+    if cost.is_zero() {
+        return false;
+    }
+    ores.shiny >= cost.shiny.saturating_add(cfg.min_shiny_ore)
+        && ores.glowy >= cost.glowy.saturating_add(cfg.min_glowy_ore)
+        && ores.starry >= cost.starry.saturating_add(cfg.min_starry_ore)
+}
+
+/// Cek kecukupan resource untuk Lab / Pet House (bypass `smart_min_*`, tetap hormati `ignore_*`).
+pub fn check_lab_or_pet_resource(
+    candidate: &UpgradeCandidate,
+    elixir: u64,
+    dark: u64,
+    config: &AutoUpgradeConfig,
+) -> bool {
+    let cost = candidate.cost as u64;
+    if cost == 0 {
+        return false;
+    }
+    match candidate.resource {
+        ResourceType::Elixir => !config.ignore_elixir && elixir >= cost,
+        ResourceType::DarkElixir => !config.ignore_dark && dark >= cost,
+        _ => false,
+    }
+}
+
+/// Skor kandidat Laboratory (`Army Upgrades`):
+/// 1. Priority list user (index 0 paling tinggi: `10_000 - idx`)
+/// 2. Fallback (`upgrade_any = true`): `Suggested` (500) -> `Other`/`Normal` (100)
+/// 3. Jika tidak cocok & `upgrade_any = false` -> `Disabled`
+pub fn score_lab_candidates(candidates: &mut [UpgradeCandidate], cfg: &LabConfig) {
+    for c in candidates.iter_mut() {
+        if let Some(idx) = find_priority_index(&c.name, &cfg.priority) {
+            c.score = UpgradeScore::Value(10_000u32.saturating_sub(idx as u32));
+            c.category = UpgradeCategory::Priority;
+        } else if cfg.upgrade_any {
+            c.score = match c.section {
+                UpgradeSection::Suggested => UpgradeScore::Value(500),
+                _ => UpgradeScore::Value(100),
+            };
+            c.category = UpgradeCategory::Common;
+        } else {
+            c.score = UpgradeScore::Disabled;
+            c.category = UpgradeCategory::EssentialDisabled;
+        }
+    }
+}
+
+/// Skor kandidat Blacksmith (`Hero Equipment`, Opsi A):
+/// 1. Priority list user (`10_000 - idx`)
+/// 2. (`prioritize_equipped = true`) Section `Equipped` (`2_000`)
+/// 3. (`upgrade_any = true`) Item lainnya (`100`)
+/// 4. Selain itu -> `Disabled`
+pub fn score_blacksmith_candidates(
+    candidates: &mut [UpgradeCandidate],
+    cfg: &BlacksmithConfig,
+) {
+    for c in candidates.iter_mut() {
+        if let Some(idx) = find_priority_index(&c.name, &cfg.priority) {
+            c.score = UpgradeScore::Value(10_000u32.saturating_sub(idx as u32));
+            c.category = UpgradeCategory::Priority;
+        } else if cfg.prioritize_equipped && c.section == UpgradeSection::Equipped {
+            c.score = UpgradeScore::Value(2_000);
+            c.category = UpgradeCategory::HeroPriority;
+        } else if cfg.upgrade_any {
+            c.score = UpgradeScore::Value(100);
+            c.category = UpgradeCategory::Common;
+        } else {
+            c.score = UpgradeScore::Disabled;
+            c.category = UpgradeCategory::EssentialDisabled;
+        }
+    }
+}
+
+/// Skor kandidat Pet House (`Hero Pets`, Opsi A):
+/// 1. Priority list user (`10_000 - idx`)
+/// 2. (`prioritize_assigned = true`) Section `Assigned` (`2_000`)
+/// 3. (`upgrade_any = true`) Item lainnya (`100`)
+/// 4. Selain itu -> `Disabled`
+pub fn score_pet_candidates(candidates: &mut [UpgradeCandidate], cfg: &PetHouseConfig) {
+    for c in candidates.iter_mut() {
+        if let Some(idx) = find_priority_index(&c.name, &cfg.priority) {
+            c.score = UpgradeScore::Value(10_000u32.saturating_sub(idx as u32));
+            c.category = UpgradeCategory::Priority;
+        } else if cfg.prioritize_assigned && c.section == UpgradeSection::Assigned {
+            c.score = UpgradeScore::Value(2_000);
+            c.category = UpgradeCategory::HeroPriority;
+        } else if cfg.upgrade_any {
+            c.score = UpgradeScore::Value(100);
+            c.category = UpgradeCategory::Common;
+        } else {
+            c.score = UpgradeScore::Disabled;
+            c.category = UpgradeCategory::EssentialDisabled;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +422,8 @@ mod tests {
             cost,
             score: UpgradeScore::Value(0),
             category: UpgradeCategory::Common,
+            section: UpgradeSection::Normal,
+            ore_cost: None,
         }
     }
 
@@ -478,5 +655,89 @@ mod tests {
         score_candidates(&mut cs, 100, 100, &cfg);
         assert_eq!(cs[0].category, UpgradeCategory::OtherDefense);
         assert_eq!(cs[1].category, UpgradeCategory::Common);
+    }
+
+    #[test]
+    fn ignore_handles_missing_digit_trailing_x_without_breaking_phoenix() {
+        let mut cfg = AutoUpgradeConfig::default();
+        cfg.ignored_upgrades.insert("Gold Mine".to_string());
+        cfg.ignored_upgrades.insert("Elixir Collector".to_string());
+        cfg.ignored_upgrades.insert("Dark Elixir Drill".to_string());
+
+        assert!(check_ignore_upgrade("goldminex", &cfg));
+        assert!(check_ignore_upgrade("elixircollectorx", &cfg));
+        assert!(check_ignore_upgrade("darkelixirdrillx", &cfg));
+        assert!(!check_ignore_upgrade("phoenix", &cfg));
+        assert!(!check_ignore_upgrade("spiritfox", &cfg));
+    }
+
+    #[test]
+    fn lab_scoring_prefers_priority_then_suggested_then_other() {
+        let cfg = LabConfig {
+            enabled: true,
+            priority: vec!["Root Rider".to_string(), "Druid".to_string()],
+            upgrade_any: true,
+        };
+        let mut cs = vec![
+            UpgradeCandidate { section: UpgradeSection::Other, ..cand(ResourceType::DarkElixir, "BatSpell", 140_000) },
+            UpgradeCandidate { section: UpgradeSection::Suggested, ..cand(ResourceType::DarkElixir, "OvergrowthSpell", 175_000) },
+            UpgradeCandidate { section: UpgradeSection::Other, ..cand(ResourceType::DarkElixir, "Druid", 110_000) },
+            UpgradeCandidate { section: UpgradeSection::Suggested, ..cand(ResourceType::Elixir, "RootRider", 16_000_000) },
+        ];
+        score_lab_candidates(&mut cs, &cfg);
+        assert!(cs[3].score > cs[2].score);
+        assert!(cs[2].score > cs[1].score);
+        assert!(cs[1].score > cs[0].score);
+
+        let strict = LabConfig { upgrade_any: false, ..cfg };
+        score_lab_candidates(&mut cs, &strict);
+        assert_eq!(cs[0].score, UpgradeScore::Disabled);
+        assert_eq!(cs[1].score, UpgradeScore::Disabled);
+        assert!(cs[2].score > UpgradeScore::Value(0));
+    }
+
+    #[test]
+    fn blacksmith_option_a_priority_equipped_any_and_ore_reserves() {
+        let cfg = BlacksmithConfig {
+            enabled: true,
+            priority: vec!["Barbarian Puppet".to_string()],
+            prioritize_equipped: true,
+            upgrade_any: false,
+            min_shiny_ore: 1000,
+            min_glowy_ore: 100,
+            min_starry_ore: 10,
+        };
+        let mut cs = vec![
+            UpgradeCandidate { section: UpgradeSection::Unequipped, ..cand(ResourceType::Unknown, "Vampstache", 0) },
+            UpgradeCandidate { section: UpgradeSection::Equipped, ..cand(ResourceType::Unknown, "SpikyBall", 0) },
+            UpgradeCandidate { section: UpgradeSection::Unequipped, ..cand(ResourceType::Unknown, "BarbarianPuppet", 0) },
+        ];
+        score_blacksmith_candidates(&mut cs, &cfg);
+        assert!(cs[2].score > cs[1].score);
+        assert_eq!(cs[0].score, UpgradeScore::Disabled);
+
+        let cost = OreCost { shiny: 3300, glowy: 600, starry: 120 };
+        let ok_bal = OreBalance { shiny: 4300, glowy: 700, starry: 130 };
+        let low_bal = OreBalance { shiny: 4299, glowy: 700, starry: 130 };
+        assert!(check_ores_for_upgrade(&cost, &ok_bal, &cfg));
+        assert!(!check_ores_for_upgrade(&cost, &low_bal, &cfg));
+    }
+
+    #[test]
+    fn pet_house_option_a_priority_assigned_any() {
+        let cfg = PetHouseConfig {
+            enabled: true,
+            priority: vec!["Spirit Fox".to_string()],
+            prioritize_assigned: true,
+            upgrade_any: true,
+        };
+        let mut cs = vec![
+            UpgradeCandidate { section: UpgradeSection::Unassigned, ..cand(ResourceType::DarkElixir, "Frosty", 70_000) },
+            UpgradeCandidate { section: UpgradeSection::Assigned, ..cand(ResourceType::DarkElixir, "Unicorn", 95_000) },
+            UpgradeCandidate { section: UpgradeSection::Unassigned, ..cand(ResourceType::DarkElixir, "SpiritFox", 150_000) },
+        ];
+        score_pet_candidates(&mut cs, &cfg);
+        assert!(cs[2].score > cs[1].score);
+        assert!(cs[1].score > cs[0].score);
     }
 }

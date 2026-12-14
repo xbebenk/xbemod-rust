@@ -229,6 +229,10 @@ impl EmulatorControl for MuMuAdbControl {
         self.minitouch.send_script(&script).await
     }
 
+    async fn zoom_in(&self, fine: bool) -> anyhow::Result<()> {
+        self.minitouch.pinch_zoom_in(fine).await
+    }
+
     async fn type_text(&self, text: &str) -> anyhow::Result<()> {
         let encoded = text.replace(' ', "%s");
         self.adb_shell(&format!("input text '{}'", encoded)).await?;

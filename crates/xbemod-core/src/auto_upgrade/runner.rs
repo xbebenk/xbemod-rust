@@ -1,16 +1,25 @@
 //! Runner utama auto-upgrade: state machine ported from MyBot SearchUpgrade.
 
 use crate::auto_upgrade::actions::{
-    check_builder_potion, close_builder_menu, do_upgrade,
-    find_th_in_upgrade_progress, is_goblin_builder,
-    is_least_upgrade_time_over_one_day, is_second_goblin_hat, open_main_builder,
-    refresh_village_report,
+    check_builder_potion, close_builder_menu, do_drawer_upgrade, do_upgrade,
+    find_th_in_upgrade_progress, is_goblin_builder, is_least_upgrade_time_over_one_day,
+    is_second_goblin_hat, open_main_builder, refresh_village_report, switch_builder_tab,
 };
 use crate::auto_upgrade::apprentice::check_builder_apprentice;
-use crate::auto_upgrade::models::{ResourceType, UpgradeCategory};
-use crate::auto_upgrade::scoring::{can_use_builder, check_resource_for_upgrade};
-use crate::auto_upgrade::vision::find_upgrade_rows;
+use crate::auto_upgrade::models::{
+    AutoUpgradeConfig, ResourceType, UpgradeCandidate, UpgradeCategory, UpgradeScore, UpgradeTab,
+};
+use crate::auto_upgrade::scoring::{
+    can_use_builder, check_lab_or_pet_resource, check_ores_for_upgrade,
+    check_resource_for_upgrade, score_blacksmith_candidates, score_lab_candidates,
+    score_pet_candidates,
+};
+use crate::auto_upgrade::vision::{
+    find_upgrade_rows, has_active_top_progress_bar, read_drawer_ores, read_drawer_resources,
+    scan_drawer_tab_rows,
+};
 use crate::bot::Bot;
+use crate::helpers::pixels::grab_screen;
 
 use crate::village::view::converge_view;
 use anyhow::Result;
@@ -33,7 +42,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
 
     tracing::info!("=== Auto-Upgrade START ===");
     tracing::info!(
-        "Auto-Upgrade config: th={} stay_th={} rush={} heroes=[K:{} Q:{} W:{} C:{}] walls={}(max {}) lab={}(prio {}) pets={}",
+        "Auto-Upgrade config: th={} stay_th={} rush={} heroes=[K:{} Q:{} W:{} C:{}] walls={}(max {}) lab={}(prio {}, any={}) smith={}(prio {}, eq={}, any={}) pets={}(prio {}, asgn={}, any={})",
         config.town_hall_level,
         config.stay_at_th_level,
         config.chk_rush_th,
@@ -45,7 +54,15 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         config.walls.max_level,
         config.lab.enabled,
         config.lab.priority.len(),
+        config.lab.upgrade_any,
+        config.blacksmith.enabled,
+        config.blacksmith.priority.len(),
+        config.blacksmith.prioritize_equipped,
+        config.blacksmith.upgrade_any,
         config.pet_house.enabled,
+        config.pet_house.priority.len(),
+        config.pet_house.prioritize_assigned,
+        config.pet_house.upgrade_any,
     );
     if config.hero_priority
         && !config.heroes.king
@@ -112,6 +129,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     bot.record_village_report(report.clone());
     let (mut gold, mut elixir, mut dark) = (report.gold, report.elixir, report.dark);
     let (mut free_builders, _total_builders) = (report.free_builders, report.total_builders);
+    let has_dark_hint = Some(report.dark > 0 || config.town_hall_level >= 7);
     tracing::info!(
         "Village report: G{} E{} D{} builders {}/{}",
         gold,
@@ -120,6 +138,12 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         free_builders,
         _total_builders
     );
+
+    let want_lab = config.lab.enabled && (config.town_hall_level == 0 || config.town_hall_level >= 3);
+    let want_blacksmith =
+        config.blacksmith.enabled && (config.town_hall_level == 0 || config.town_hall_level >= 8);
+    let want_pets =
+        config.pet_house.enabled && (config.town_hall_level == 0 || config.town_hall_level >= 14);
 
     // 3. Open builder menu
     if !open_main_builder(
@@ -232,208 +256,255 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         }
     }
 
-    // 8. Verify can_use_builder (smart_min_* dicek per kandidat di scoring agar bypass TH/Hero/Barracks/Lab tetap jalan)
-    if !can_use_builder(free_builders as i32, &config) {
-        tracing::warn!("Builder tidak cukup, abort");
-        close_builder_menu(
+    // 8. Tab 1: Buildings & Heroes (hanya jika builder bebas mencukupi)
+    if can_use_builder(free_builders as i32, &config) {
+        if open_main_builder(
             &*bot.emulator,
             &mut *bot.capture,
             &bot.screenshot_path,
             &bot.auto_upgrade_roi,
             &bot.screen_cfg,
         )
-        .await?;
-        return Ok(());
-    }
-
-    if !open_main_builder(
-        &*bot.emulator,
-        &mut *bot.capture,
-        &bot.screenshot_path,
-        &bot.auto_upgrade_roi,
-        &bot.screen_cfg,
-    )
-    .await?
-    {
-        tracing::warn!("Gagal memastikan builder menu terbuka sebelum scan upgrade, abort");
-        return Ok(());
-    }
-
-    // 9. Check TH in upgrade progress
-    {
-        let screen = bot.capture.capture(None).await?;
-        let th_upgrading = find_th_in_upgrade_progress(
-            &screen,
-            &mut *bot.auto_upgrade_ocr.borrow_mut(),
-            &bot.auto_upgrade_roi,
-            config.town_hall_level,
-        )
-        .await;
-        if th_upgrading && config.town_hall_level < 12 {
-            low_cost_mode = false;
-            skip_1st = false;
-            tracing::info!("TH upgrading, reset low_cost_mode");
-        }
-    }
-
-    // 10. Scroll Loop (1..=15)
-    let mut same_cost = 0u32;
-    let mut last_bottom: Option<(ResourceType, u64)> = None;
-
-    'scroll: for scroll_idx in 1..=15 {
-        crate::control::check_control_or(&bot.control).await?;
-
-        tracing::info!("--- Scroll iteration {}/15 ---", scroll_idx);
-
-        // Skip 1st scroll up
-        if scroll_idx == 1 && skip_1st {
-            tracing::info!("Skip 1st scroll (drag up)");
-            let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
-            let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
-            crate::control::sleep_control(Duration::from_millis(500)).await?;
-        }
-
-        // Find upgrade rows
-        let (candidates, bottom_cost) = find_upgrade_rows(
-            &*bot.emulator,
-            &mut *bot.capture,
-            &bot.screenshot_path,
-            &bot.auto_upgrade_assets,
-            &bot.auto_upgrade_roi,
-            &mut *bot.auto_upgrade_ocr.borrow_mut(),
-            &mut *bot.auto_upgrade_session.borrow_mut(),
-            &config,
-            gold,
-            elixir,
-            dark,
-        )
-        .await?;
-
-        // SameCost detection
-        if let Some((res, cost)) = bottom_cost {
-            if let Some((last_res, last_c)) = last_bottom {
-                if res == last_res && cost == last_c {
-                    same_cost += 1;
-                    tracing::info!("SameCost detected: {} (count={})", cost, same_cost);
-                    if same_cost > 1 {
-                        tracing::info!("SameCost > 1, exit scroll loop");
-                        break;
-                    }
-                } else {
-                    same_cost = 0;
-                }
-            }
-            last_bottom = Some((res, cost));
-        }
-
-        tracing::info!("Kandidat valid: {}", candidates.len());
-
-        // Iterate candidates
-        for candidate in candidates {
-            crate::control::check_control_or(&bot.control).await?;
-
-            // Skip TownHall if found_new_upgrade
-            if is_town_hall(&candidate.name) && bot.auto_upgrade_session.borrow().found_new_upgrade
-            {
-                tracing::info!("Skip TownHall (found_new_upgrade=true)");
-                continue;
-            }
-
-            // Skip high cost if low_cost_mode
-            if low_cost_mode && candidate.cost > 500_000 {
-                tracing::info!(
-                    "Skip {} (cost {} > 500k, low_cost_mode)",
-                    candidate.name,
-                    candidate.cost
-                );
-                continue;
-            }
-
-            // Skip Essential if chk_rush_th
-            if config.chk_rush_th && candidate.category == UpgradeCategory::Essential {
-                tracing::info!("Skip Essential (chk_rush_th)");
-                continue;
-            }
-
-            // Check resource
-            if !check_resource_for_upgrade(&candidate, gold, elixir, dark, &config) {
-                tracing::info!("Resource tidak cukup untuk {}", candidate.name);
-                continue;
-            }
-
-            tracing::info!(
-                "UPGRADE: {} (cost={}, score={:?}, cat={:?})",
-                candidate.name,
-                candidate.cost,
-                candidate.score,
-                candidate.category
-            );
-
-            let success = do_upgrade(
+        .await?
+            && switch_builder_tab(
                 &*bot.emulator,
                 &mut *bot.capture,
                 &bot.screenshot_path,
-                &candidate,
                 &bot.auto_upgrade_assets,
+                &*bot.auto_upgrade_ocr.borrow(),
                 &bot.auto_upgrade_roi,
-                &config,
-                bot.auto_upgrade_session.borrow_mut(),
+                UpgradeTab::Buildings,
             )
-            .await?;
+            .await?
+        {
+            // 9. Check TH in upgrade progress
+            {
+                let screen = bot.capture.capture(None).await?;
+                let th_upgrading = find_th_in_upgrade_progress(
+                    &screen,
+                    &mut *bot.auto_upgrade_ocr.borrow_mut(),
+                    &bot.auto_upgrade_roi,
+                    config.town_hall_level,
+                )
+                .await;
+                if th_upgrading && config.town_hall_level < 12 {
+                    low_cost_mode = false;
+                    skip_1st = false;
+                    tracing::info!("TH upgrading, reset low_cost_mode");
+                }
+            }
 
-            if success {
-                apply_upgrade_cost(
-                    candidate.resource,
-                    candidate.cost,
-                    &mut gold,
-                    &mut elixir,
-                    &mut dark,
-                    &mut free_builders,
-                );
-                tracing::info!(
-                    "Sisa resource estimasi: G{} E{} D{}, free_builders={}",
-                    gold,
-                    elixir,
-                    dark,
-                    free_builders
-                );
+            // 10. Scroll Loop (1..=15)
+            let mut same_cost = 0u32;
+            let mut last_bottom: Option<(ResourceType, u64)> = None;
 
-                if !can_use_builder(free_builders as i32, &config) {
-                    tracing::info!("Builder habis setelah upgrade, berhenti");
-                    break 'scroll;
+            'scroll: for scroll_idx in 1..=15 {
+                crate::control::check_control_or(&bot.control).await?;
+
+                tracing::info!("--- [Buildings] Scroll iteration {}/15 ---", scroll_idx);
+
+                if scroll_idx == 1 && skip_1st {
+                    tracing::info!("Skip 1st scroll (drag up)");
+                    let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
+                    let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
+                    crate::control::sleep_control(Duration::from_millis(500)).await?;
                 }
 
-                // Masih ada builder tersisa: buka ulang menu builder & scan dari atas lagi
-                crate::control::sleep_control(Duration::from_millis(500)).await?;
-                if !open_main_builder(
+                let (candidates, bottom_cost) = find_upgrade_rows(
                     &*bot.emulator,
                     &mut *bot.capture,
                     &bot.screenshot_path,
+                    &bot.auto_upgrade_assets,
                     &bot.auto_upgrade_roi,
-                    &bot.screen_cfg,
+                    &mut *bot.auto_upgrade_ocr.borrow_mut(),
+                    &mut *bot.auto_upgrade_session.borrow_mut(),
+                    &config,
+                    gold,
+                    elixir,
+                    dark,
                 )
-                .await?
-                {
-                    tracing::warn!("Gagal buka ulang builder menu setelah upgrade, break");
-                    break 'scroll;
+                .await?;
+
+                if let Some((res, cost)) = bottom_cost {
+                    if let Some((last_res, last_c)) = last_bottom {
+                        if res == last_res && cost == last_c {
+                            same_cost += 1;
+                            tracing::info!("SameCost detected: {} (count={})", cost, same_cost);
+                            if same_cost > 1 {
+                                tracing::info!("SameCost > 1, exit scroll loop");
+                                break;
+                            }
+                        } else {
+                            same_cost = 0;
+                        }
+                    }
+                    last_bottom = Some((res, cost));
                 }
-                same_cost = 0;
-                last_bottom = None;
-                continue 'scroll;
-            }
 
-            if config.test_mode {
-                tracing::info!("[TEST MODE] Pilih kandidat selesai, berhenti sebelum upgrade.");
-                break 'scroll;
+                tracing::info!("Kandidat valid [Buildings]: {}", candidates.len());
+
+                for candidate in candidates {
+                    crate::control::check_control_or(&bot.control).await?;
+
+                    if is_town_hall(&candidate.name)
+                        && bot.auto_upgrade_session.borrow().found_new_upgrade
+                    {
+                        tracing::info!("Skip TownHall (found_new_upgrade=true)");
+                        continue;
+                    }
+
+                    if low_cost_mode && candidate.cost > 500_000 {
+                        tracing::info!(
+                            "Skip {} (cost {} > 500k, low_cost_mode)",
+                            candidate.name,
+                            candidate.cost
+                        );
+                        continue;
+                    }
+
+                    if config.chk_rush_th && candidate.category == UpgradeCategory::Essential {
+                        tracing::info!("Skip Essential (chk_rush_th)");
+                        continue;
+                    }
+
+                    // Precheck resource realtime dari HUD kiri sebelum klik kandidat
+                    refresh_drawer_resources_inplace(
+                        bot,
+                        has_dark_hint,
+                        &mut gold,
+                        &mut elixir,
+                        &mut dark,
+                    )
+                    .await;
+
+                    if !check_resource_for_upgrade(&candidate, gold, elixir, dark, &config) {
+                        tracing::info!(
+                            "Resource tidak cukup untuk {} (cost={}, G={} E={} D={})",
+                            candidate.name,
+                            candidate.cost,
+                            gold,
+                            elixir,
+                            dark
+                        );
+                        continue;
+                    }
+
+                    tracing::info!(
+                        "UPGRADE [Buildings]: {} (cost={}, score={:?}, cat={:?})",
+                        candidate.name,
+                        candidate.cost,
+                        candidate.score,
+                        candidate.category
+                    );
+
+                    let success = do_upgrade(
+                        &*bot.emulator,
+                        &mut *bot.capture,
+                        &bot.screenshot_path,
+                        &candidate,
+                        &bot.auto_upgrade_assets,
+                        &bot.auto_upgrade_roi,
+                        &config,
+                        bot.auto_upgrade_session.borrow_mut(),
+                    )
+                    .await?;
+
+                    if success {
+                        apply_upgrade_cost(
+                            candidate.resource,
+                            candidate.cost,
+                            &mut gold,
+                            &mut elixir,
+                            &mut dark,
+                            &mut free_builders,
+                        );
+                        tracing::info!(
+                            "Sisa resource estimasi: G{} E{} D{}, free_builders={}",
+                            gold,
+                            elixir,
+                            dark,
+                            free_builders
+                        );
+
+                        if !can_use_builder(free_builders as i32, &config) {
+                            tracing::info!("Builder habis setelah upgrade, berhenti [Buildings]");
+                            break 'scroll;
+                        }
+
+                        crate::control::sleep_control(Duration::from_millis(500)).await?;
+                        if !open_main_builder(
+                            &*bot.emulator,
+                            &mut *bot.capture,
+                            &bot.screenshot_path,
+                            &bot.auto_upgrade_roi,
+                            &bot.screen_cfg,
+                        )
+                        .await?
+                        {
+                            tracing::warn!("Gagal buka ulang builder menu setelah upgrade, break");
+                            break 'scroll;
+                        }
+                        same_cost = 0;
+                        last_bottom = None;
+                        continue 'scroll;
+                    }
+
+                    if config.test_mode {
+                        tracing::info!(
+                            "[TEST MODE] Pilih kandidat [Buildings] selesai, berhenti sebelum upgrade."
+                        );
+                        break 'scroll;
+                    }
+                }
+
+                if scroll_idx < 15 {
+                    let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
+                    let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
+                    crate::control::sleep_control(Duration::from_millis(800)).await?;
+                }
             }
         }
+    } else {
+        tracing::info!(
+            "Skip Tab [Buildings]: free_builders={} tidak cukup dengan aturan reserve",
+            free_builders
+        );
+    }
 
-        // Drag builder list up if needed (scroll down for next iteration)
-        if scroll_idx < 15 {
-            let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
-            let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
-            crate::control::sleep_control(Duration::from_millis(800)).await?;
-        }
+    // 10B. Tab 2: Laboratory (Army Upgrades)
+    if want_lab {
+        crate::control::check_control_or(&bot.control).await?;
+        run_drawer_single_tab(
+            bot,
+            UpgradeTab::Laboratory,
+            &config,
+            has_dark_hint,
+            &mut gold,
+            &mut elixir,
+            &mut dark,
+        )
+        .await?;
+    }
+
+    // 10C. Tab 3: Blacksmith (Hero Equipment)
+    if want_blacksmith {
+        crate::control::check_control_or(&bot.control).await?;
+        run_drawer_blacksmith_tab(bot, &config).await?;
+    }
+
+    // 10D. Tab 4: Pet House (Hero Pets)
+    if want_pets {
+        crate::control::check_control_or(&bot.control).await?;
+        run_drawer_single_tab(
+            bot,
+            UpgradeTab::PetHouse,
+            &config,
+            has_dark_hint,
+            &mut gold,
+            &mut elixir,
+            &mut dark,
+        )
+        .await?;
     }
 
     // 11. Close & cleanup
@@ -457,16 +528,6 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     )
     .await?;
     bot.record_village_report(final_report);
-
-    crate::control::check_control_or(&bot.control).await?;
-
-    // Lab & Pet House hooks (sesuai toggle di UpgradeConfig)
-    if config.lab.enabled {
-        crate::village::upgrade_lab(bot).await?;
-    }
-    if config.pet_house.enabled {
-        crate::village::upgrade_pet_house(bot).await?;
-    }
 
     // Zoom out kembali ke posisi normal
     crate::control::check_control_or(&bot.control).await?;
@@ -499,4 +560,440 @@ fn apply_upgrade_cost(
         _ => {}
     }
     *free_builders = free_builders.saturating_sub(1);
+}
+
+async fn refresh_drawer_resources_inplace(
+    bot: &mut Bot,
+    has_dark_hint: Option<bool>,
+    gold: &mut u64,
+    elixir: &mut u64,
+    dark: &mut u64,
+) {
+    let Ok(screen) = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await else {
+        return;
+    };
+    let ocr = bot.auto_upgrade_ocr.borrow();
+    if let Some((fg, fe, fd)) =
+        read_drawer_resources(&screen, &ocr, &bot.auto_upgrade_roi, has_dark_hint)
+    {
+        *gold = fg;
+        *elixir = fe;
+        *dark = fd;
+    }
+}
+
+fn score_single_tab_candidates(
+    tab: UpgradeTab,
+    candidates: &mut [UpgradeCandidate],
+    config: &AutoUpgradeConfig,
+) {
+    match tab {
+        UpgradeTab::Laboratory => score_lab_candidates(candidates, &config.lab),
+        UpgradeTab::PetHouse => score_pet_candidates(candidates, &config.pet_house),
+        _ => {}
+    }
+}
+
+fn tab_scroll_signature(rows: &[UpgradeCandidate]) -> Option<(String, String, u32)> {
+    let first = rows.first()?;
+    let last = rows.last()?;
+    Some((first.name.clone(), last.name.clone(), last.cost))
+}
+
+async fn scroll_drawer_to_top(bot: &Bot, scrolls_down: usize) -> Result<()> {
+    if scrolls_down == 0 {
+        return Ok(());
+    }
+    let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
+    for _ in 0..(scrolls_down + 1) {
+        crate::control::check_control_or(&bot.control).await?;
+        let _ = bot.emulator.swipe(sx, sy_end, sx, sy_start, 700).await;
+        crate::control::sleep_control(Duration::from_millis(450)).await?;
+    }
+    Ok(())
+}
+
+/// Jalankan Tab Laboratory atau Tab Pet House secara terpadu dengan Anti-Goblin guard & precheck per item.
+async fn run_drawer_single_tab(
+    bot: &mut Bot,
+    tab: UpgradeTab,
+    config: &AutoUpgradeConfig,
+    has_dark_hint: Option<bool>,
+    gold: &mut u64,
+    elixir: &mut u64,
+    dark: &mut u64,
+) -> Result<()> {
+    if !open_main_builder(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.auto_upgrade_roi,
+        &bot.screen_cfg,
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    if !switch_builder_tab(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.auto_upgrade_assets,
+        &*bot.auto_upgrade_ocr.borrow(),
+        &bot.auto_upgrade_roi,
+        tab,
+    )
+    .await?
+    {
+        return Ok(());
+    }
+
+    // Anti-Goblin guard: jika baris teratas ada progress bar hijau, slot normal sedang aktif
+    {
+        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if has_active_top_progress_bar(&screen, &bot.auto_upgrade_roi) {
+            tracing::info!(
+                "[{:?}] Progress bar aktif terdeteksi di baris atas (anti-Goblin guard), skip",
+                tab
+            );
+            return Ok(());
+        }
+    }
+
+    let mut best_overall: Option<(UpgradeCandidate, usize)> = None;
+    let mut last_sig: Option<(String, String, u32)> = None;
+    let mut same_sig = 0u32;
+    let mut current_scroll = 0usize;
+
+    for scroll_idx in 0..8 {
+        crate::control::check_control_or(&bot.control).await?;
+        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        {
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            if let Some((fg, fe, fd)) =
+                read_drawer_resources(&screen, &ocr, &bot.auto_upgrade_roi, has_dark_hint)
+            {
+                *gold = fg;
+                *elixir = fe;
+                *dark = fd;
+            }
+        }
+
+        let mut rows = {
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            scan_drawer_tab_rows(
+                &screen,
+                tab,
+                &bot.auto_upgrade_assets,
+                &bot.auto_upgrade_roi,
+                &ocr,
+            )
+        };
+        let sig = tab_scroll_signature(&rows);
+        if let (Some(s), Some(prev)) = (&sig, &last_sig) {
+            if s == prev {
+                same_sig += 1;
+                if same_sig >= 2 {
+                    break;
+                }
+            } else {
+                same_sig = 0;
+            }
+        }
+        last_sig = sig;
+
+        score_single_tab_candidates(tab, &mut rows, config);
+        rows.retain(|c| c.score != UpgradeScore::Disabled);
+        rows.retain(|c| check_lab_or_pet_resource(c, *elixir, *dark, config));
+        rows.sort_by(|a, b| b.score.cmp(&a.score));
+
+        if let Some(top) = rows.into_iter().next() {
+            let is_better = best_overall
+                .as_ref()
+                .map_or(true, |(cur, _)| top.score > cur.score);
+            if is_better {
+                best_overall = Some((top.clone(), scroll_idx));
+            }
+            // Early stop jika prioritas #1 (score 10_000) langsung ketemu di layar
+            if top.score == UpgradeScore::Value(10_000) {
+                break;
+            }
+        }
+
+        if scroll_idx < 7 {
+            let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
+            let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 900).await;
+            current_scroll = scroll_idx + 1;
+            crate::control::sleep_control(Duration::from_millis(700)).await?;
+        }
+    }
+
+    let Some((chosen, target_scroll)) = best_overall else {
+        tracing::info!("[{:?}] Tidak ada kandidat upgrade yang cocok / resource cukup", tab);
+        return Ok(());
+    };
+
+    // Jika kandidat terbaik ada di posisi scroll sebelumnya, gulir ulang dari atas & cari lagi
+    let target = if target_scroll != current_scroll {
+        scroll_drawer_to_top(bot, current_scroll).await?;
+        let mut refound: Option<UpgradeCandidate> = None;
+        for s_idx in 0..=target_scroll.saturating_add(1) {
+            let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let rows = {
+                let ocr = bot.auto_upgrade_ocr.borrow();
+                scan_drawer_tab_rows(
+                    &screen,
+                    tab,
+                    &bot.auto_upgrade_assets,
+                    &bot.auto_upgrade_roi,
+                    &ocr,
+                )
+            };
+            if let Some(m) = rows.into_iter().find(|r| r.name.eq_ignore_ascii_case(&chosen.name)) {
+                refound = Some(m);
+                break;
+            }
+            if s_idx <= target_scroll {
+                let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
+                let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 900).await;
+                crate::control::sleep_control(Duration::from_millis(700)).await?;
+            }
+        }
+        match refound {
+            Some(c) => c,
+            None => {
+                tracing::warn!("[{:?}] Kandidat '{}' tidak ditemukan ulang setelah scroll", tab, chosen.name);
+                return Ok(());
+            }
+        }
+    } else {
+        chosen
+    };
+
+    // Precheck akhir realtime sebelum tap
+    refresh_drawer_resources_inplace(bot, has_dark_hint, gold, elixir, dark).await;
+    if !check_lab_or_pet_resource(&target, *elixir, *dark, config) {
+        tracing::info!(
+            "[{:?}] Precheck batal '{}': resource berubah (cost={}, E={}, D={})",
+            tab,
+            target.name,
+            target.cost,
+            *elixir,
+            *dark
+        );
+        return Ok(());
+    }
+
+    tracing::info!(
+        "UPGRADE [{:?}]: {} (cost={}, res={:?}, section={:?})",
+        tab,
+        target.name,
+        target.cost,
+        target.resource,
+        target.section
+    );
+    let ok = do_drawer_upgrade(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &target,
+        &bot.auto_upgrade_assets,
+        &bot.auto_upgrade_roi,
+        config,
+        &bot.screen_cfg,
+    )
+    .await?;
+    if ok {
+        let mut dummy_builders = 0u32;
+        apply_upgrade_cost(target.resource, target.cost, gold, elixir, dark, &mut dummy_builders);
+    }
+    Ok(())
+}
+
+/// Jalankan Tab Blacksmith (`Hero Equipment`) dengan precheck Ore realtime & opsi cadangan Ore.
+async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) -> Result<()> {
+    const MAX_EQUIPMENT_UPGRADES_PER_RUN: usize = 5;
+
+    for run_idx in 0..MAX_EQUIPMENT_UPGRADES_PER_RUN {
+        crate::control::check_control_or(&bot.control).await?;
+
+        if !open_main_builder(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &bot.auto_upgrade_roi,
+            &bot.screen_cfg,
+        )
+        .await?
+        {
+            return Ok(());
+        }
+        if !switch_builder_tab(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &bot.auto_upgrade_assets,
+            &*bot.auto_upgrade_ocr.borrow(),
+            &bot.auto_upgrade_roi,
+            UpgradeTab::Blacksmith,
+        )
+        .await?
+        {
+            return Ok(());
+        }
+
+        let mut best_overall: Option<(UpgradeCandidate, usize)> = None;
+        let mut last_sig: Option<(String, String, u32)> = None;
+        let mut same_sig = 0u32;
+        let mut current_scroll = 0usize;
+
+        for scroll_idx in 0..8 {
+            crate::control::check_control_or(&bot.control).await?;
+            let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let Some(ores) = ({
+                let ocr = bot.auto_upgrade_ocr.borrow();
+                read_drawer_ores(&screen, &ocr, &bot.auto_upgrade_roi)
+            }) else {
+                tracing::warn!("[Blacksmith] Gagal membaca HUD Ore di kiri layar, skip");
+                return Ok(());
+            };
+
+            let mut rows = {
+                let ocr = bot.auto_upgrade_ocr.borrow();
+                scan_drawer_tab_rows(
+                    &screen,
+                    UpgradeTab::Blacksmith,
+                    &bot.auto_upgrade_assets,
+                    &bot.auto_upgrade_roi,
+                    &ocr,
+                )
+            };
+            let sig = tab_scroll_signature(&rows);
+            if let (Some(s), Some(prev)) = (&sig, &last_sig) {
+                if s == prev {
+                    same_sig += 1;
+                    if same_sig >= 2 {
+                        break;
+                    }
+                } else {
+                    same_sig = 0;
+                }
+            }
+            last_sig = sig;
+
+            score_blacksmith_candidates(&mut rows, &config.blacksmith);
+            rows.retain(|c| c.score != UpgradeScore::Disabled);
+            rows.retain(|c| {
+                c.ore_cost
+                    .as_ref()
+                    .map(|oc| check_ores_for_upgrade(oc, &ores, &config.blacksmith))
+                    .unwrap_or(false)
+            });
+            rows.sort_by(|a, b| b.score.cmp(&a.score));
+
+            if let Some(top) = rows.into_iter().next() {
+                let is_better = best_overall
+                    .as_ref()
+                    .map_or(true, |(cur, _)| top.score > cur.score);
+                if is_better {
+                    best_overall = Some((top.clone(), scroll_idx));
+                }
+                if top.score == UpgradeScore::Value(10_000) {
+                    break;
+                }
+            }
+
+            if scroll_idx < 7 {
+                let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
+                let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 900).await;
+                current_scroll = scroll_idx + 1;
+                crate::control::sleep_control(Duration::from_millis(700)).await?;
+            }
+        }
+
+        let Some((chosen, target_scroll)) = best_overall else {
+            if run_idx == 0 {
+                tracing::info!("[Blacksmith] Tidak ada equipment yang memenuhi prioritas & batas simpan Ore");
+            }
+            return Ok(());
+        };
+
+        let target = if target_scroll != current_scroll {
+            scroll_drawer_to_top(bot, current_scroll).await?;
+            let mut refound: Option<UpgradeCandidate> = None;
+            for s_idx in 0..=target_scroll.saturating_add(1) {
+                let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                let rows = {
+                    let ocr = bot.auto_upgrade_ocr.borrow();
+                    scan_drawer_tab_rows(
+                        &screen,
+                        UpgradeTab::Blacksmith,
+                        &bot.auto_upgrade_assets,
+                        &bot.auto_upgrade_roi,
+                        &ocr,
+                    )
+                };
+                if let Some(m) = rows.into_iter().find(|r| r.name.eq_ignore_ascii_case(&chosen.name)) {
+                    refound = Some(m);
+                    break;
+                }
+                if s_idx <= target_scroll {
+                    let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
+                    let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 900).await;
+                    crate::control::sleep_control(Duration::from_millis(700)).await?;
+                }
+            }
+            match refound {
+                Some(c) => c,
+                None => return Ok(()),
+            }
+        } else {
+            chosen
+        };
+
+        // Precheck Ore realtime tepat sebelum klik
+        let fresh_screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let Some(fresh_ores) = ({
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            read_drawer_ores(&fresh_screen, &ocr, &bot.auto_upgrade_roi)
+        }) else {
+            return Ok(());
+        };
+        let still_ok = target
+            .ore_cost
+            .as_ref()
+            .map(|oc| check_ores_for_upgrade(oc, &fresh_ores, &config.blacksmith))
+            .unwrap_or(false);
+        if !still_ok {
+            tracing::info!(
+                "[Blacksmith] Precheck batal '{}': Ore tidak cukup terhadap batas simpan",
+                target.name
+            );
+            return Ok(());
+        }
+
+        tracing::info!(
+            "UPGRADE [Blacksmith]: {} (ore={:?}, bal={:?}, section={:?})",
+            target.name,
+            target.ore_cost,
+            fresh_ores,
+            target.section
+        );
+        let ok = do_drawer_upgrade(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &target,
+            &bot.auto_upgrade_assets,
+            &bot.auto_upgrade_roi,
+            config,
+            &bot.screen_cfg,
+        )
+        .await?;
+        if !ok || config.test_mode {
+            break;
+        }
+        crate::control::sleep_control(Duration::from_millis(450)).await?;
+    }
+    Ok(())
 }

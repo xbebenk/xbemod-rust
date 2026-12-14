@@ -32,6 +32,19 @@ pub struct AutoUpgradeAssets {
     pub apprentice_available: Option<Template>,
     pub apprentice_assign: Option<Template>,
     pub least_time_d: Option<Template>,
+    pub res_shiny_ore: Option<Template>,
+    pub res_glowy_ore: Option<Template>,
+    pub res_starry_ore: Option<Template>,
+    pub tab_buildings: Option<Template>,
+    pub tab_lab: Option<Template>,
+    pub tab_blacksmith: Option<Template>,
+    pub tab_pet_house: Option<Template>,
+    pub sec_suggested: Option<Template>,
+    pub sec_other: Option<Template>,
+    pub sec_equipped: Option<Template>,
+    pub sec_unequipped: Option<Template>,
+    pub sec_assigned: Option<Template>,
+    pub sec_unassigned: Option<Template>,
 }
 
 impl AutoUpgradeAssets {
@@ -53,12 +66,21 @@ impl AutoUpgradeAssets {
             }
         };
 
+        let load_opt = |rel: &str| -> Option<Template> {
+            let path = base.join(rel);
+            if xbemod_vision::assets::exists(&path) {
+                Template::load(&path).ok()
+            } else {
+                None
+            }
+        };
+
         assets.menu = load_one("menu/upgrade_icon.png");
-        assets.gear_badge = load_one("menu/gear_badge.png");
+        assets.gear_badge = load_opt("menu/gear_badge.png");
         assets.new_badge = load_one("menu/new_badge.png");
         assets.upgrade_button = load_one("menu/upgrade_button.png");
-        assets.confirm_button = load_one("dialogs/confirm_button.png");
-        assets.cancel_button = load_one("dialogs/cancel_button.png");
+        assets.confirm_button = load_opt("dialogs/confirm_button.png");
+        assets.cancel_button = load_opt("dialogs/cancel_button.png");
         assets.th_warning = load_one("dialogs/th_warning.png");
         //assets.hero_hall = load_one("dialogs/hero_hall.png");
         assets.magic_items = load_one("menu/magic_items_btn.png");
@@ -70,6 +92,28 @@ impl AutoUpgradeAssets {
         assets.apprentice_available = load_one("dialogs/apprentice_available.png");
         assets.apprentice_assign = load_one("dialogs/apprentice_assign.png");
         assets.least_time_d = load_one("menu/least_time_d.png");
+
+        let load_opt = |rel: &str| -> Option<Template> {
+            let path = base.join(rel);
+            if xbemod_vision::assets::exists(&path) {
+                Template::load(&path).ok()
+            } else {
+                None
+            }
+        };
+        assets.res_shiny_ore = load_opt("resources/res_shiny_ore.png");
+        assets.res_glowy_ore = load_opt("resources/res_glowy_ore.png");
+        assets.res_starry_ore = load_opt("resources/res_starry_ore.png");
+        assets.tab_buildings = load_opt("menu/tab_buildings.png");
+        assets.tab_lab = load_opt("menu/tab_lab.png");
+        assets.tab_blacksmith = load_opt("menu/tab_blacksmith.png");
+        assets.tab_pet_house = load_opt("menu/tab_pet_house.png");
+        assets.sec_suggested = load_opt("menu/sec_suggested.png");
+        assets.sec_other = load_opt("menu/sec_other.png");
+        assets.sec_equipped = load_opt("menu/sec_equipped.png");
+        assets.sec_unequipped = load_opt("menu/sec_unequipped.png");
+        assets.sec_assigned = load_opt("menu/sec_assigned.png");
+        assets.sec_unassigned = load_opt("menu/sec_unassigned.png");
 
         let res_files = [
             (ResourceType::Gold, "resources/res_gold.png"),
@@ -90,7 +134,7 @@ impl AutoUpgradeAssets {
             ("wall", "dialogs/dialog_wall.png"),
         ];
         for (key, rel) in dialog_files {
-            if let Some(t) = load_one(rel) {
+            if let Some(t) = load_opt(rel) {
                 assets.dialogs.insert(key.to_string(), t);
             }
         }

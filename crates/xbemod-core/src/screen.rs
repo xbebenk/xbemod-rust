@@ -497,7 +497,7 @@ impl Default for CoCScreenConfig {
             ],
             update_available_close: (524, 60, 120, 140), // click-away outside right border
 
-            tolerance: 20,
+            tolerance: 35,
         }
     }
 }

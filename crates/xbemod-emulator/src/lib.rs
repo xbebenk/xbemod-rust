@@ -102,6 +102,10 @@ pub trait EmulatorControl: Send + Sync {
     async fn zoom_out(&self, _fine: bool) -> anyhow::Result<()> {
         anyhow::bail!("zoom_out is not supported by this emulator backend")
     }
+    /// Perform a two-finger pinch-out (zoom in) gesture (`fine = true` for smaller step).
+    async fn zoom_in(&self, _fine: bool) -> anyhow::Result<()> {
+        anyhow::bail!("zoom_in is not supported by this emulator backend")
+    }
     /// Active device/emulator identifier (if applicable).
     fn serial(&self) -> &str {
         ""

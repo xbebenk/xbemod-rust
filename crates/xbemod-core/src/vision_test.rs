@@ -960,6 +960,134 @@ pub async fn test_donate_cards(
     ))
 }
 
+/// Vision Tester: inspeksi Builder Menu aktif (Tab 1/2/3/4), progress bar, HUD resource/Ore di kiri,
+/// dan semua kartu/section yang terdeteksi, lalu simpan `Logs/upgrade_crops/drawer_overlay.png`.
+pub async fn inspect_upgrade_drawer_tab(bot: &mut crate::Bot) -> Result<String> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("upgrade_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("drawer_raw.png"));
+
+    if bot.auto_upgrade_assets.resources.is_empty() {
+        let dir = Path::new("assets").join("templates").join("auto_upgrade");
+        bot.auto_upgrade_assets = crate::auto_upgrade::assets::AutoUpgradeAssets::load(&dir);
+    }
+    let roi = &bot.auto_upgrade_roi;
+    let ocr = bot.auto_upgrade_ocr.borrow();
+    let tab = crate::auto_upgrade::vision::detect_active_drawer_tab(
+        &screen,
+        Some(&bot.auto_upgrade_assets),
+        Some(&ocr),
+        roi,
+    );
+    let busy = crate::auto_upgrade::vision::has_active_top_progress_bar(&screen, roi);
+
+    let mut overlay = screen.clone();
+    let (hx, hy, hw, hh) = roi.drawer_header_title;
+    crate::helpers::pixels::draw_rect(&mut overlay, hx, hy, hw, hh, (0, 255, 140, 255), 2);
+    let (bx0, by0, bx1, by1) = roi.drawer_list_bounds;
+    crate::helpers::pixels::draw_rect(
+        &mut overlay,
+        bx0,
+        by0,
+        (bx1 - bx0).max(0) as u32,
+        (by1 - by0).max(0) as u32,
+        (255, 220, 0, 255),
+        2,
+    );
+    let (px, py, pw, ph) = roi.top_progress_bar_region;
+    crate::helpers::pixels::draw_rect(
+        &mut overlay,
+        px,
+        py,
+        pw,
+        ph,
+        if busy { (0, 255, 0, 255) } else { (255, 140, 0, 255) },
+        2,
+    );
+
+    let ocr = bot.auto_upgrade_ocr.borrow();
+    let hud_desc = if tab == Some(crate::auto_upgrade::models::UpgradeTab::Blacksmith) {
+        for r in [roi.drawer_shiny_hud, roi.drawer_glowy_hud, roi.drawer_starry_hud] {
+            crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, (0, 220, 255, 255), 1);
+        }
+        match crate::auto_upgrade::vision::read_drawer_ores(&screen, &ocr, roi) {
+            Some(o) => format!("Ores(S:{} G:{} St:{})", o.shiny, o.glowy, o.starry),
+            None => "Ores(NONE)".to_string(),
+        }
+    } else {
+        for r in [roi.drawer_gold_hud, roi.drawer_elixir_hud, roi.drawer_dark_hud] {
+            crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, (0, 220, 255, 255), 1);
+        }
+        match crate::auto_upgrade::vision::read_drawer_resources(&screen, &ocr, roi, None) {
+            Some((g, e, d)) => format!("Res(G:{} E:{} D:{})", g, e, d),
+            None => "Res(NONE)".to_string(),
+        }
+    };
+
+    let anchors = crate::auto_upgrade::vision::find_card_corner_anchors(&screen, &bot.auto_upgrade_assets, roi);
+    for (idx, &ay) in anchors.iter().enumerate() {
+        crate::helpers::pixels::draw_rect(&mut overlay, 672, ay, 398, 60, (80, 160, 255, 255), 1);
+        let (nx, _, _, nh) = roi.name_crop;
+        let (dx, dw) = match tab {
+            Some(crate::auto_upgrade::models::UpgradeTab::Blacksmith)
+            | Some(crate::auto_upgrade::models::UpgradeTab::PetHouse) => roi.name_crop_two_icon,
+            _ => (nx, 205),
+        };
+        crate::helpers::pixels::draw_rect(&mut overlay, dx, ay + 8, dw, nh, (0, 255, 180, 255), 1);
+        crate::helpers::pixels::draw_rect(&mut overlay, 885, ay + 30, 160, 22, (255, 180, 0, 255), 1);
+        if ay >= 0 && ((ay + 54) as u32) <= screen.height() {
+            let nc = image::imageops::crop_imm(&screen, dx as u32, (ay + 8) as u32, dw, nh).to_image();
+            let _ = nc.save(dbg_dir.join(format!("dbg_card_name_{}.png", idx + 1)));
+            let (cy, ch) = if tab == Some(crate::auto_upgrade::models::UpgradeTab::Blacksmith) {
+                (ay.max(0) as u32, 60u32.min(screen.height().saturating_sub(ay.max(0) as u32)))
+            } else {
+                ((ay + 30).max(0) as u32, 24u32)
+            };
+            let cc = image::imageops::crop_imm(&screen, 885, cy, 182, ch).to_image();
+            let _ = cc.save(dbg_dir.join(format!("dbg_card_cost_{}.png", idx + 1)));
+        }
+    }
+    tracing::info!("Inspect Drawer anchors={}", anchors.len());
+    let scan_tab = tab.unwrap_or(crate::auto_upgrade::models::UpgradeTab::Laboratory);
+    let rows_desc = if matches!(
+        scan_tab,
+        crate::auto_upgrade::models::UpgradeTab::Laboratory
+            | crate::auto_upgrade::models::UpgradeTab::Blacksmith
+            | crate::auto_upgrade::models::UpgradeTab::PetHouse
+    ) {
+        let cards = crate::auto_upgrade::vision::scan_drawer_tab_rows(
+            &screen,
+            scan_tab,
+            &bot.auto_upgrade_assets,
+            roi,
+            &ocr,
+        );
+        let items: Vec<String> = cards
+            .iter()
+            .map(|c| {
+                if let Some(oc) = c.ore_cost {
+                    format!("{}[{:?}:S{}/G{}/St{}]", c.name, c.section, oc.shiny, oc.glowy, oc.starry)
+                } else {
+                    format!("{}[{:?}:{:?}={}]", c.name, c.section, c.resource, c.cost)
+                }
+            })
+            .collect();
+        format!("{} cards {:?}", items.len(), items)
+    } else {
+        format!("{} corner anchors (Buildings)", anchors.len())
+    };
+
+    let _ = overlay.save(dbg_dir.join("drawer_overlay.png"));
+    Ok(format!(
+        "Tab={:?} | BusyTopBar={} | {} | {} | saved Logs/upgrade_crops/drawer_overlay.png",
+        tab, busy, hud_desc, rows_desc
+    ))
+}
+
 /// Vision Tester: jalankan full loop Auto-Upgrade (`wait_main_screen` -> `run_auto_upgrade`)
 /// memakai konfigurasi profil aktif, dengan opsi `dry_run` (`test_mode = true`).
 pub async fn test_auto_upgrade_full(bot: &mut crate::Bot, dry_run: bool) -> Result<String> {

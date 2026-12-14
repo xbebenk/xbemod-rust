@@ -8,6 +8,68 @@ use crate::app::ConfigApp;
 use crate::theme::{DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::widgets;
 
+const KNOWN_LAB_UNITS: &[(&str, &[&str])] = &[
+    ("Elixir Troops", &[
+        "Barbarian", "Archer", "Giant", "Goblin", "Wall Breaker", "Balloon",
+        "Wizard", "Healer", "Dragon", "P.E.K.K.A", "Baby Dragon", "Miner",
+        "Electro Dragon", "Yeti", "Dragon Rider", "Electro Titan", "Root Rider",
+        "Thrower",
+    ]),
+    ("Dark Troops", &[
+        "Minion", "Hog Rider", "Valkyrie", "Golem", "Witch", "Lava Hound",
+        "Bowler", "Ice Golem", "Headhunter", "Apprentice Warden", "Druid", "Furnace",
+    ]),
+    ("Elixir Spells", &[
+        "Lightning Spell", "Healing Spell", "Rage Spell", "Jump Spell",
+        "Freeze Spell", "Clone Spell", "Invisibility Spell", "Recall Spell",
+        "Revive Spell",
+    ]),
+    ("Dark Spells", &[
+        "Poison Spell", "Earthquake Spell", "Haste Spell", "Skeleton Spell",
+        "Bat Spell", "Overgrowth Spell", "Ice Block Spell", "Angry Spell",
+    ]),
+    ("Siege Machines", &[
+        "Wall Wrecker", "Battle Blimp", "Stone Slammer", "Siege Barracks",
+        "Log Launcher", "Flame Flinger", "Battle Drill", "Troop Launcher",
+    ]),
+];
+
+const KNOWN_EQUIPMENTS: &[(&str, &[&str])] = &[
+    ("Barbarian King", &[
+        "Barbarian Puppet", "Rage Vial", "Earthquake Boots", "Vampstache",
+        "Giant Gauntlet", "Spiky Ball", "Snake Bracelet",
+    ]),
+    ("Archer Queen", &[
+        "Archer Puppet", "Invisibility Vial", "Giant Arrow", "Healer Puppet",
+        "Frozen Arrow", "Magic Mirror", "Action Figure",
+    ]),
+    ("Minion Prince", &[
+        "Henchmen Puppet", "Dark Orb", "Metal Pants", "Noble Iron",
+    ]),
+    ("Grand Warden", &[
+        "Eternal Tome", "Life Gem", "Rage Gem", "Healing Tome",
+        "Fireball", "Lavaloon Puppet",
+    ]),
+    ("Royal Champion", &[
+        "Royal Gem", "Seeking Shield", "Hog Rider Puppet", "Haste Vial",
+        "Rocket Spear", "Electro Boots",
+    ]),
+];
+
+const KNOWN_PETS: &[&str] = &[
+    "L.A.S.S.I",
+    "Electro Owl",
+    "Mighty Yak",
+    "Unicorn",
+    "Frosty",
+    "Diggy",
+    "Poison Lizard",
+    "Phoenix",
+    "Spirit Fox",
+    "Angry Jelly",
+    "Sneezy",
+];
+
 const KNOWN_UPGRADE_BUILDINGS: &[(&str, &[&str])] = &[
     ("Town Hall & Core", &[
         "Town Hall",
@@ -96,7 +158,9 @@ impl ConfigApp {
                     |s, ui| {
                         s.card_upgrade_reserves(ui);
                         s.card_upgrade_walls(ui);
-                        s.card_upgrade_lab_pets(ui);
+                        s.card_upgrade_lab(ui);
+                        s.card_upgrade_blacksmith(ui);
+                        s.card_upgrade_pets(ui);
                     },
                 );
             });
@@ -500,39 +564,242 @@ impl ConfigApp {
         );
     }
 
-    fn card_upgrade_lab_pets(&mut self, ui: &mut egui::Ui) {
+    fn grouped_priority_picker(
+        ui: &mut egui::Ui,
+        id: &str,
+        list: &mut Vec<String>,
+        drafts: &mut std::collections::HashMap<String, String>,
+        groups: &[(&str, &[&str])],
+        default_pick: &str,
+    ) {
+        let picker = drafts
+            .entry(format!("{}_picker", id))
+            .or_insert_with(|| default_pick.to_string());
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_source(format!("{}_combo", id))
+                .selected_text(picker.as_str())
+                .show_ui(ui, |ui| {
+                    for (cat, items) in groups {
+                        ui.label(RichText::new(*cat).small().strong().color(TEXT_MUTED));
+                        for &item in *items {
+                            ui.selectable_value(picker, item.to_string(), item);
+                        }
+                        ui.separator();
+                    }
+                });
+            let exists = list.iter().any(|x| x.eq_ignore_ascii_case(picker));
+            if ui
+                .add_enabled(!exists, egui::Button::new(format!("{}  Add", icons::PLUS)))
+                .clicked()
+            {
+                list.push(picker.clone());
+            }
+            if !list.is_empty() && ui.button(RichText::new("Clear").color(DANGER)).clicked() {
+                list.clear();
+            }
+        });
+    }
+
+    fn card_upgrade_lab(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::LIGHTNING,
-            "Laboratory & Pet House",
-            Some("Belum siap / Coming soon"),
+            "Laboratory (Army Upgrades)",
+            Some("Tab 2: Troops, Spells & Siege Machines (Anti-Goblin guard aktif)"),
             |s, ui| {
-                ui.add_enabled_ui(false, |ui| {
-                    widgets::toggle_switch(
-                        ui,
-                        &mut s.config.upgrade.lab.enabled,
-                        "Auto-upgrade Lab",
-                    );
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Lab Priority Order").color(TEXT_SECONDARY));
-                    widgets::string_list_editor(
-                        ui,
-                        "lab_priority",
-                        &mut s.config.upgrade.lab.priority,
-                        &mut s.list_drafts,
-                        "Troop / Spell name",
-                        &["Barbarian", "Archer", "Balloon", "Dragon", "Lightning"],
-                    );
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.lab.enabled,
+                    "Auto-upgrade Lab",
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.lab.upgrade_any,
+                    "Fallback: Upgrade Suggested / Any",
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Urutan: (1) Priority List di bawah -> (2) Suggested upgrades -> Other upgrades (jika fallback aktif).",
+                        )
+                        .small()
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                ui.label(RichText::new("Lab Priority Order").color(TEXT_SECONDARY));
+                Self::grouped_priority_picker(
+                    ui,
+                    "lab_priority",
+                    &mut s.config.upgrade.lab.priority,
+                    &mut s.list_drafts,
+                    KNOWN_LAB_UNITS,
+                    "Dragon",
+                );
+                ui.add_space(4.0);
+                widgets::string_list_editor(
+                    ui,
+                    "lab_priority",
+                    &mut s.config.upgrade.lab.priority,
+                    &mut s.list_drafts,
+                    "Troop / Spell / Siege name",
+                    &[],
+                );
+            },
+        );
+    }
 
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    widgets::toggle_switch(
-                        ui,
-                        &mut s.config.upgrade.pet_house.enabled,
-                        "Auto-upgrade Pets",
-                    );
-                });
+    fn card_upgrade_blacksmith(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::HAMMER,
+            "Blacksmith (Hero Equipment)",
+            Some("Tab 3: Hero Equipment & Ore reserve"),
+            |s, ui| {
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.blacksmith.enabled,
+                    "Auto-upgrade Equipment",
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.blacksmith.prioritize_equipped,
+                    "Prioritize Equipped (Tier 2)",
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.blacksmith.upgrade_any,
+                    "Fallback: Upgrade Any (Tier 3)",
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Urutan prioritas: (1) Priority List -> (2) Equipped pada Hero (jika toggle aktif) -> (3) Unequipped/Any (jika fallback aktif).",
+                        )
+                        .small()
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Keep Min Ore (Cadangan Pribadi)")
+                        .size(12.5)
+                        .strong()
+                        .color(TEXT_SECONDARY),
+                );
+                ui.add_space(4.0);
+                egui::Grid::new("blacksmith_min_ore_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Min Shiny Ore").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.upgrade.blacksmith.min_shiny_ore)
+                                .range(0..=100_000)
+                                .speed(50.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(RichText::new("Min Glowy Ore").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.upgrade.blacksmith.min_glowy_ore)
+                                .range(0..=20_000)
+                                .speed(10.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(RichText::new("Min Starry Ore").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.upgrade.blacksmith.min_starry_ore)
+                                .range(0..=5_000)
+                                .speed(5.0),
+                        );
+                        ui.end_row();
+                    });
+
+                ui.add_space(8.0);
+                ui.label(RichText::new("Equipment Priority Order").color(TEXT_SECONDARY));
+                Self::grouped_priority_picker(
+                    ui,
+                    "blacksmith_priority",
+                    &mut s.config.upgrade.blacksmith.priority,
+                    &mut s.list_drafts,
+                    KNOWN_EQUIPMENTS,
+                    "Spiky Ball",
+                );
+                ui.add_space(4.0);
+                widgets::string_list_editor(
+                    ui,
+                    "blacksmith_priority",
+                    &mut s.config.upgrade.blacksmith.priority,
+                    &mut s.list_drafts,
+                    "Equipment name",
+                    &[],
+                );
+            },
+        );
+    }
+
+    fn card_upgrade_pets(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::SPARKLE,
+            "Pet House (Hero Pets)",
+            Some("Tab 4: Hero Pets (TH14+, Anti-Goblin guard aktif)"),
+            |s, ui| {
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.pet_house.enabled,
+                    "Auto-upgrade Pets",
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.pet_house.prioritize_assigned,
+                    "Prioritize Assigned Pets (Tier 2)",
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.upgrade.pet_house.upgrade_any,
+                    "Fallback: Upgrade Any (Tier 3)",
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Urutan prioritas: (1) Priority List -> (2) Assigned Pets (jika toggle aktif) -> (3) Unassigned/Any (jika fallback aktif).",
+                        )
+                        .small()
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                ui.label(RichText::new("Pet Priority Order").color(TEXT_SECONDARY));
+                let pet_groups = [("Hero Pets", KNOWN_PETS)];
+                Self::grouped_priority_picker(
+                    ui,
+                    "pet_priority",
+                    &mut s.config.upgrade.pet_house.priority,
+                    &mut s.list_drafts,
+                    &pet_groups,
+                    "Phoenix",
+                );
+                ui.add_space(4.0);
+                widgets::string_list_editor(
+                    ui,
+                    "pet_priority",
+                    &mut s.config.upgrade.pet_house.priority,
+                    &mut s.list_drafts,
+                    "Pet name",
+                    &[],
+                );
             },
         );
     }

@@ -24,6 +24,12 @@ pub const STONE_REGION: (i32, i32, i32, i32) = (0, 380, 420, 700);
 /// Tree search region untuk layar 1080x760 (x_start, y_start, x_end, y_end)
 pub const TREE_REGION: (i32, i32, i32, i32) = (380, 0, 1080, 280);
 
+/// Tolak koordinat di pojok kiri-bawah HUD (tombol Attack! pada MainScreen / sudut AttackBar).
+#[inline]
+pub fn is_hud_corner_false_positive(x: i32, y: i32) -> bool {
+    x < 140 && y > 600
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct StoneResult {
     pub scenery: String,
@@ -41,6 +47,8 @@ pub struct TreeResult {
     pub y: i32,
     pub confidence: f32,
     pub template: String,
+    /// Posisi referensi (saat base ter-center, zoom 1.0) dari hint nama file.
+    pub reference: Option<(i32, i32)>,
 }
 
 fn load_templates(
@@ -189,7 +197,9 @@ pub fn find_stone_with_scope(screen: &Image, scope: ScanScope) -> StoneResult {
         match match_with_hint_cached(&matcher, screen, &full_cache, tmpl, *hint_pos, STONE_REGION, *expected_conf) {
             Some(m) => {
                 let (cx, cy) = m.center();
-                if m.confidence >= *expected_conf {
+                if is_hud_corner_false_positive(cx, cy) {
+                    tracing::debug!("find_stone: [HUD-SKIP] {} -> ({},{}) conf={:.3}", code, cx, cy, m.confidence);
+                } else if m.confidence >= *expected_conf {
                     tracing::info!("find_stone: [MATCH] {} -> ({},{}) conf={:.3} >= expected {:.2}", code, cx, cy, m.confidence, expected_conf);
                     if best.as_ref().map_or(true, |b| m.confidence > b.confidence) {
                         best = Some(StoneResult { scenery: code.clone(), x: cx, y: cy, confidence: m.confidence, template: code.clone(), reference: *hint_pos });
@@ -215,6 +225,9 @@ pub fn find_stone_with_scope(screen: &Image, scope: ScanScope) -> StoneResult {
             let (code, hint_pos, tmpl, expected_conf) = &stones[idx];
             if let Some(m) = match_fallback_scales_cached(&matcher, &full_cache, tmpl) {
                 let (cx, cy) = m.center();
+                if is_hud_corner_false_positive(cx, cy) {
+                    continue;
+                }
                 if m.confidence >= *expected_conf {
                     tracing::info!("find_stone: [MATCH-SCALE] {} scale={:.2} -> ({},{}) conf={:.3} >= expected {:.2}", code, m.scale, cx, cy, m.confidence, expected_conf);
                     if scaled_best.as_ref().map_or(true, |b| m.confidence > b.confidence) {
@@ -230,6 +243,21 @@ pub fn find_stone_with_scope(screen: &Image, scope: ScanScope) -> StoneResult {
     StoneResult::default()
 }
 pub fn find_stone_candidates_with_scope(screen: &Image, scope: ScanScope, min_conf: f32, top_n: usize) -> Vec<StoneResult> {
+    let respect_expected = scope == ScanScope::HomeVillage;
+    find_stone_candidates_with_options(screen, scope, min_conf, top_n, respect_expected)
+}
+
+pub fn find_stone_candidates_strict_with_scope(screen: &Image, scope: ScanScope, min_conf: f32, top_n: usize) -> Vec<StoneResult> {
+    find_stone_candidates_with_options(screen, scope, min_conf, top_n, true)
+}
+
+fn find_stone_candidates_with_options(
+    screen: &Image,
+    scope: ScanScope,
+    min_conf: f32,
+    top_n: usize,
+    respect_expected_conf: bool,
+) -> Vec<StoneResult> {
     let base = resolve_villagesize_dir();
     let stones = load_templates(&base.join("stone"), "stone", scope);
     if stones.is_empty() { return Vec::new(); }
@@ -240,9 +268,14 @@ pub fn find_stone_candidates_with_scope(screen: &Image, scope: ScanScope, min_co
     let mut raw_hits: Vec<(usize, xbemod_vision::Match)> = Vec::with_capacity(stones.len());
     for (idx, (code, hint_pos, tmpl, expected_conf)) in stones.iter().enumerate() {
         if let Some(m) = match_with_hint_cached(&matcher, screen, &full_cache, tmpl, *hint_pos, STONE_REGION, *expected_conf) {
+            let (cx, cy) = m.center();
+            if is_hud_corner_false_positive(cx, cy) {
+                tracing::debug!("find_stone_candidates: [HUD-SKIP] {} -> ({},{}) conf={:.3}", code, cx, cy, m.confidence);
+                continue;
+            }
             if m.confidence >= *expected_conf { has_expected = true; }
-            if m.confidence >= min_conf {
-                let (cx, cy) = m.center();
+            let req = if respect_expected_conf { min_conf.max(*expected_conf) } else { min_conf };
+            if m.confidence >= req {
                 tracing::info!("find_stone_candidates: [CAND] {} -> ({},{}) conf={:.3}", code, cx, cy, m.confidence);
             }
             raw_hits.push((idx, m));
@@ -254,9 +287,12 @@ pub fn find_stone_candidates_with_scope(screen: &Image, scope: ScanScope, min_co
         for idx in top_indices {
             let (code, _, tmpl, _) = &stones[idx];
             if let Some(sm) = match_fallback_scales_cached(&matcher, &full_cache, tmpl) {
+                let (cx, cy) = sm.center();
+                if is_hud_corner_false_positive(cx, cy) {
+                    continue;
+                }
                 if let Some((_, cur)) = raw_hits.iter_mut().find(|(i, _)| *i == idx) {
                     if sm.confidence > cur.confidence {
-                        let (cx, cy) = sm.center();
                         tracing::info!("find_stone_candidates: [SCALE] {} scale={:.2} -> ({},{}) conf={:.3} (was {:.3})", code, sm.scale, cx, cy, sm.confidence, cur.confidence);
                         *cur = sm;
                     }
@@ -264,11 +300,26 @@ pub fn find_stone_candidates_with_scope(screen: &Image, scope: ScanScope, min_co
             }
         }
     }
-    let mut all: Vec<StoneResult> = raw_hits.into_iter().filter(|(_, m)| m.confidence >= min_conf).map(|(idx, m)| {
-        let (cx, cy) = m.center();
-        let (code, hint_pos, _, _) = &stones[idx];
-        StoneResult { scenery: code.clone(), x: cx, y: cy, confidence: m.confidence, template: code.clone(), reference: *hint_pos }
-    }).collect();
+    let mut all: Vec<StoneResult> = raw_hits
+        .into_iter()
+        .filter(|(idx, m)| {
+            let (cx, cy) = m.center();
+            if is_hud_corner_false_positive(cx, cy) {
+                return false;
+            }
+            let req = if respect_expected_conf {
+                min_conf.max(stones[*idx].3)
+            } else {
+                min_conf
+            };
+            m.confidence >= req
+        })
+        .map(|(idx, m)| {
+            let (cx, cy) = m.center();
+            let (code, hint_pos, _, _) = &stones[idx];
+            StoneResult { scenery: code.clone(), x: cx, y: cy, confidence: m.confidence, template: code.clone(), reference: *hint_pos }
+        })
+        .collect();
     all.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
     all.truncate(top_n);
     all
@@ -278,7 +329,84 @@ pub fn find_stone_candidates(screen: &Image, min_conf: f32, top_n: usize) -> Vec
     find_stone_candidates_with_scope(screen, ScanScope::HomeVillage, min_conf, top_n)
 }
 
+/// Diagnostik stone probe: kembalikan `(StoneResult, expected_conf)` tanpa memotong di threshold tinggi.
+pub fn find_stone_candidates_probe(
+    screen: &Image,
+    scope: ScanScope,
+    min_conf: f32,
+    top_n: usize,
+) -> Vec<(StoneResult, f32)> {
+    let base = resolve_villagesize_dir();
+    let stones = load_templates(&base.join("stone"), "stone", scope);
+    if stones.is_empty() { return Vec::new(); }
+    let Some(full_cache) = TemplateMatcher::prepare_region_cache(screen, STONE_REGION) else { return Vec::new(); };
+    let matcher = TemplateMatcher { min_confidence: 0.0, ..Default::default() };
+
+    let mut raw_hits: Vec<(usize, xbemod_vision::Match)> = Vec::with_capacity(stones.len());
+    for (idx, (_code, hint_pos, tmpl, expected_conf)) in stones.iter().enumerate() {
+        if let Some(m) = match_with_hint_cached(&matcher, screen, &full_cache, tmpl, *hint_pos, STONE_REGION, *expected_conf) {
+            let (cx, cy) = m.center();
+            if !is_hud_corner_false_positive(cx, cy) {
+                raw_hits.push((idx, m));
+            }
+        }
+    }
+    raw_hits.sort_by(|a, b| b.1.confidence.total_cmp(&a.1.confidence));
+    let top_indices: Vec<usize> = raw_hits.iter().take(FALLBACK_TOP_K).map(|(i, _)| *i).collect();
+    for idx in top_indices {
+        let (_, _, tmpl, expected_conf) = &stones[idx];
+        let need_scale = raw_hits
+            .iter()
+            .find(|(i, _)| *i == idx)
+            .map(|(_, m)| m.confidence < *expected_conf)
+            .unwrap_or(false);
+        if need_scale {
+            if let Some(sm) = match_fallback_scales_cached(&matcher, &full_cache, tmpl) {
+                let (cx, cy) = sm.center();
+                if !is_hud_corner_false_positive(cx, cy) {
+                    if let Some((_, cur)) = raw_hits.iter_mut().find(|(i, _)| *i == idx) {
+                        if sm.confidence > cur.confidence {
+                            *cur = sm;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut all: Vec<(StoneResult, f32)> = raw_hits
+        .into_iter()
+        .filter(|(_, m)| m.confidence >= min_conf)
+        .map(|(idx, m)| {
+            let (cx, cy) = m.center();
+            let (code, hint_pos, _, expected_conf) = &stones[idx];
+            (
+                StoneResult {
+                    scenery: code.clone(),
+                    x: cx,
+                    y: cy,
+                    confidence: m.confidence,
+                    template: code.clone(),
+                    reference: *hint_pos,
+                },
+                *expected_conf,
+            )
+        })
+        .collect();
+    all.sort_by(|a, b| b.0.confidence.total_cmp(&a.0.confidence));
+    all.truncate(top_n);
+    all
+}
+
 pub fn find_tree(screen: &Image, scenery: &str) -> TreeResult {
+    find_tree_with_probe(screen, scenery).0
+}
+
+/// Cari tree untuk `scenery`; juga kembalikan probe terbaik `(x, y, conf, expected_conf, scale)`
+/// walau di bawah `expected_conf` untuk kebutuhan Vision Tester / fine-tuning template.
+pub fn find_tree_with_probe(
+    screen: &Image,
+    scenery: &str,
+) -> (TreeResult, Option<(i32, i32, f32, f32, f32)>) {
     let base = resolve_villagesize_dir();
     let trees = load_templates(&base.join("tree"), "tree", ScanScope::AllSceneries);
     let (x0, y0, x1, y1) = TREE_REGION;
@@ -287,20 +415,26 @@ pub fn find_tree(screen: &Image, scenery: &str) -> TreeResult {
     let _ = std::fs::create_dir_all(&dbg);
     let _ = crop.save(dbg.join("tree_region.png"));
 
-    let Some(full_cache) = TemplateMatcher::prepare_region_cache(screen, TREE_REGION) else { return TreeResult::default(); };
+    let Some(full_cache) = TemplateMatcher::prepare_region_cache(screen, TREE_REGION) else {
+        return (TreeResult::default(), None);
+    };
     let matcher = TemplateMatcher { min_confidence: 0.0, ..Default::default() };
 
     let mut best: Option<TreeResult> = None;
+    let mut best_probe: Option<(i32, i32, f32, f32, f32)> = None;
     let mut skipped: Vec<(usize, xbemod_vision::Match)> = Vec::new();
     for (idx, (code, hint_pos, tmpl, expected_conf)) in trees.iter().enumerate() {
         if code != scenery { continue; }
         match match_with_hint_cached(&matcher, screen, &full_cache, tmpl, *hint_pos, TREE_REGION, *expected_conf) {
             Some(m) => {
                 let (cx, cy) = m.center();
+                if best_probe.map_or(true, |p| m.confidence > p.2) {
+                    best_probe = Some((cx, cy, m.confidence, *expected_conf, m.scale));
+                }
                 if m.confidence >= *expected_conf {
                     tracing::info!("find_tree: [MATCH] {} -> ({},{}) conf={:.3} >= expected {:.2}", code, cx, cy, m.confidence, expected_conf);
                     if best.as_ref().map_or(true, |b| m.confidence > b.confidence) {
-                        best = Some(TreeResult { x: cx, y: cy, confidence: m.confidence, template: code.clone() });
+                        best = Some(TreeResult { x: cx, y: cy, confidence: m.confidence, template: code.clone(), reference: *hint_pos });
                     }
                     if m.confidence >= (*expected_conf + 0.03).min(0.97) { break; }
                 } else {
@@ -311,19 +445,25 @@ pub fn find_tree(screen: &Image, scenery: &str) -> TreeResult {
             None => tracing::info!("find_tree: [NONE]  {} -> ditolak pre-filter / di luar region", code),
         }
     }
-    if let Some(res) = best { return res; }
+    if let Some(res) = best { return (res, best_probe); }
     for (idx, _) in skipped {
-        let (code, _, tmpl, expected_conf) = &trees[idx];
+        let (code, hint_pos, tmpl, expected_conf) = &trees[idx];
         if let Some(m) = match_fallback_scales_cached(&matcher, &full_cache, tmpl) {
             let (cx, cy) = m.center();
+            if best_probe.map_or(true, |p| m.confidence > p.2) {
+                best_probe = Some((cx, cy, m.confidence, *expected_conf, m.scale));
+            }
             if m.confidence >= *expected_conf {
                 tracing::info!("find_tree: [MATCH-SCALE] {} scale={:.2} -> ({},{}) conf={:.3} >= expected {:.2}", code, m.scale, cx, cy, m.confidence, expected_conf);
-                return TreeResult { x: cx, y: cy, confidence: m.confidence, template: code.clone() };
+                return (
+                    TreeResult { x: cx, y: cy, confidence: m.confidence, template: code.clone(), reference: *hint_pos },
+                    best_probe,
+                );
             }
             tracing::info!("find_tree: [SKIP-SCALE]  {} best_scale={:.2} -> ({},{}) conf={:.3} < expected {:.2}", code, m.scale, cx, cy, m.confidence, expected_conf);
         }
     }
-    TreeResult::default()
+    (TreeResult::default(), best_probe)
 }
 #[derive(Debug, Clone, Default)]
 pub struct SceneryAuditReport {

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use xbemod_common::{HeroUpgradeConfig, LabConfig, PetHouseConfig, WallConfig};
+use xbemod_common::{BlacksmithConfig, HeroUpgradeConfig, LabConfig, PetHouseConfig, WallConfig};
 
 const DEFAULT_ESSENTIALS: [&str; 12] = [
     "Town Hall",
@@ -50,6 +50,50 @@ pub enum ResourceType {
     Unknown,
 }
 
+/// Tab di dalam Builder Menu drawer (kanan layar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UpgradeTab {
+    Buildings,
+    Laboratory,
+    Blacksmith,
+    PetHouse,
+}
+
+/// Section header tempat kartu berada di dalam Builder Menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UpgradeSection {
+    #[default]
+    Normal,
+    Suggested,
+    Other,
+    Equipped,
+    Unequipped,
+    Assigned,
+    Unassigned,
+}
+
+/// Biaya Ore untuk upgrade Hero Equipment di Blacksmith.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OreCost {
+    pub shiny: u32,
+    pub glowy: u32,
+    pub starry: u32,
+}
+
+impl OreCost {
+    pub fn is_zero(&self) -> bool {
+        self.shiny == 0 && self.glowy == 0 && self.starry == 0
+    }
+}
+
+/// Stok Ore saat ini yang terbaca dari HUD kiri saat tab Blacksmith dibuka.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OreBalance {
+    pub shiny: u32,
+    pub glowy: u32,
+    pub starry: u32,
+}
+
 /// Kategori prioritas upgrade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpgradeCategory {
@@ -80,6 +124,10 @@ pub struct UpgradeCandidate {
     pub cost: u32,
     pub score: UpgradeScore,
     pub category: UpgradeCategory,
+    #[serde(default)]
+    pub section: UpgradeSection,
+    #[serde(default)]
+    pub ore_cost: Option<OreCost>,
 }
 
 /// State sesi auto-upgrade.
@@ -114,6 +162,7 @@ pub struct AutoUpgradeConfig {
     pub heroes: HeroUpgradeConfig,
     pub walls: WallConfig,
     pub lab: LabConfig,
+    pub blacksmith: BlacksmithConfig,
     pub pet_house: PetHouseConfig,
     pub essential_upgrades: Vec<(String, bool)>,
     pub other_defenses: Vec<String>,
@@ -152,6 +201,7 @@ impl Default for AutoUpgradeConfig {
                 max_level: 17,
             },
             lab: LabConfig::default(),
+            blacksmith: BlacksmithConfig::default(),
             pet_house: PetHouseConfig::default(),
             essential_upgrades: Vec::new(),
             other_defenses: Vec::new(),
@@ -212,6 +262,7 @@ impl From<&xbemod_common::UpgradeConfig> for AutoUpgradeConfig {
             heroes: cfg.heroes.clone(),
             walls: cfg.walls.clone(),
             lab: cfg.lab.clone(),
+            blacksmith: cfg.blacksmith.clone(),
             pet_house: cfg.pet_house.clone(),
             essential_upgrades,
             other_defenses,
@@ -245,8 +296,23 @@ mod tests {
         src.lab = LabConfig {
             enabled: true,
             priority: vec!["Dragon".to_string(), "Balloon".to_string()],
+            upgrade_any: true,
         };
-        src.pet_house = PetHouseConfig { enabled: true };
+        src.blacksmith = BlacksmithConfig {
+            enabled: true,
+            priority: vec!["Spiky Ball".to_string()],
+            prioritize_equipped: true,
+            upgrade_any: false,
+            min_shiny_ore: 1000,
+            min_glowy_ore: 100,
+            min_starry_ore: 10,
+        };
+        src.pet_house = PetHouseConfig {
+            enabled: true,
+            priority: vec!["Unicorn".to_string()],
+            prioritize_assigned: true,
+            upgrade_any: true,
+        };
 
         let dst = AutoUpgradeConfig::from(&src);
         assert!(!dst.enabled);
@@ -258,8 +324,9 @@ mod tests {
         assert!(dst.ignored_upgrades.contains("Mortar"));
         assert!(dst.heroes.king && dst.heroes.queen && !dst.heroes.warden);
         assert!(dst.walls.enabled && dst.walls.max_level == 15);
-        assert!(dst.lab.enabled && dst.lab.priority == vec!["Dragon", "Balloon"]);
-        assert!(dst.pet_house.enabled);
+        assert!(dst.lab.enabled && dst.lab.priority == vec!["Dragon", "Balloon"] && dst.lab.upgrade_any);
+        assert!(dst.blacksmith.enabled && dst.blacksmith.min_shiny_ore == 1000 && dst.blacksmith.prioritize_equipped);
+        assert!(dst.pet_house.enabled && dst.pet_house.priority == vec!["Unicorn"] && dst.pet_house.prioritize_assigned);
         assert!(!dst.essential_upgrades.is_empty());
         assert!(!dst.other_defenses.is_empty());
     }

@@ -448,6 +448,8 @@ pub struct UpgradeConfig {
     pub walls: WallConfig,
     /// Laboratory settings.
     pub lab: LabConfig,
+    /// Blacksmith (Hero Equipment) settings.
+    pub blacksmith: BlacksmithConfig,
     /// Pet house settings.
     pub pet_house: PetHouseConfig,
 }
@@ -476,6 +478,7 @@ impl Default for UpgradeConfig {
             heroes: HeroUpgradeConfig::default(),
             walls: WallConfig::default(),
             lab: LabConfig::default(),
+            blacksmith: BlacksmithConfig::default(),
             pet_house: PetHouseConfig::default(),
         }
     }
@@ -508,17 +511,76 @@ pub struct WallConfig {
     pub max_level: u8,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LabConfig {
     pub enabled: bool,
     pub priority: Vec<String>,
+    /// Fallback to CoC's Suggested / Any affordable upgrade when priority is empty or unavailable.
+    pub upgrade_any: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+impl Default for LabConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            priority: Vec::new(),
+            upgrade_any: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlacksmithConfig {
+    pub enabled: bool,
+    pub priority: Vec<String>,
+    /// Tier 2 (after Priority List): prioritize Equipped hero equipment.
+    pub prioritize_equipped: bool,
+    /// Tier 3 fallback: upgrade any affordable equipment when Priority & Equipped have no match.
+    pub upgrade_any: bool,
+    /// Minimum Shiny Ore to keep in storage.
+    pub min_shiny_ore: u32,
+    /// Minimum Glowy Ore to keep in storage.
+    pub min_glowy_ore: u32,
+    /// Minimum Starry Ore to keep in storage.
+    pub min_starry_ore: u32,
+}
+
+impl Default for BlacksmithConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            priority: Vec::new(),
+            prioritize_equipped: true,
+            upgrade_any: false,
+            min_shiny_ore: 0,
+            min_glowy_ore: 0,
+            min_starry_ore: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PetHouseConfig {
     pub enabled: bool,
+    pub priority: Vec<String>,
+    /// Tier 2 (after Priority List): prioritize Assigned pets.
+    pub prioritize_assigned: bool,
+    /// Tier 3 fallback: upgrade any affordable pet when Priority & Assigned have no match.
+    pub upgrade_any: bool,
+}
+
+impl Default for PetHouseConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            priority: Vec::new(),
+            prioritize_assigned: true,
+            upgrade_any: true,
+        }
+    }
 }
 
 /// Clan castle donation / request configuration.

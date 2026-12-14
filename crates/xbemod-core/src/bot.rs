@@ -492,6 +492,16 @@ impl Bot {
         Ok(report)
     }
 
+    fn any_upgrade_module_eligible(&self, free_builders: u32) -> bool {
+        let cfg = &self.auto_upgrade_config;
+        cfg.enabled
+            && (free_builders > 0
+                || cfg.use_builder_potion
+                || cfg.lab.enabled
+                || cfg.blacksmith.enabled
+                || cfg.pet_house.enabled)
+    }
+
     async fn run_upgrade_phase(&mut self) -> Result<bool> {
         self.set_telemetry_step("Village report & auto-upgrade");
         let report = self.read_village_report().await?;
@@ -506,15 +516,15 @@ impl Bot {
             tracing::warn!(
                 "Skip auto-upgrade: village report gagal membaca total builder (ok=false)"
             );
-        } else if report.free_builders == 0 && !self.auto_upgrade_config.use_builder_potion {
+        } else if !self.any_upgrade_module_eligible(report.free_builders) {
             tracing::info!(
-                "Skip auto-upgrade: builders 0/{} (use_builder_potion=false)",
+                "Skip auto-upgrade: builders 0/{} (use_builder_potion=false, lab/blacksmith/pet_house=false)",
                 report.total_builders
             );
         } else {
             if report.free_builders == 0 {
                 tracing::info!(
-                    "Builders 0/{}, masuk auto-upgrade untuk cek Builder Potion/Apprentice",
+                    "Builders 0/{}, masuk auto-upgrade untuk cek Potion/Lab/Blacksmith/PetHouse",
                     report.total_builders
                 );
             }
@@ -586,9 +596,7 @@ impl Bot {
         let (mut halted, status) = self.check_storage_halted().await?;
         let mut upgraded = false;
 
-        let can_try_upgrade = self.auto_upgrade_config.enabled
-            && report.ok
-            && (report.free_builders > 0 || self.auto_upgrade_config.use_builder_potion);
+        let can_try_upgrade = report.ok && self.any_upgrade_module_eligible(report.free_builders);
 
         if halted && can_try_upgrade {
             tracing::info!(

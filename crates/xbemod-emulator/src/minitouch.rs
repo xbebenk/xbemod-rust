@@ -282,12 +282,42 @@ impl MinitouchDaemon {
         self.write_and_wait(&mut guard, &script, wait_ms).await
     }
 
+    /// Two-finger pinch-out zoom-in generated dynamically for the connected device's caps (testing helper).
+    pub async fn pinch_zoom_in(&self, fine: bool) -> Result<()> {
+        let mut guard = self.session.lock().await;
+        let caps = self.ensure_connected(&mut guard).await?;
+        let script = Self::build_pinch_zoom_in_script(fine, self.rotate_90, caps);
+        let wait_ms = estimate_script_duration_ms(&script);
+        self.write_and_wait(&mut guard, &script, wait_ms).await
+    }
+
     fn build_pinch_zoom_out_script(fine: bool, rotate_90: bool, caps: MinitouchCaps) -> String {
         let (f0_start, f0_end, f1_start, f1_end, steps) = if fine {
             ((340, 260), (460, 340), (740, 500), (620, 420), 8i32)
         } else {
             ((220, 180), (480, 355), (860, 580), (600, 405), 14i32)
         };
+        Self::build_pinch_script(f0_start, f0_end, f1_start, f1_end, steps, rotate_90, caps)
+    }
+
+    fn build_pinch_zoom_in_script(fine: bool, rotate_90: bool, caps: MinitouchCaps) -> String {
+        let (f0_start, f0_end, f1_start, f1_end, steps) = if fine {
+            ((460, 340), (340, 260), (620, 420), (740, 500), 8i32)
+        } else {
+            ((480, 355), (220, 180), (600, 405), (860, 580), 14i32)
+        };
+        Self::build_pinch_script(f0_start, f0_end, f1_start, f1_end, steps, rotate_90, caps)
+    }
+
+    fn build_pinch_script(
+        f0_start: (i32, i32),
+        f0_end: (i32, i32),
+        f1_start: (i32, i32),
+        f1_end: (i32, i32),
+        steps: i32,
+        rotate_90: bool,
+        caps: MinitouchCaps,
+    ) -> String {
         let p = caps.max_pressure.min(100).max(1);
         let (s0x, s0y) = Self::map_game_to_device(f0_start.0, f0_start.1, rotate_90, caps);
         let (e0x, e0y) = Self::map_game_to_device(f0_end.0, f0_end.1, rotate_90, caps);
