@@ -8,11 +8,13 @@
 pub mod config;
 pub mod debug;
 pub mod error;
+pub mod log_cleanup;
 pub mod profile;
 
 pub use config::*;
 pub use debug::*;
 pub use error::*;
+pub use log_cleanup::*;
 pub use profile::*;
 
 #[cfg(test)]

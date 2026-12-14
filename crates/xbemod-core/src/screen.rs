@@ -1463,7 +1463,7 @@ pub fn save_shield_debug_crops(img: &Image, cfg: &CoCScreenConfig) {
 
 pub const VISION_DEBUG_DIR: &str = "Logs/vision_debug";
 pub const UNKNOWN_SAFE_CLICK_RECT: Rect = (300, 20, 500, 60);
-pub const MAX_OBSTACLE_ATTEMPTS: usize = 10;
+pub const MAX_OBSTACLE_ATTEMPTS: usize = 18;
 
 /// Returns `true` if `err` was produced when obstacle/unknown recovery gave up after max attempts.
 #[inline]
@@ -2395,7 +2395,9 @@ pub async fn wait_main_screen_kind(
                             "MainScreen sempat tampil lalu ketimpa {:?}; dismiss dulu...",
                             confirm_step
                         );
-                        if !matches!(confirm_step, ScreenStep::Logo | ScreenStep::Loading) {
+                        if matches!(confirm_step, ScreenStep::Logo | ScreenStep::Loading) {
+                            obstacle_attempts = 0;
+                        } else {
                             obstacle_attempts += 1;
                         }
                         if confirm_step == ScreenStep::Problem {
@@ -2433,7 +2435,7 @@ pub async fn wait_main_screen_kind(
                                 obstacle_attempts
                             )));
                         }
-                        deadline += crate::control::sleep_control(Duration::from_millis(600)).await?;
+                        deadline += crate::control::sleep_control(Duration::from_millis(1200)).await?;
                         continue;
                     }
                 }
@@ -2451,6 +2453,7 @@ pub async fn wait_main_screen_kind(
             ScreenCheck::Obstacle(step) => {
                 unknown_streak = 0;
                 if matches!(step, ScreenStep::Logo | ScreenStep::Loading) {
+                    obstacle_attempts = 0;
                     saved_unknown_problem_crop = false;
                     dismiss_screen_step_with_image(emulator, step, Some(&img), cfg).await?;
                 } else if step == ScreenStep::Problem {
@@ -2483,14 +2486,14 @@ pub async fn wait_main_screen_kind(
                 if xbemod_common::debug_flags().is_image() {
                     save_screen_debug_overlay(&analyzer, &img, cfg, ScreenCheck::Unknown);
                 }
-                if unknown_streak == 1 {
+                if unknown_streak <= 2 {
                     tracing::info!(
-                        "Unknown screen (attempt {}/{}); tunggu sebentar lalu cek ulang...",
-                        obstacle_attempts, MAX_OBSTACLE_ATTEMPTS
+                        "Unknown screen (streak={}, attempt={}/{}); tunggu transisi/animasi 1.5s...",
+                        unknown_streak, obstacle_attempts, MAX_OBSTACLE_ATTEMPTS
                     );
                     deadline += crate::control::check_control().await?;
                     if obstacle_attempts < MAX_OBSTACLE_ATTEMPTS {
-                        deadline += crate::control::sleep_control(Duration::from_millis(600)).await?;
+                        deadline += crate::control::sleep_control(Duration::from_millis(1500)).await?;
                         continue;
                     }
                 } else {
@@ -2499,6 +2502,11 @@ pub async fn wait_main_screen_kind(
                         unknown_streak, obstacle_attempts, MAX_OBSTACLE_ATTEMPTS, UNKNOWN_SAFE_CLICK_RECT
                     );
                     let _ = tap_rect_random(emulator, UNKNOWN_SAFE_CLICK_RECT).await;
+                    deadline += crate::control::check_control().await?;
+                    if obstacle_attempts < MAX_OBSTACLE_ATTEMPTS {
+                        deadline += crate::control::sleep_control(Duration::from_millis(1500)).await?;
+                        continue;
+                    }
                 }
             }
             ScreenCheck::Main(_) => unreachable!(),

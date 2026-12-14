@@ -247,6 +247,15 @@ impl Bot {
     ) -> Self {
         let config = profile.config.clone();
         let package = config.general.package_name.clone();
+        let cleaned = xbemod_common::cleanup_default_logs();
+        if cleaned.removed_files > 0 {
+            tracing::info!(
+                "Logs cleanup: removed {} old/debug file(s) ({:.2} MB freed)",
+                cleaned.removed_files,
+                cleaned.freed_bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+
         let switch_accounts = config.general.switch_accounts.clone();
         let pending_start_account = config.general.start_account;
         let initial_cursor = pending_start_account

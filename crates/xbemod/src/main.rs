@@ -338,6 +338,15 @@ fn main() -> Result<()> {
         .with(GuiLogLayer)
         .init();
 
+    let cleaned = xbemod_common::cleanup_default_logs();
+    if cleaned.removed_files > 0 {
+        tracing::info!(
+            "Logs cleanup: removed {} old/debug file(s) ({:.2} MB freed)",
+            cleaned.removed_files,
+            cleaned.freed_bytes as f64 / (1024.0 * 1024.0)
+        );
+    }
+
     match cli.command.unwrap_or(Commands::Gui) {
         Commands::ListProfiles => {
             for p in &list_profiles(&cli.profiles_dir)? {
