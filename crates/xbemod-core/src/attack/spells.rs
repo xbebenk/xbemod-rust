@@ -137,7 +137,7 @@ pub fn classify_spell(name: &str) -> SpellKind {
         "lspell" | "lightning" | "lightningspell" => SpellKind::Lightning,
         "espell" | "eqspell" | "earthquake" | "earthquakespell" => SpellKind::Earthquake,
         "rspell" | "rage" | "ragespell" => SpellKind::Rage,
-        "hspell" | "healspell" => SpellKind::Heal,
+        "hspell" | "healspell" | "healingspell" => SpellKind::Heal,
         "fspell" | "freeze" | "freezespell" => SpellKind::Freeze,
         "pspell" | "poison" | "poisonspell" => SpellKind::Poison,
         "haspell" | "haste" | "hastespell" => SpellKind::Haste,
@@ -184,6 +184,7 @@ fn is_air_troop(name: &str) -> bool {
             | "mini"
             | "minion"
             | "smini"
+            | "superminion"
             | "sqmini"
             | "iceminion"
             | "broomwitch"

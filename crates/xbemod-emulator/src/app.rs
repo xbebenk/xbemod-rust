@@ -12,6 +12,8 @@ use tokio::io::AsyncWriteExt;
 
 /// Default Clash of Clans package name.
 pub const DEFAULT_PACKAGE: &str = "com.supercell.clashofclans";
+/// MuMu Store background process that can spawn dynamic full-screen ad overlays.
+pub const MUMU_STORE_PACKAGE: &str = "com.mumu.store";
 
 /// Run `adb -s <serial> shell <cmd>` and return (exit_success, stdout, stderr)
 /// without treating a non-zero exit as an error (pidof/grep use non-zero for
@@ -82,6 +84,45 @@ pub async fn force_stop_app(adb: &Path, serial: &str, package: &str) -> Result<(
         ));
     }
     Ok(())
+}
+
+/// Check whether `com.mumu.store` is running and terminate it (via `su`, falling back to `am force-stop`).
+/// Returns `Ok(true)` if the process was running and stopped.
+pub async fn kill_mumu_store(adb: &Path, serial: &str) -> Result<bool> {
+    if adb.as_os_str().is_empty() || serial.is_empty() {
+        return Ok(false);
+    }
+    let (_, pids, _) = adb_shell_raw(adb, serial, &format!("pidof {}", MUMU_STORE_PACKAGE)).await?;
+    if pids.trim().is_empty() {
+        return Ok(false);
+    }
+
+    tracing::warn!(
+        "Detected {} running (pid={}); stopping to prevent ad popups...",
+        MUMU_STORE_PACKAGE,
+        pids.trim()
+    );
+
+    let su_script = format!(
+        "am force-stop {pkg} >/dev/null 2>&1 || true\npids=$(pidof {pkg})\nif [ -n \"$pids\" ]; then kill -9 $pids >/dev/null 2>&1 || true; fi",
+        pkg = MUMU_STORE_PACKAGE
+    );
+    if adb_su_script(adb, serial, &su_script).await.is_err() {
+        let _ = adb_shell_raw(adb, serial, &format!("am force-stop {}", MUMU_STORE_PACKAGE)).await;
+    }
+
+    let (_, remaining, _) = adb_shell_raw(adb, serial, &format!("pidof {}", MUMU_STORE_PACKAGE)).await?;
+    if remaining.trim().is_empty() {
+        tracing::info!("{} stopped cleanly.", MUMU_STORE_PACKAGE);
+        Ok(true)
+    } else {
+        tracing::warn!(
+            "{} still running (pid={}); enable Root permission in MuMu settings if ads persist.",
+            MUMU_STORE_PACKAGE,
+            remaining.trim()
+        );
+        Ok(false)
+    }
 }
 
 /// Launch `package` via the launcher intent (monkey).

@@ -148,6 +148,65 @@ pub fn list_files(dir: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
     Ok(map.into_values().collect())
 }
 
+fn collect_disk_files_recursive(
+    root: &Path,
+    cur: &Path,
+    map: &mut BTreeMap<String, PathBuf>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(cur).map_err(XbeModError::Io)? {
+        let entry = entry.map_err(XbeModError::Io)?;
+        let p = entry.path();
+        if p.is_dir() {
+            collect_disk_files_recursive(root, &p, map)?;
+        } else if p.is_file() {
+            if let Ok(rel) = p.strip_prefix(root) {
+                let key = rel.to_string_lossy().replace('\\', "/");
+                if !key.is_empty() {
+                    map.insert(key, p);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recursively list all files inside `dir` and subdirectories, merging disk overrides + embedded assets.
+pub fn list_files_recursive(dir: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
+    let dir = dir.as_ref();
+    let mut map: BTreeMap<String, PathBuf> = BTreeMap::new();
+
+    if let Some(dir_key) = normalize_asset_key(dir) {
+        let prefix = if dir_key.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", dir_key)
+        };
+        for (k, _) in embedded::EMBEDDED_ASSETS {
+            let Some(rest) = k.strip_prefix(&prefix) else {
+                continue;
+            };
+            if !rest.is_empty() {
+                let mut joined = dir.to_path_buf();
+                for part in rest.split('/') {
+                    joined.push(part);
+                }
+                map.insert(rest.to_string(), joined);
+            }
+        }
+    }
+
+    if dir.is_dir() {
+        collect_disk_files_recursive(dir, dir, &mut map)?;
+    } else if map.is_empty() {
+        return Err(XbeModError::NotFound(format!(
+            "asset directory not found: {}",
+            dir.display()
+        )));
+    }
+
+    Ok(map.into_values().collect())
+}
+
 /// List direct child subdirectories inside `dir` (`(name, path)`), merging disk + embedded.
 pub fn list_subdirs(dir: impl AsRef<Path>) -> Result<Vec<(String, PathBuf)>> {
     let dir = dir.as_ref();

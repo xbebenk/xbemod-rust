@@ -563,14 +563,21 @@ fn troop_deploy_priority(name: &str) -> (u8, usize) {
     let name = canonical_unit_stem(name);
     let order: &[(&str, u8)] = &[
         ("Gole", 1),
+        ("Golem", 1),
         ("Lava", 1),
+        ("LavaHound", 1),
         ("IceH", 1),
+        ("IceHound", 1),
         ("IceG", 1),
+        ("IceGolem", 1),
         ("Yeti", 1),
+        ("SuperYeti", 1),
         ("IceYeti", 1),
         ("WitchGolem", 1),
+        ("MeteorGolem", 1),
         ("Giant", 2),
         ("SGiant", 2),
+        ("SuperGiant", 2),
         ("RootR", 2),
         ("RootRider", 2),
         ("GSkel", 2),
@@ -578,69 +585,111 @@ fn troop_deploy_priority(name: &str) -> (u8, usize) {
         ("GiantThrower", 2),
         ("Mecha", 2),
         ("BattleRam", 2),
+        ("ElephantRider", 2),
+        ("Kane", 2),
+        ("YetiUndertaker", 2),
         ("SQGiwiz", 2),
         ("Drag", 3),
+        ("Dragon", 3),
         ("SDrag", 3),
+        ("SuperDragon", 3),
         ("AzureDragon", 3),
         ("Ball", 3),
+        ("Balloon", 3),
         ("RBall", 3),
+        ("RocketBalloon", 3),
         ("LavaLoon", 3),
         ("SkeletonBarrel", 3),
         ("EDrag", 3),
+        ("ElectroDragon", 3),
         ("RDrag", 3),
         ("DragR", 3),
+        ("DragonRider", 3),
         ("ETitan", 3),
         ("ElectroTitan", 3),
         ("BabyD", 3),
+        ("BabyDragon", 3),
         ("InfernoD", 3),
+        ("InfernoDragon", 3),
         ("BroomWitch", 3),
         ("Hogs", 3),
+        ("HogRider", 3),
         ("SHogs", 3),
+        ("SuperHogRider", 3),
         ("RamRider", 3),
         ("HogWizard", 3),
         ("Valk", 3),
+        ("Valkyrie", 3),
         ("SValk", 3),
+        ("SuperValkyrie", 3),
         ("Bowl", 3),
+        ("Bowler", 3),
         ("SBowl", 3),
+        ("SuperBowler", 3),
         ("Throwel", 3),
         ("Thrower", 3),
+        ("TotemThrower", 3),
+        ("Yeeter", 3),
         ("Mine", 3),
+        ("Miner", 3),
+        ("SuperMiner", 3),
         ("Cookie", 3),
         ("RoyalGhost", 3),
+        ("SnakeBarrel", 3),
+        ("TheDisarmer", 3),
         ("Wall", 4),
+        ("WallBreaker", 4),
         ("SWall", 4),
+        ("SuperWallBreaker", 4),
         ("SQWall", 4),
         ("Barb", 5),
+        ("Barbarian", 5),
         ("SBarb", 5),
+        ("SuperBarbarian", 5),
         ("BarbarianKicker", 5),
         ("PumpkinBarbarian", 5),
         ("SQBarch", 5),
         ("Barcher", 5),
         ("Arch", 5),
+        ("Archer", 5),
         ("SArch", 5),
+        ("SuperArcher", 5),
         ("Wiza", 5),
+        ("Wizard", 5),
         ("SWiza", 5),
+        ("SuperWizard", 5),
         ("PWiza", 5),
         ("PartyWizard", 5),
         ("IWiza", 5),
         ("IceWizard", 5),
         ("FireCracker", 5),
         ("Furn", 5),
+        ("Furnace", 5),
         ("Mini", 5),
+        ("Minion", 5),
         ("SMini", 5),
+        ("SuperMinion", 5),
         ("SQMini", 5),
         ("IceMinion", 5),
         ("Witc", 5),
+        ("Witch", 5),
         ("SWitc", 5),
+        ("SuperWitch", 5),
         ("RuinWitch", 5),
         ("Gobl", 5),
+        ("Goblin", 5),
         ("SGobl", 5),
+        ("SneakyGoblin", 5),
         ("DebtCollector", 5),
         ("Heal", 6),
+        ("Healer", 6),
         ("Druid", 6),
         ("Pekk", 6),
+        ("Pekka", 6),
         ("Hunt", 6),
+        ("Headhunter", 6),
         ("AppWard", 6),
+        ("ApprenticeWarden", 6),
     ];
     for (idx, &(prefix, tier)) in order.iter().enumerate() {
         if name.eq_ignore_ascii_case(prefix) {
@@ -1928,19 +1977,31 @@ pub(crate) async fn monitor_battle_with_spells(
 }
 
 fn is_funnel_hero(name: &str) -> bool {
-    matches!(canonical_unit_stem(name).to_ascii_lowercase().as_str(), "king" | "queen")
+    matches!(
+        canonical_unit_stem(name).to_ascii_lowercase().as_str(),
+        "king" | "barbarianking" | "queen" | "archerqueen"
+    )
 }
 
 fn is_solo_hero(name: &str) -> bool {
-    canonical_unit_stem(name).eq_ignore_ascii_case("duke")
+    matches!(
+        canonical_unit_stem(name).to_ascii_lowercase().as_str(),
+        "duke" | "dragonduke"
+    )
 }
 
 fn is_cleanup_hero(name: &str) -> bool {
-    canonical_unit_stem(name).eq_ignore_ascii_case("champion")
+    matches!(
+        canonical_unit_stem(name).to_ascii_lowercase().as_str(),
+        "champion" | "royalchampion"
+    )
 }
 
 fn is_air_siege(name: &str) -> bool {
-    matches!(canonical_unit_stem(name).to_ascii_lowercase().as_str(), "battleb" | "stones" | "skyw")
+    matches!(
+        canonical_unit_stem(name).to_ascii_lowercase().as_str(),
+        "battleb" | "battleblimp" | "stones" | "stoneslammer" | "skyw"
+    )
 }
 
 async fn activate_due_hero_abilities(bot: &Bot, dropped_heroes: &mut [DroppedHero], phase: &str) -> bool {

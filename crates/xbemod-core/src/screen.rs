@@ -2497,6 +2497,12 @@ pub async fn wait_main_screen_kind(
                         continue;
                     }
                 } else {
+                    if unknown_streak % 3 == 0
+                        && emulator.dismiss_emulator_ads().await.unwrap_or(false)
+                    {
+                        deadline += crate::control::sleep_control(Duration::from_millis(800)).await?;
+                        continue;
+                    }
                     tracing::warn!(
                         "Unknown screen persisten (streak={}, attempt={}/{}); tap safe click-away {:?}...",
                         unknown_streak, obstacle_attempts, MAX_OBSTACLE_ATTEMPTS, UNKNOWN_SAFE_CLICK_RECT

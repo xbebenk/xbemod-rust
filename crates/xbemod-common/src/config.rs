@@ -246,12 +246,12 @@ impl HeroAbilityDelays {
             .trim_end_matches('+')
             .to_ascii_lowercase();
         let secs = match base.as_str() {
-            "king" => self.king,
-            "queen" => self.queen,
-            "warden" => self.warden,
-            "champion" => self.champion,
-            "minionp" | "prince" | "minion_prince" => self.minion_prince,
-            "duke" => self.duke,
+            "king" | "barbarianking" => self.king,
+            "queen" | "archerqueen" => self.queen,
+            "warden" | "grandwarden" => self.warden,
+            "champion" | "royalchampion" => self.champion,
+            "minionp" | "prince" | "minion_prince" | "minionprince" => self.minion_prince,
+            "duke" | "dragonduke" => self.duke,
             _ => fallback,
         };
         secs.clamp(1, 60)

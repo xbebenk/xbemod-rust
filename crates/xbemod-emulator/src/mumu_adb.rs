@@ -346,6 +346,9 @@ impl EmulatorControl for MuMuAdbControl {
                     }
                 }
             }
+            if !self.serial.is_empty() {
+                let _ = crate::app::kill_mumu_store(&self.adb_path, &self.serial).await;
+            }
         }
         Ok(())
     }
@@ -410,6 +413,7 @@ impl EmulatorControl for MuMuAdbControl {
             }
             self.minitouch =
                 MinitouchDaemon::new(&self.adb_path, &self.serial, &self.minitouch_bin);
+            let _ = crate::app::kill_mumu_store(&self.adb_path, &self.serial).await;
         }
         Ok(())
     }
@@ -443,6 +447,16 @@ impl EmulatorControl for MuMuAdbControl {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         crate::app::launch_app(&self.adb_path, &self.serial, package).await?;
         Ok(())
+    }
+
+    async fn dismiss_emulator_ads(&self) -> anyhow::Result<bool> {
+        if self.bs_target.is_some()
+            || self.adb_path.as_os_str().is_empty()
+            || self.serial.is_empty()
+        {
+            return Ok(false);
+        }
+        crate::app::kill_mumu_store(&self.adb_path, &self.serial).await
     }
 
     async fn take_screenshot(&self, save_path: &Path) -> anyhow::Result<PathBuf> {

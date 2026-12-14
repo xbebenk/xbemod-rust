@@ -134,6 +134,10 @@ pub trait EmulatorControl: Send + Sync {
     async fn restart_app(&self, _package: &str) -> anyhow::Result<()> {
         Ok(())
     }
+    /// Best-effort cleanup of background emulator ad/store processes (e.g. `com.mumu.store`).
+    async fn dismiss_emulator_ads(&self) -> anyhow::Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Touch injection backend for [`MuMuAdbControl`].

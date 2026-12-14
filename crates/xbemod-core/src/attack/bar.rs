@@ -16,11 +16,28 @@ use xbemod_vision::{ColorAnalyzer, Image, ImageBuf, SymbolOcr, Template, Templat
 #[derive(Default)]
 pub struct AttackBarAssets {
     pub units: HashMap<String, Template>,
+    pub unit_kinds: HashMap<String, UnitKind>,
     pub amount_x: Vec<(String, Template)>,
 }
 
+fn infer_unit_kind_from_path(base_dir: &Path, path: &Path, stem: &str) -> UnitKind {
+    let rel = path.strip_prefix(base_dir).unwrap_or(path);
+    for comp in rel.parent().into_iter().flat_map(|p| p.components()) {
+        let seg = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        match seg.as_str() {
+            "spell" | "spells" => return UnitKind::Spell,
+            "hero" | "heroes" => return UnitKind::Hero,
+            "siege" | "sieges" => return UnitKind::Siege,
+            "cc" | "clancastle" => return UnitKind::ClanCastle,
+            "troop" | "troops" => return UnitKind::Troop,
+            _ => {}
+        }
+    }
+    classify_unit(stem)
+}
+
 impl AttackBarAssets {
-    /// Load all `.png` unit templates and `AmountX*.png` prefix templates from `dir`.
+    /// Load all `.png` unit templates (recursively) and `AmountX*.png` prefix templates from `dir`.
     /// Missing directory or files log a warning and do not panic.
     pub fn load(dir: &Path) -> Self {
         let mut out = Self::default();
@@ -32,7 +49,7 @@ impl AttackBarAssets {
             return out;
         }
 
-        let entries = match xbemod_vision::assets::list_files(dir) {
+        let entries = match xbemod_vision::assets::list_files_recursive(dir) {
             Ok(e) => e,
             Err(e) => {
                 tracing::warn!("attack_bar: gagal baca {}: {}", dir.display(), e);
@@ -57,6 +74,10 @@ impl AttackBarAssets {
                     if stem.starts_with("AmountX") {
                         out.amount_x.push((stem, t));
                     } else {
+                        let kind = infer_unit_kind_from_path(dir, &path, &stem);
+                        let canonical = canonical_unit_name(&stem).to_string();
+                        out.unit_kinds.insert(stem.clone(), kind);
+                        out.unit_kinds.entry(canonical).or_insert(kind);
                         out.units.insert(stem, t);
                     }
                 }
@@ -74,6 +95,14 @@ impl AttackBarAssets {
         );
         out
     }
+
+    pub fn kind_for(&self, stem: &str) -> UnitKind {
+        self.unit_kinds
+            .get(stem)
+            .or_else(|| self.unit_kinds.get(canonical_unit_name(stem)))
+            .copied()
+            .unwrap_or_else(|| classify_unit(stem))
+    }
 }
 
 /// Normalize variant suffixes (e.g. `Barbarian+`, `King_2` -> `Barbarian`, `King`).
@@ -87,20 +116,53 @@ pub fn classify_unit(stem: &str) -> UnitKind {
     let name = canonical_unit_name(stem);
     if matches!(
         name,
-        "King" | "Queen" | "Warden" | "Champion" | "MinionP" | "Duke"
+        "King"
+            | "BarbarianKing"
+            | "Queen"
+            | "ArcherQueen"
+            | "Warden"
+            | "GrandWarden"
+            | "Champion"
+            | "RoyalChampion"
+            | "MinionP"
+            | "MinionPrince"
+            | "Duke"
+            | "DragonDuke"
     ) {
         return UnitKind::Hero;
     }
-    if name == "Castle" {
+    if matches!(name, "Castle" | "ClanCastle") {
         return UnitKind::ClanCastle;
     }
     if matches!(
         name,
-        "WallW" | "BattleB" | "StoneS" | "SiegeB" | "LogL" | "FlameF" | "BattleD" | "TroopL" | "SkyW"
+        "WallW"
+            | "WallWrecker"
+            | "BattleB"
+            | "BattleBlimp"
+            | "StoneS"
+            | "StoneSlammer"
+            | "SiegeB"
+            | "SiegeBarracks"
+            | "LogL"
+            | "LogLauncher"
+            | "FlameF"
+            | "FlameFlinger"
+            | "BattleD"
+            | "BattleDrill"
+            | "TroopL"
+            | "TroopLauncher"
+            | "SkyW"
     ) {
         return UnitKind::Siege;
     }
-    if name.ends_with("Spell") || name.contains("Spell") {
+    if name.ends_with("Spell")
+        || name.contains("Spell")
+        || matches!(
+            name,
+            "BagOfFrostmites" | "BirthdayBoom" | "SantaSurprise" | "YellowCard"
+        )
+    {
         return UnitKind::Spell;
     }
     UnitKind::Troop
@@ -332,7 +394,7 @@ pub fn scan_attack_bar(
     let mut validated: Vec<(String, i32, i32, u32, u32, f32, bool, Option<(i32, i32, f32)>)> =
         Vec::with_capacity(raw_hits.len());
     for (name, cx, cy, mw, mh, conf, active) in raw_hits {
-        let kind = classify_unit(&name);
+        let kind = assets.kind_for(&name);
         if kind.is_special() {
             validated.push((name, cx, cy, mw, mh, conf, active, None));
             continue;
@@ -394,7 +456,7 @@ pub fn scan_attack_bar(
     let mut slots = Vec::with_capacity(deduped.len());
 
     for (idx, (name, cx, cy, mw, mh, conf, active, found_x)) in deduped.into_iter().enumerate() {
-        let kind = classify_unit(&name);
+        let kind = assets.kind_for(&name);
 
         let (amount, ocr_x, ocr_y, header_pos) = if kind.is_special() {
             let hx = cx + roi.special_header_pixel.0;
@@ -724,11 +786,19 @@ mod tests {
     #[test]
     fn classify_units_correctly() {
         assert_eq!(classify_unit("King"), UnitKind::Hero);
+        assert_eq!(classify_unit("BarbarianKing"), UnitKind::Hero);
+        assert_eq!(classify_unit("DragonDuke+"), UnitKind::Hero);
         assert_eq!(classify_unit("Duke+"), UnitKind::Hero);
         assert_eq!(classify_unit("Castle"), UnitKind::ClanCastle);
+        assert_eq!(classify_unit("ClanCastle"), UnitKind::ClanCastle);
         assert_eq!(classify_unit("LogL"), UnitKind::Siege);
+        assert_eq!(classify_unit("BattleBlimp"), UnitKind::Siege);
         assert_eq!(classify_unit("LSpell_2"), UnitKind::Spell);
+        assert_eq!(classify_unit("HealingSpell"), UnitKind::Spell);
+        assert_eq!(classify_unit("SantaSurprise"), UnitKind::Spell);
+        assert_eq!(classify_unit("Healer"), UnitKind::Troop);
         assert_eq!(classify_unit("EDrag"), UnitKind::Troop);
+        assert_eq!(classify_unit("ElectroDragon"), UnitKind::Troop);
     }
 
     #[test]

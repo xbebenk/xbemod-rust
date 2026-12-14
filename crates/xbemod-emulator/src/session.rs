@@ -377,6 +377,8 @@ pub async fn connect_mumu_session_with_progress(
         cfg.package_name.clone()
     };
 
+    let _ = crate::app::kill_mumu_store(&paths.adb, &info.serial).await;
+
     report(&format!("Ensuring '{}' is running in foreground...", package));
     ensure_app_foreground(&paths.adb, &info.serial, &package, Duration::from_secs(120)).await?;
 
