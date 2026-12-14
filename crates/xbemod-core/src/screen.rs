@@ -397,7 +397,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(421, 60, 0x21, 0x1E, 0x1D),  // dimmed chat border top
                 PixelPoint::rgb(421, 695, 0x21, 0x1E, 0x1D), // dimmed chat border bottom
             ],
-            donate_window_close: (125, 125, 125, 500), // click-away on dimmed left chat area
+            donate_window_close: (125, 125, 125, 300), // click-away on dimmed left chat area
             donate_troop_offset_rect: (-19, 78, 570, 195), // (dx, dy, w, h) relative to donate_window_anchor top-left
             donate_spell_offset_rect: (-19, 323, 570, 85), // (dx, dy, w, h) relative to donate_window_anchor top-left
 
