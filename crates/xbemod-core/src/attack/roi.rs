@@ -135,6 +135,9 @@ pub struct AttackRoiConfig {
     pub win_bonus_font: String,
     /// Invert Win Bonus crops before OCR.
     pub win_bonus_invert: bool,
+
+    /// Big star center pixels on ReturnHome / ReturnHomeLose screen: [1-star, 2-star, 3-star].
+    pub return_home_stars: [PixelPoint; 3],
 }
 
 impl Default for AttackRoiConfig {
@@ -230,6 +233,12 @@ impl Default for AttackRoiConfig {
             win_bonus_dark: (845, 450, 77, 22),
             win_bonus_font: "coc-winbonus".to_string(),
             win_bonus_invert: false,
+
+            return_home_stars: [
+                PixelPoint::rgb(428, 148, 0xC8, 0xD0, 0xDC),
+                PixelPoint::rgb(540, 148, 0xBC, 0xC6, 0xD5),
+                PixelPoint::rgb(652, 148, 0xC8, 0xD0, 0xDC),
+            ],
         }
     }
 }

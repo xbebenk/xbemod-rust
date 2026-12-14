@@ -311,11 +311,49 @@ pub fn read_enemy_loot(
     }
 }
 
-/// Post-battle loot & bonus read directly from the `ReturnHome` / `ReturnHomeLose` screen.
+/// Post-battle loot, stars & victory flag read directly from the `ReturnHome` / `ReturnHomeLose` screen.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReturnHomeReportLoot {
     pub gain: LootInfo,
     pub bonus: LootInfo,
+    pub won: Option<bool>,
+    pub stars: Option<u8>,
+}
+
+fn is_lit_return_home_star(img: &Image, cx: u32, cy: u32) -> bool {
+    let (w, h) = img.dimensions();
+    let mut lit = 0u32;
+    let mut total = 0u32;
+    for dy in -3i32..=3 {
+        for dx in -3i32..=3 {
+            let px = cx as i32 + dx;
+            let py = cy as i32 + dy;
+            if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
+                continue;
+            }
+            total += 1;
+            let p = img.get_pixel(px as u32, py as u32);
+            let min_c = p[0].min(p[1]).min(p[2]);
+            let max_c = p[0].max(p[1]).max(p[2]);
+            // ReturnHome big earned stars settle to bright silver-white (#B0B8C8..#F0F4F8),
+            // whereas unlit slots stay dark charcoal/background (<= ~95).
+            if min_c >= 160 && (max_c - min_c) <= 55 {
+                lit += 1;
+            }
+        }
+    }
+    total > 0 && lit * 2 >= total
+}
+
+/// Count lit big stars (0..=3) on the `ReturnHome` / `ReturnHomeLose` screen.
+pub fn detect_return_home_stars(img: &Image, roi: &AttackRoiConfig) -> u8 {
+    let mut count = 0u8;
+    for p in &roi.return_home_stars {
+        if p.is_calibrated() && is_lit_return_home_star(img, p.x, p.y) {
+            count += 1;
+        }
+    }
+    count
 }
 
 fn has_any_return_home_roi(roi: &AttackRoiConfig) -> bool {
@@ -356,6 +394,16 @@ pub fn read_return_home_loot(
                 draw_rect(&mut ov, r.0, r.1, r.2, r.3, c, 2);
             }
         }
+        for p in &roi.return_home_stars {
+            if p.is_calibrated() {
+                let col = if is_lit_return_home_star(img, p.x, p.y) {
+                    (0, 255, 0, 255)
+                } else {
+                    (255, 60, 60, 255)
+                };
+                draw_rect(&mut ov, p.x as i32 - 5, p.y as i32 - 5, 11, 11, col, 2);
+            }
+        }
         let _ = ov.save(dir.join("return_home_overlay.png"));
     }
 
@@ -380,6 +428,11 @@ pub fn read_return_home_loot(
         (0, 0, 0)
     };
 
+    let rh_stars = detect_return_home_stars(img, roi);
+    let bonus_ok = bg > 0 || be > 0 || bd > 0;
+    let is_win = include_bonus || bonus_ok || rh_stars >= 1;
+    let stars = if is_win { rh_stars.max(1) } else { rh_stars };
+
     ReturnHomeReportLoot {
         gain: LootInfo {
             gold: gg,
@@ -391,8 +444,10 @@ pub fn read_return_home_loot(
             gold: bg,
             elixir: be,
             dark: bd,
-            ok: bg > 0 || be > 0 || bd > 0,
+            ok: bonus_ok,
         },
+        won: Some(is_win),
+        stars: Some(stars),
     }
 }
 
@@ -582,22 +637,30 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
         match step {
             ScreenStep::MainScreen => return Ok(report_loot),
             ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
-                if !read_done && has_any_return_home_roi(&bot.attack_roi) {
+                let is_victory_screen = step == ScreenStep::ReturnHome;
+                if !read_done && (has_any_return_home_roi(&bot.attack_roi) || is_victory_screen) {
                     tracing::info!("ReturnHome terdeteksi ({:?}), tunggu 5.6s untuk baca loot...", step);
                     deadline += sleep_control(Duration::from_millis(5600)).await?;
                     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
                     let dbg = bot.config.advanced.debug_images;
                     let ocr = bot.auto_upgrade_ocr.borrow();
-                    report_loot = read_return_home_loot(&settled, &ocr, &bot.attack_roi, step == ScreenStep::ReturnHome, dbg);
+                    report_loot = read_return_home_loot(&settled, &ocr, &bot.attack_roi, is_victory_screen, dbg);
                     tracing::info!(
-                        "ReturnHome OCR: gain={}/{}/{} bonus={}/{}/{}",
+                        "ReturnHome OCR: gain={}/{}/{} bonus={}/{}/{} stars={:?} won={:?}",
                         report_loot.gain.gold,
                         report_loot.gain.elixir,
                         report_loot.gain.dark,
                         report_loot.bonus.gold,
                         report_loot.bonus.elixir,
-                        report_loot.bonus.dark
+                        report_loot.bonus.dark,
+                        report_loot.stars,
+                        report_loot.won
                     );
+                    read_done = true;
+                } else if !read_done {
+                    let rh_stars = detect_return_home_stars(&img, &bot.attack_roi);
+                    report_loot.stars = Some(rh_stars);
+                    report_loot.won = Some(is_victory_screen || rh_stars >= 1);
                     read_done = true;
                 }
                 dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
@@ -707,6 +770,23 @@ pub async fn run_village_search(bot: &mut Bot) -> Result<SearchOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_home_stars_detects_lit_silver_stars() {
+        let roi = AttackRoiConfig::default();
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([40, 40, 40, 255]));
+        assert_eq!(detect_return_home_stars(&img, &roi), 0);
+
+        for idx in 0..2 {
+            let p = roi.return_home_stars[idx];
+            for dy in -4i32..=4 {
+                for dx in -4i32..=4 {
+                    img.put_pixel((p.x as i32 + dx) as u32, (p.y as i32 + dy) as u32, Rgba([205, 212, 224, 255]));
+                }
+            }
+        }
+        assert_eq!(detect_return_home_stars(&img, &roi), 2);
+    }
     use xbemod_vision::ocr::{CharResult, OcrResult};
 
     #[test]

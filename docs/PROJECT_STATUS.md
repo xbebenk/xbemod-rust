@@ -1,8 +1,8 @@
 # xbemod-rust — Project Status
 
-**Last audited:** 2026-12-11
+**Last audited:** 2026-12-12
 **Branch:** `main`
-**HEAD:** `6d569ad Merge feat/attack-loop-cycle into main`
+**Baseline commit:** `67ea14b` (+ village housekeeping & docs sync)
 
 This document reflects the *current* source tree, verified directly from code and git history.
 For the original design/roadmap, see [`plan.md`](plan.md). Historical task plans remain
@@ -14,7 +14,7 @@ in `.kilo/plans/` (gitignored/tool-managed).
 
 | Check | Result |
 |---|---|
-| `cargo check --workspace` | ✅ success (pre-existing warnings only) |
+| `cargo check --workspace` | ✅ success |
 | `cargo test --workspace` | ✅ all unit tests passing, 0 failed |
 
 ---
@@ -23,18 +23,18 @@ in `.kilo/plans/` (gitignored/tool-managed).
 
 | Milestone | Commit(s) | Evidence |
 |---|---|---|
-| GUI Config Wiring | `7830d68` / `baa70be` | `xbemod-gui/src/app.rs`: `build_runtime_profile`, profile save/create, roundtrip test. `settings.rs`: all config tabs. |
+| GUI Config Wiring | `7830d68` / `baa70be` | `xbemod-gui/src/app.rs`: profile save/create, roundtrip test. `settings.rs`: all config tabs. |
 | Emulator pre-flight + live GUI logs | `0d62711` / `76639fc` | `xbemod-emulator/src/session.rs`: display check + auto-reconfigure (`1080x760 @ 160 dpi`). `xbemod/src/main.rs`: `GuiLogLayer`. `xbemod-gui`: `push_global_log` + `logs_tab`. |
-| Modern GUI polish | `58b21b0` | `theme.rs`, `widgets.rs`, KPI dashboard, Phosphor icons. |
-| ADB daemon isolation + auto-reconnect | `387af2a` | `xbemod-emulator/src/lib.rs`: `DEFAULT_ADB_SERVER_PORT = "5039"`, env injection `ANDROID_ADB_SERVER_PORT`; `mumu_adb.rs`: reconnect + relaunch. |
-| Auto-upgrade wiring + loop/potion logging | `e4216d1` | `UpgradeConfig` auto-upgrade fields; `From<&UpgradeConfig> for AutoUpgradeConfig`; `Bot::new`; `check_builder_potion`; runner report refresh. |
-| Switch Account | `bce9577` | `xbemod-core/src/village/mod.rs::switch_account`; CLI `switch-account <ACCOUNT_NUMBER>`. |
-| Attack OCR, Dynamic Diamond, EBO & Battle Popups | `6eb2888` .. `c20c7db` | `attack/search.rs`, `attack/smart_farm.rs`, `attack/roi.rs`, `attack/bar.rs`, `EndBattleConfig`, `coc-damage` OCR, `own_storage_full`, `AttackBar`, `BattleCardChoice`, `ConfirmSurrenderWindow`, `ReturnHomeLose`, `start_account`. |
-| StarBonusPage, Smart Spells & Attack Report | `9874e82` / `5801177` | `StarBonusPage`, `attack/report.rs`, GUI `Attack Report` tab (`Logs/attack_report.txt` & `Logs/attack_log.csv`), smart spells, ReturnHome Gain & Win Bonus OCR fields. |
-| Clan Chat Request & Donate + Vision Tester | `50d090f` / `4b211e6` | `donate/mod.rs` & `donate/roi.rs`, `chat_new_badge`, `donate_window_anchor.png` relative troop/siege/spell scan, CLI `test-donate`, GUI `1150x900` + Vision Tester cards. |
-| Scenery Calibration Audit & 1080x760 Scaling | `a086aeb` | `scenery.rs`: `resolve_stone_ref_1080`, `format_scenery_tag`; `objects.rs`: `audit_scenery_templates`, `check_scenery_calibration`; `view.rs`: `DEFAULT_RES_SCALE` ref scaling; CLI `list-sceneries`, `findstone --all`. |
-| Donate Chat Scroll/Request Vision, MS 1080x760 & Slim Header | `d2dc326` | `scroll_up`/`scroll_down` navigation, grey-button protection (`is_slot_active`), `ScreenStep::RequestWindow`, scenery `MS` calibrated (**7/58** total: `DS, DM, CS, JS, MA, EG, MS`), split Vision Tester status + unified slim header pill. |
-| `ProblemKind` Classifier, Halt-Attack Storage Full & Multi-Attack Cycle Loop | `17534a3` / `6d569ad` | `screen.rs`: `ProblemKind` crop classifier (`assets/templates/problem/`), `XbeModError::UpdateRequired` immediate bot stop; `village/report.rs`: `main_storage_full` (`has_dark` guard) + `Test Main Storage`; `config.rs`/`bot.rs`/`settings.rs`: `HaltAttackWhen`, `HaltAttackAction` (`SkipAttack`/`ExcludeFromSwitch`/`StopBot`), `skip_collect_when_full`, `attacks_per_cycle` (`1..=10`), `FirstCheck` -> Chat -> `attack_loop` -> post-attack hooks -> `switch_or_halt_at_end`. |
+| Modern GUI polish, responsive layout & tray | `58b21b0`, `6ae6b0f` | `theme.rs`, `widgets.rs`, KPI dashboard, Phosphor icons, collapsible sidebar, app icon & system tray. |
+| ADB daemon isolation + auto-reconnect + BlueStacks 5 | `387af2a`, `6307e94`, `7df0775` | `DEFAULT_ADB_SERVER_PORT = "5039"`, `mumu_adb.rs`, `bluestacks.rs`, `shared_prefs` (`149fdea`), tolerant screen checks & zoom_in. |
+| Auto-upgrade wiring, potions, TH warning & defaults | `e4216d1`, `f838bb4`, `31ce4b6`, `1a1873f` | `UpgradeConfig`, `From<&UpgradeConfig> for AutoUpgradeConfig`, `check_builder_potion`, `th_warning.png`, `DEFAULT_IGNORED_UPGRADES` + GUI `Defaults` button. |
+| Switch Account & General cleanup | `bce9577`, `8958954` | `village/mod.rs::switch_account`, CLI `switch-account <N>`, account nicknames & `start_account`. |
+| Attack OCR, Dynamic Diamond, EBO & Battle Popups | `6eb2888` .. `c20c7db`, `6319f36`, `e921309` | `attack/search.rs`, `attack/roi.rs` (`amount_after_x_crop = 35`), `attack/bar.rs`, `EndBattleConfig`, `coc-damage` OCR, enemy DE icon check, digit despeckle/splitting, `BattleCardChoice` 7.5s non-blocking cooldown. |
+| SmartFarm & Smart Spells overhaul | `9874e82`, `2a0edc4`, `55acaf7`, `6307e94` | Quadrant scoring (`collector`/`storage`/`townhall`), tank-first deploy waves, tactical Hero roles (`hero_delays`), Siege/CC wave, pre-troop EQ/Zap, mid-battle Freeze (TH12+, Eagle, Monolith, active Inferno) / Rage / Heal / Jump / Poison, 46–49% emergency Zap, `Test SmartFarm Plan`. |
+| Clan Chat Request & Donate + Vision Tester | `50d090f` .. `d2dc326`, `283027d`, `7669523` | `donate/mod.rs` & `donate/roi.rs`, `chat_new_badge`, `scroll_up`/`scroll_down`, grey-button protection, RGB requested strip scan, `Test Donate (Full Loop)` (+ optional Request CC), embedded assets (`872a0b5`). |
+| Scenery Calibration, `RegionCache` 1x1 & Own TH Persistence | `a086aeb`, `413da3e`, `4ac4b8e`, `0f71303`, `d395111`, `31ce4b6`, `4d816a6` | `find_all_region_cached` exact 1x1 scan, `template_confidence` wiring (`806d874`), centralized `assets/templates/townhall/` (TH4..6, 8..18), `account_th_levels` persistence & GUI TH row, `converge_view` improvements (`7df0775`). |
+| `ProblemKind` Classifier, Halt-Attack & Multi-Attack Cycle | `17534a3`, `6d569ad`, `617ac95` | `ProblemKind` crop classifier, `XbeModError::UpdateRequired`, `main_storage_full` (`has_dark` guard), `HaltAttackWhen` / `HaltAttackAction`, `attacks_per_cycle` (`1..=10`), post-attack report/storage/chat. |
+| Village Housekeeping & Interval Config | *(current)* | Removed 5 legacy `upgrade_*` stubs in `village/mod.rs`; added `VillageTasksConfig` (`BotConfig::village`) and wired `cycle/collect/upgrade` intervals into `Bot::new`. |
 
 ---
 
@@ -54,49 +54,36 @@ in `.kilo/plans/` (gitignored/tool-managed).
 - `GuiLogLayer` forwards `tracing` events to the GUI log buffer.
 
 ### `crates/xbemod-common`
-- `BotConfig` sections: `general` (incl. `switch_accounts`, `start_account`), `attack`
-  (incl. `EndBattleConfig`), `search` (incl. `attacks_per_cycle`, `HaltAttackWhen`,
-  `HaltAttackAction`, `skip_collect_when_full`), `upgrade`, `donate`, `notify`,
-  `scheduler`, `advanced`; all `#[serde(default)]`.
+- `BotConfig` sections: `general` (incl. `switch_accounts`, `start_account`, `account_names`, `account_th_levels`),
+  `attack` (incl. `EndBattleConfig`, `HeroAbilityDelays`), `search` (incl. `attacks_per_cycle`, `HaltAttackWhen`,
+  `HaltAttackAction`, `skip_collect_when_full`), `upgrade` (incl. `DEFAULT_IGNORED_UPGRADES`), `donate`, `notify`,
+  `village` (`VillageTasksConfig`: loop intervals + task toggles), `scheduler`, `advanced`; all `#[serde(default)]`.
 - `XbeModError` includes `UpdateRequired` for clean halt when CoC demands a store update.
-- `load_config`, `save_config`, `validate_config`, `Profile`, `list_profiles`.
 
 ### `crates/xbemod-core`
-- `bot.rs`: structured `main_loop_iteration`:
+- `bot.rs`: structured `main_loop_iteration` using configured `cycle_interval`, `collect_interval`, `upgrade_interval`:
   1. `ensure_ready` + `InitiateSwitchAcc` (`pending_start_account`)
-  2. `first_check_routine` (`recover_main_screen` -> `converge_view` -> `VillageReport` & TH -> auto-upgrade if halted & builder ready -> re-converge -> re-check halt)
+  2. `first_check_routine` (`recover_main_screen` -> `converge_view` -> `VillageReport` & own TH -> auto-upgrade if halted & builder ready -> re-converge -> re-check halt)
   3. Clan Chat (`has_badge` -> `donate -> request`, else `request -> donate`)
-  4. `attack_loop` (`attacks_per_cycle` 1..=10: search/attack -> recover -> chat, with mid-loop storage check)
-  5. `collect_resources` (respects `skip_collect_when_full`), post-attack stubs (`check_daily_bonus`, `check_achievements`, `collect_clan_capital_gold`), unified `run_upgrade_phase`, stub `builderbase_routine`
-  6. `switch_or_halt_at_end` (`SkipAttack`, `ExcludeFromSwitch`, `StopBot`, normal account rotation)
-  - Exits cleanly on `XbeModError::UpdateRequired` without restart/relaunch loops.
-- `screen.rs`: `CoCScreenConfig`, `ScreenStep` (incl. `RequestWindow`, `DonateWindow`,
-  `UpdateAvailable`, `StarBonusPage`, `ConfirmSurrenderWindow`, `BattleCardChoice`, etc.),
-  `MainKind`, `ProblemKind` crop classifier (`problem_crop_rect`, `assets/templates/problem/*.png`,
-  `Logs/problem_crops/` debug dumps), `dismiss_screen_step_with_image`, `wait_main_screen`.
-- `village/`: `zoomout`/`converge_view`, `collect_resources`, `manage_shield` (log-only),
-  `switch_account`, `objects` (`audit_scenery_templates`), `size`, `scenery` (**7/58**
-  calibrated for 1080x760), `report.rs` (`VillageReport` OCR + `detect_main_storage_full`
-  with `has_dark` guard + `inspect_main_storage`).
-- `attack/`: `search.rs`, `smart_farm.rs`, `roi.rs`, `bar.rs`, `report.rs` (loot totals + CSV/txt logs), `attack_csv.rs`.
-- `donate/`: `mod.rs` & `roi.rs` (chat badge check, scroll-button navigation, grey-button protection, request & quick-donate).
+  4. `attack_loop` (`attacks_per_cycle` 1..=10: search/attack -> recover -> chat -> report/storage check)
+  5. `collect_resources` (gated by `village.collect_enabled` & `skip_collect_when_full`) + village hooks (`check_daily_bonus`, `check_achievements`, `collect_clan_capital_gold`)
+  6. Unified `run_upgrade_phase` (`auto_upgrade`) -> `builderbase_routine` -> `switch_or_halt_at_end`
+- `screen.rs`: `CoCScreenConfig`, `ScreenStep` (incl. `RequestWindow`, `DonateWindow`, `UpdateAvailable`, `StarBonusPage`, `DailyChallengeWindow`, `EventWindow`, `ConfirmSurrenderWindow`, `BattleCardChoice`, etc.), `MainKind`, `ProblemKind` crop classifier, `open_profile_modal`, `dismiss_screen_step_with_image`, `wait_main_screen`.
+- `village/`: `zoomout`/`converge_view`, `collect_resources`, `request_cc`/`donate_cc` wrappers, `switch_account`, `townhall` (`assets/templates/townhall/` TH4..6, 8..18), `objects` (`audit_scenery_templates`), `size`, `scenery` (**7/58** calibrated for 1080x760), `report.rs` (`VillageReport` OCR + `detect_main_storage_full`), `manage_shield`/`clear_obstacles` (stubs).
+- `attack/`: `search.rs`, `smart_farm.rs`, `spells.rs`, `roi.rs`, `bar.rs`, `report.rs`, `attack_csv.rs`.
+- `donate/`: `mod.rs`, `card.rs`, `roi.rs`.
 - `auto_upgrade/`: `models`, `assets`, `roi`, `vision`, `scoring`, `actions`, `apprentice`, `runner`.
-- `vision_test.rs`: diagnostic helpers for donate/scroll/request/donate-btn/upgrade/attack.
+- `vision_test.rs`: diagnostic helpers for TH, Village Report, Main Storage, SmartFarm plan, Enemy Base Size, Donate full loop, Upgrade flow, Attack bar/loot.
 
 ### `crates/xbemod-emulator`
 - `EmulatorControl`, `DEFAULT_ADB_SERVER_PORT = "5039"`, `session.rs` (`1080x760 @ 160 dpi`),
-  `mumu_adb.rs`, `minitouch.rs`, `capture.rs`.
+  `mumu_adb.rs`, `bluestacks.rs`, `minitouch.rs`, `capture.rs`.
 
 ### `crates/xbemod-gui`
-- `app.rs`: 6-tab sidebar (Dashboard, Attack Report, Village, Vision, Settings, Logs),
-  unified slim header status pill, per-card Vision Tester status (incl. `All sceneries (58)`,
-  `Audit Templates`, `Test Chat Scroll Btns`, `Test Request Button`, `Test Donate Button`,
-  `Test Main Storage`, EBO & ReturnHome loot tests), background worker + `RunState`.
-- `settings.rs`: all config tabs including `Search -> Halt Attack (Storage Full)` & `Attacks per cycle`.
+- `app.rs`, `settings.rs`, `theme.rs`, `widgets.rs`, `tray.rs`: collapsible sidebar, system tray, Dashboard with Town Hall + Village Report + Loot totals, Attack Report, Village Actions, Vision Tester, Settings, Logs.
 
 ### `crates/xbemod-vision`
-- `capture.rs`, `color.rs`, `template.rs` (`TemplateMatcher`, `RegionCache`), `ocr/mod.rs` (ZNCC segment OCR).
-- `build.rs` remains a stub (no asset embedding yet).
+- `capture.rs`, `color.rs`, `template.rs` (`TemplateMatcher`, exact 1x1 `RegionCache`), `ocr/mod.rs` (ZNCC segment OCR), `assets.rs` (embedded assets), `build.rs` (asset embedding codegen).
 
 ### `crates/xbemod-ipc`
 - `manager.rs` remains a placeholder (`acquire_lock`, `send_command`, `InstanceLock::release` are no-ops).
@@ -105,27 +92,24 @@ in `.kilo/plans/` (gitignored/tool-managed).
 
 ## 4. Known gaps / attention items
 
-### 4.1 Live testing & calibration remaining
-- **Live `Request & Donate` full verification**: verify `Test Chat Scroll Btns`, `Test Donate Button`, and CLI `test-donate --no-request` / `test-donate`.
-- **`ReturnHome` loot ROIs (`attack/roi.rs`)**: calibrate & live-test `gain_gold`, `gain_elixir`, `gain_dark`, `win_bonus_*`, and fonts (`coc-wingain`, `coc-winbonus`).
+### 4.1 Village routines & Builder Base / Clan Capital (next focus)
+- **Stubs in `bot.rs` / `village/mod.rs`:** `check_daily_bonus` (Daily/Season Challenges), `check_achievements` (Profile Achievements claim), `collect_clan_capital_gold` (Forge daily/craft + Clan Capital Contribute/Upgrade), `builderbase_routine` (Boat switch, BB collect, Clock Tower via `SchedulerConfig`), `clear_obstacles`, `manage_shield`, and `Clan Games` (not yet implemented).
+- **GUI exposure:** `Village` tab currently only exposes `Collect Resources`; toggles/intervals in `VillageTasksConfig` and manual test buttons still need GUI controls.
+
+### 4.2 Live testing & calibration remaining
+- **`ReturnHome` loot ROIs (`attack/roi.rs`)**: verify `gain_gold`, `gain_elixir`, `gain_dark`, `win_bonus_*` across live raids.
 - **Remaining Sceneries (51/58)**: calibrate remaining 1080x760 sceneries and replace legacy out-of-ROI hints (`stoneTD-89-203`, `treeSM-62-123`).
-- **Attack assets**: complete digits `0, 3, 5, 7, 9` in `assets/ocr_symbols/coc-troopcount/`, update `StoneS` in `assets/templates/attack_bar/`, populate `smartfarm/` & `spells/` templates, and audit CSV attack flow.
-- **Problem popup templates (`assets/templates/problem/`)**: `update.png` and `anyone_there.png` are present; optionally add `another_device.png` (needed to trigger the 5-minute cooldown) and `connection_lost.png` / `out_of_sync.png` as encountered.
+- **Attack / SmartFarm / Spells assets**: complete `TH_7.png`, digits `0, 3, 5, 7, 9` in `assets/ocr_symbols/coc-troopcount/`, `StoneS`, additional `smartfarm/` collector/storage & `spells/` defense templates (Scattershot, Spell Tower, mid-TH levels), and audit CSV attack flow.
+- **Problem popup templates (`assets/templates/problem/`)**: add `another_device.png` / `connection_lost.png` / `out_of_sync.png` as encountered.
 
-### 4.2 Missing auto-upgrade templates
-`auto_upgrade/assets.rs` still logs missing file warnings at startup for paths in [`auto-upgrade-assets-todo.md`](auto-upgrade-assets-todo.md), and `auto_upgrade/roi.rs` / `find_th_in_upgrade_progress` / `read_builder_count` still need calibration/implementation.
-
-### 4.3 Config wiring & placeholder hooks
-- `bot.rs` intervals (`cycle_interval = 30s`, `attack_interval = 0s`, `collect_interval = 600s`, `upgrade_interval = 300s`) are still hardcoded in `Bot::new`, not read from `BotConfig`.
-- `scheduler`, `notify`, and parts of `AdvancedConfig` are not yet wired into the `bot.rs` loop.
-- Post-attack & BB hooks in `bot.rs` (`check_daily_bonus`, `check_achievements`, `collect_clan_capital_gold`, `builderbase_routine`) are currently log-only stubs.
-- `village/mod.rs::manage_shield` is log-only; `xbemod-ipc` and `xbemod-vision/build.rs` are stubs.
+### 4.3 Auto-upgrade & runtime gaps
+- `auto_upgrade/actions.rs`: `find_th_in_upgrade_progress` & `read_builder_count` are still stubs; some optional dialog templates in [`auto-upgrade-assets-todo.md`](auto-upgrade-assets-todo.md) are missing.
+- `scheduler`, `notify`, `xbemod-ipc` remain unwired / placeholder.
 
 ---
 
 ## 5. Recommended next steps
-1. Run live tests for `Request & Donate` (`test-donate`) and `ReturnHome` loot calibration (`Test ReturnHome Loot`).
-2. Test `Halt Attack (Storage Full)` + `attacks_per_cycle` + `ProblemKind` (`another_device.png` capture when encountered) live on MuMu.
-3. Calibrate remaining high-frequency sceneries (51/58) and clean up `stoneTD-89-203` / `treeSM-62-123`.
-4. Complete attack OCR/template assets (`coc-troopcount/`, `StoneS`, `smartfarm/`, `spells/`) and audit CSV attack flow.
-5. Wire hardcoded intervals in `Bot::new` from `BotConfig`, implement post-attack hooks (`daily_bonus`, `achievements`, `clan_capital_gold`, `builderbase_routine`), and clean up missing `auto_upgrade` template warnings.
+1. Implement & wire Village routines step-by-step (`achievements`, `daily_bonus`, `clan_capital_gold` + Contribute, `builderbase_routine`, `clear_obstacles`, `clan_games`) + GUI controls in the `Village` tab.
+2. Audit SmartFarm side scoring, tactical deploy timing, enemy TH detection (`detect_enemy_th_from_image`), and missing `smartfarm/` + `spells/` templates.
+3. Calibrate remaining high-frequency sceneries (51/58) and clean up legacy hints (`stoneTD-89-203` / `treeSM-62-123`).
+4. Complete `auto_upgrade` stubs (`find_th_in_upgrade_progress`, `read_builder_count`) and remaining OCR/template assets.

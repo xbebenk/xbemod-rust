@@ -4,7 +4,10 @@
 use crate::attack::bar::{merge_post_event_bar, refresh_remaining_bar, sync_hero_positions};
 use crate::attack::models::{AttackBar, AttackSummary, LootInfo, UnitKind};
 use crate::attack::roi::AttackRoiConfig;
-use crate::attack::search::{end_battle_and_return_home_with_report, read_enemy_loot, read_return_home_loot};
+use crate::attack::search::{
+    end_battle_and_return_home_with_report, read_enemy_loot, read_return_home_loot,
+    ReturnHomeReportLoot,
+};
 use crate::attack::spells::{
     deploy_pre_troop_spells, detect_army_style, detect_troop_health_bars,
     scan_static_heavy_defenses, step_mid_battle_spells, ArmyStyle, SpellBattleContext,
@@ -1357,14 +1360,74 @@ fn read_damage_pct(img: &Image, ocr: &SymbolOcr, roi: &AttackRoiConfig) -> Optio
     read_damage_pct_raw(img, ocr, roi, false).0
 }
 
+fn battle_star_lit(analyzer: &ColorAnalyzer, img: &Image, p: crate::screen::PixelPoint) -> bool {
+    if !p.is_calibrated() {
+        return false;
+    }
+    let (w, h) = img.dimensions();
+    for dy in -2i32..=2 {
+        for dx in -2i32..=2 {
+            let px = p.x as i32 + dx;
+            let py = p.y as i32 + dy;
+            if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
+                continue;
+            }
+            let (ux, uy) = (px as u32, py as u32);
+            if analyzer.color_at(img, ux, uy, p.color, 45) {
+                return true;
+            }
+            let pix = img.get_pixel(ux, uy);
+            if pix[0] >= 205 && pix[1] >= 205 && pix[2] >= 205 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn detect_battle_stars(analyzer: &ColorAnalyzer, img: &Image, roi: &AttackRoiConfig) -> u8 {
     let mut stars = 0u8;
-    for (idx, p) in roi.battle_stars.iter().enumerate() {
-        if p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 25) {
+    for (idx, &p) in roi.battle_stars.iter().enumerate() {
+        if battle_star_lit(analyzer, img, p) {
             stars = (idx + 1) as u8;
         }
     }
     stars
+}
+
+fn reconcile_battle_outcome(
+    last_stars: &mut u8,
+    last_pct: Option<u8>,
+    rh: Option<&ReturnHomeReportLoot>,
+    screen_won: Option<bool>,
+) -> Option<bool> {
+    if let Some(rh_stars) = rh.and_then(|r| r.stars) {
+        *last_stars = (*last_stars).max(rh_stars);
+    }
+    if last_pct == Some(100) {
+        *last_stars = 3;
+    } else if last_pct.is_some_and(|p| p >= 50) {
+        *last_stars = (*last_stars).max(1);
+    }
+
+    let rh_won = rh.and_then(|r| {
+        if r.bonus.ok || r.stars.unwrap_or(0) >= 1 {
+            Some(true)
+        } else {
+            r.won
+        }
+    });
+
+    let final_won = if *last_stars >= 1 {
+        Some(true)
+    } else {
+        rh_won.or(screen_won).or(Some(false))
+    };
+
+    if final_won == Some(true) && *last_stars == 0 {
+        *last_stars = 1;
+    }
+    final_won
 }
 
 fn own_has_dark_storage(analyzer: &ColorAnalyzer, img: &Image) -> bool {
@@ -1404,8 +1467,8 @@ pub fn inspect_battle_ebo(
 
     let mut star_hits = [false; 3];
     let mut stars = 0u8;
-    for (idx, p) in roi.battle_stars.iter().enumerate() {
-        if p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 25) {
+    for (idx, &p) in roi.battle_stars.iter().enumerate() {
+        if battle_star_lit(&analyzer, img, p) {
             star_hits[idx] = true;
             stars = (idx + 1) as u8;
         }
@@ -1533,34 +1596,41 @@ pub(crate) async fn monitor_battle_with_spells(
         match step {
             ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
                 tracing::info!("Battle selesai ({:?} terdeteksi)", step);
-                let is_win = step == ScreenStep::ReturnHome || last_stars >= 1;
-                won = Some(is_win);
-                end_reason = if step == ScreenStep::ReturnHome { "Victory".to_string() } else { "Defeat".to_string() };
+                let is_victory_screen = step == ScreenStep::ReturnHome;
                 let any_rh_roi = bot.attack_roi.gain_gold.2 > 0
                     || bot.attack_roi.gain_elixir.2 > 0
                     || bot.attack_roi.win_bonus_gold.2 > 0
                     || bot.attack_roi.win_bonus_elixir.2 > 0;
-                if any_rh_roi {
+                let mut rh_opt: Option<ReturnHomeReportLoot> = None;
+                if any_rh_roi || is_victory_screen {
                     tracing::info!("ReturnHome terdeteksi ({:?}), tunggu 5.6s untuk baca loot...", step);
                     sleep_control(Duration::from_millis(5600)).await?;
                     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
                     let dbg = bot.config.advanced.debug_images;
                     let ocr = bot.auto_upgrade_ocr.borrow();
-                    let rh = read_return_home_loot(&settled, &ocr, &bot.attack_roi, step == ScreenStep::ReturnHome, dbg);
+                    let rh = read_return_home_loot(&settled, &ocr, &bot.attack_roi, is_victory_screen, dbg);
                     tracing::info!(
-                        "ReturnHome OCR: gain={}/{}/{} bonus={}/{}/{}",
+                        "ReturnHome OCR: gain={}/{}/{} bonus={}/{}/{} stars={:?} won={:?}",
                         rh.gain.gold, rh.gain.elixir, rh.gain.dark,
-                        rh.bonus.gold, rh.bonus.elixir, rh.bonus.dark
+                        rh.bonus.gold, rh.bonus.elixir, rh.bonus.dark,
+                        rh.stars, rh.won
                     );
                     gain_loot = rh.gain;
                     bonus_loot = rh.bonus;
+                    rh_opt = Some(rh);
                 }
+                won = reconcile_battle_outcome(&mut last_stars, last_pct, rh_opt.as_ref(), Some(is_victory_screen));
+                end_reason = if won == Some(true) { "Victory".to_string() } else { "Defeat".to_string() };
                 dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
                 break;
             }
             ScreenStep::MainScreen => {
                 tracing::info!("Sudah kembali di MainScreen");
-                won = if last_stars >= 1 { Some(true) } else { None };
+                won = if last_stars >= 1 || last_pct.is_some_and(|p| p >= 50) {
+                    reconcile_battle_outcome(&mut last_stars, last_pct, None, Some(true))
+                } else {
+                    None
+                };
                 end_reason = "MainScreen".to_string();
                 break;
             }
@@ -1726,29 +1796,29 @@ pub(crate) async fn monitor_battle_with_spells(
 
                 if ebo.stop_when_loot_zero && zero_loot_ticks >= 2 {
                     tracing::info!("Battle EBO: sisa loot musuh 0/0/0 -> End Battle");
-                    won = Some(last_stars >= 1);
                     end_reason = "Loot0".to_string();
                     let rh = end_battle_and_return_home_with_report(bot).await?;
                     gain_loot = rh.gain;
                     bonus_loot = rh.bonus;
+                    won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
                     break;
                 }
                 if ebo.stop_on_one_star && stars >= 1 {
                     tracing::info!("Battle EBO: 1 Star tercapai -> End Battle");
-                    won = Some(true);
                     end_reason = "1Star".to_string();
                     let rh = end_battle_and_return_home_with_report(bot).await?;
                     gain_loot = rh.gain;
                     bonus_loot = rh.bonus;
+                    won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), Some(true));
                     break;
                 }
                 if ebo.stop_on_two_stars && stars >= 2 {
                     tracing::info!("Battle EBO: 2 Stars tercapai -> End Battle");
-                    won = Some(true);
                     end_reason = "2Stars".to_string();
                     let rh = end_battle_and_return_home_with_report(bot).await?;
                     gain_loot = rh.gain;
                     bonus_loot = rh.bonus;
+                    won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), Some(true));
                     break;
                 }
                 if let Some(p) = cur_pct {
@@ -1758,11 +1828,11 @@ pub(crate) async fn monitor_battle_with_spells(
                             p,
                             ebo.pct_above_min
                         );
-                        won = Some(last_stars >= 1);
                         end_reason = format!("Pct>={}", p);
                         let rh = end_battle_and_return_home_with_report(bot).await?;
-                    gain_loot = rh.gain;
-                    bonus_loot = rh.bonus;
+                        gain_loot = rh.gain;
+                        bonus_loot = rh.bonus;
+                        won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
                         break;
                     }
                     if ebo.stop_on_pct_no_change
@@ -1774,21 +1844,21 @@ pub(crate) async fn monitor_battle_with_spells(
                             p,
                             ebo.pct_no_change_secs
                         );
-                        won = Some(last_stars >= 1);
                         end_reason = format!("PctStall{}s", ebo.pct_no_change_secs);
                         let rh = end_battle_and_return_home_with_report(bot).await?;
-                    gain_loot = rh.gain;
-                    bonus_loot = rh.bonus;
+                        gain_loot = rh.gain;
+                        bonus_loot = rh.bonus;
+                        won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
                         break;
                     }
                 }
                 if storage_full_now {
                     tracing::info!("Battle EBO: storage penuh -> End Battle");
-                    won = Some(last_stars >= 1);
                     end_reason = "Full".to_string();
                     let rh = end_battle_and_return_home_with_report(bot).await?;
                     gain_loot = rh.gain;
                     bonus_loot = rh.bonus;
+                    won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
                     break;
                 }
                 if let Some(ref mut sctx) = spell_ctx {
@@ -1816,11 +1886,11 @@ pub(crate) async fn monitor_battle_with_spells(
                         cur_loot.elixir,
                         cur_loot.dark
                     );
-                    won = Some(last_stars >= 1);
                     end_reason = format!("NoChg{}s", ebo.no_loot_change_secs);
                     let rh = end_battle_and_return_home_with_report(bot).await?;
                     gain_loot = rh.gain;
                     bonus_loot = rh.bonus;
+                    won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
                     break;
                 }
             }
@@ -1831,11 +1901,11 @@ pub(crate) async fn monitor_battle_with_spells(
 
         if elapsed >= max_battle {
             tracing::warn!("Battle timeout {}s; keluar ke desa", max_battle.as_secs());
-            won = Some(last_stars >= 1);
             end_reason = "Timeout".to_string();
             let rh = end_battle_and_return_home_with_report(bot).await?;
             gain_loot = rh.gain;
             bonus_loot = rh.bonus;
+            won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
             break;
         }
 
@@ -2410,6 +2480,31 @@ pub async fn run_smart_farm(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reconcile_outcome_overrides_stale_zero_stars_when_rh_or_pct_wins() {
+        let rh_win = ReturnHomeReportLoot {
+            gain: LootInfo { gold: 1_962_000, elixir: 1_713_000, dark: 20_339, ok: true },
+            bonus: LootInfo { gold: 300_000, elixir: 300_000, dark: 0, ok: true },
+            won: Some(true),
+            stars: Some(2),
+        };
+        let mut stars = 0u8;
+        let won = reconcile_battle_outcome(&mut stars, Some(75), Some(&rh_win), None);
+        assert_eq!(won, Some(true));
+        assert_eq!(stars, 2);
+
+        // Even if ReturnHome wasn't read, 68% destruction is at least 1 star & WIN
+        let mut stars_pct = 0u8;
+        let won_pct = reconcile_battle_outcome(&mut stars_pct, Some(68), None, None);
+        assert_eq!(won_pct, Some(true));
+        assert_eq!(stars_pct, 1);
+
+        // 100% destruction is always 3 stars & WIN
+        let mut stars_100 = 1u8;
+        let won_100 = reconcile_battle_outcome(&mut stars_100, Some(100), None, None);
+        assert_eq!(won_100, Some(true));
+        assert_eq!(stars_100, 3);
+    }
     use super::*;
 
     #[test]

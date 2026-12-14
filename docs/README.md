@@ -5,7 +5,7 @@ Kilo task plans remain in `.kilo/plans/` (gitignored/tool-managed).
 
 | Document | Description |
 |---|---|
-| [`PROJECT_STATUS.md`](PROJECT_STATUS.md) | Current verified status: milestones, crate state, gaps, and next steps (updated 2026-12-11). |
+| [`PROJECT_STATUS.md`](PROJECT_STATUS.md) | Current verified status: milestones, crate state, gaps, and next steps (updated 2026-12-12). |
 | [`plan.md`](plan.md) | Original design/roadmap plus chronological progress log. |
 | [`auto-upgrade-assets-todo.md`](auto-upgrade-assets-todo.md) | Required auto-upgrade template assets and their 1080x760 ROIs. |
 | [`center-base-plan.md`](center-base-plan.md) | Historical plan for the initial git setup and `.gitignore` cleanup. |

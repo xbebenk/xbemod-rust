@@ -959,4 +959,12 @@ Audit langsung dari source + `cargo check/test --workspace` (69 test lulus, 0 ga
 
 ---
 
-*Plan finalized on 2026-12-03 with user decisions incorporated. Status updated 2026-12-11.*
+### 2026-12-12 — SmartFarm/TH Centralization, BlueStacks, Exact RegionCache & Village Housekeeping
+
+- **SmartFarm & Spells** (`2a0edc4`, `55acaf7`, `6307e94`, `6319f36`, `e921309`): quadrant scoring, tactical Hero/Siege waves, `HeroAbilityDelays`, enemy TH12+/Eagle/Monolith/Inferno Freeze, Poison, 46–49% emergency Zap, `amount_after_x_crop` 26→35, enemy DE icon & digit despeckle/splitting.
+- **TH Centralization, `RegionCache` 1x1 & Emulator/GUI** (`31ce4b6`, `4d816a6`, `7669523`, `6ae6b0f`, `7df0775`, `1a1873f`): centralized `assets/templates/townhall/` (TH4..6, 8..18), `account_th_levels` persistence + GUI TH row, `find_all_region_cached` exact 1x1 scan, BlueStacks 5 support, tray/responsive sidebar, `DEFAULT_IGNORED_UPGRADES`, `th_warning.png`, `Test Donate (Full Loop)`.
+- **Village Housekeeping**: removed 5 legacy `upgrade_*` stubs in `village/mod.rs` (consolidated on `auto_upgrade`), added `VillageTasksConfig` (`BotConfig::village`) and wired `cycle_interval`, `collect_interval`, and `upgrade_interval` in `Bot::new`.
+
+---
+
+*Plan finalized on 2026-12-03 with user decisions incorporated. Status updated 2026-12-12.*

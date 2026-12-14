@@ -1,4 +1,5 @@
-//! Village management: collect, upgrade, CC, obstacles, shield.
+//! Village management: camera/size/scenery, TH detection, collect, CC wrappers, switch account, and reports.
+//! (Auto-upgrade logic lives in `crate::auto_upgrade`.)
 
 use self::scenery::is_inside_diamond;
 use self::size::get_village_size;
@@ -135,34 +136,7 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
     Ok(())
 }
 
-/// Legacy stub (auto-upgrade menggunakan `auto_upgrade::runner::run_auto_upgrade`).
-pub async fn upgrade_buildings(_bot: &mut Bot) -> Result<()> {
-    Ok(())
-}
 
-/// Upgrade heroes.
-pub async fn upgrade_heroes(_bot: &mut Bot) -> Result<()> {
-    tracing::debug!("Checking for hero upgrade");
-    Ok(())
-}
-
-/// Upgrade walls.
-pub async fn upgrade_walls(_bot: &mut Bot) -> Result<()> {
-    tracing::debug!("Checking for wall upgrade");
-    Ok(())
-}
-
-/// Upgrade laboratory.
-pub async fn upgrade_lab(_bot: &mut Bot) -> Result<()> {
-    tracing::debug!("Checking for lab upgrade");
-    Ok(())
-}
-
-/// Upgrade pet house.
-pub async fn upgrade_pet_house(_bot: &mut Bot) -> Result<()> {
-    tracing::debug!("Checking for pet house upgrade");
-    Ok(())
-}
 
 /// Request clan castle troops.
 pub async fn request_cc(bot: &mut Bot) -> Result<()> {

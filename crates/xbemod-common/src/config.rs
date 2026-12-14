@@ -22,6 +22,8 @@ pub struct BotConfig {
     pub donate: DonateConfig,
     /// Notification channels (deferred post-v1).
     pub notify: NotifyConfig,
+    /// Village routine tasks and loop intervals.
+    pub village: VillageTasksConfig,
     /// Scheduled background tasks (boosts, clock tower, shield).
     pub scheduler: SchedulerConfig,
     /// Advanced runtime tuning.
@@ -37,6 +39,7 @@ impl Default for BotConfig {
             upgrade: UpgradeConfig::default(),
             donate: DonateConfig::default(),
             notify: NotifyConfig::default(),
+            village: VillageTasksConfig::default(),
             scheduler: SchedulerConfig::default(),
             advanced: AdvancedConfig::default(),
         }
@@ -622,6 +625,52 @@ pub struct NotifyConfig {
     pub events: Vec<String>,
 }
 
+/// Village routine toggles and periodic loop intervals.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VillageTasksConfig {
+    /// Collect Gold/Elixir/Dark Elixir from village collectors.
+    pub collect_enabled: bool,
+    /// Minimum interval between resource collection passes (seconds).
+    pub collect_interval_secs: u64,
+    /// Minimum interval between auto-upgrade checks when no attack ran (seconds).
+    pub upgrade_interval_secs: u64,
+    /// Idle sleep between main-loop iterations (seconds).
+    pub cycle_interval_secs: u64,
+    /// Claim finished Daily / Season Challenges rewards.
+    pub daily_bonus: bool,
+    /// Claim finished Profile Achievements rewards.
+    pub achievements: bool,
+    /// Collect free/crafted Clan Capital Gold from the Forge.
+    pub clan_capital_gold: bool,
+    /// Contribute collected Capital Gold in Clan Capital upgrades.
+    pub clan_capital_contribute: bool,
+    /// Remove removable village obstacles (trees/bushes/gem box).
+    pub clear_obstacles: bool,
+    /// Participate in / claim Clan Games when active.
+    pub clan_games: bool,
+    /// Enable Builder Base routine (switch via boat, collect, clock tower, etc.).
+    pub builder_base_enabled: bool,
+}
+
+impl Default for VillageTasksConfig {
+    fn default() -> Self {
+        Self {
+            collect_enabled: true,
+            collect_interval_secs: 600,
+            upgrade_interval_secs: 300,
+            cycle_interval_secs: 30,
+            daily_bonus: false,
+            achievements: false,
+            clan_capital_gold: false,
+            clan_capital_contribute: false,
+            clear_obstacles: false,
+            clan_games: false,
+            builder_base_enabled: false,
+        }
+    }
+}
+
 /// Scheduled Builder Base tasks (Clock Tower boost moves to Builder Base tab later).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -782,5 +831,22 @@ mod tests {
 
         cfg.general.set_account_th(2, 0);
         assert_eq!(cfg.general.account_th(2), None);
+    }
+
+    #[test]
+    fn village_tasks_defaults_and_roundtrip() {
+        let mut cfg = BotConfig::default();
+        assert!(cfg.village.collect_enabled);
+        assert_eq!(cfg.village.collect_interval_secs, 600);
+        assert_eq!(cfg.village.upgrade_interval_secs, 300);
+        assert_eq!(cfg.village.cycle_interval_secs, 30);
+        assert!(!cfg.village.achievements);
+
+        cfg.village.achievements = true;
+        cfg.village.collect_interval_secs = 900;
+        let toml_str = toml::to_string(&cfg).unwrap();
+        let parsed: BotConfig = toml::from_str(&toml_str).unwrap();
+        assert!(parsed.village.achievements);
+        assert_eq!(parsed.village.collect_interval_secs, 900);
     }
 }

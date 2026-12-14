@@ -251,6 +251,9 @@ impl Bot {
             .unwrap_or(0);
         let auto_upgrade_config =
             crate::auto_upgrade::models::AutoUpgradeConfig::from(&config.upgrade);
+        let cycle_interval = Duration::from_secs(config.village.cycle_interval_secs.max(5));
+        let collect_interval = Duration::from_secs(config.village.collect_interval_secs.max(30));
+        let upgrade_interval = Duration::from_secs(config.village.upgrade_interval_secs.max(30));
         let mut bot = Self {
             profile,
             config,
@@ -281,10 +284,10 @@ impl Bot {
             last_request: None,
             last_donate: None,
             last_donate_empty: None,
-            cycle_interval: Duration::from_secs(30),
+            cycle_interval,
             attack_interval: Duration::ZERO,
-            collect_interval: Duration::from_secs(600),
-            upgrade_interval: Duration::from_secs(300),
+            collect_interval,
+            upgrade_interval,
             village_diamond: None,
             switch_accounts,
             account_cursor: initial_cursor,
@@ -758,21 +761,33 @@ impl Bot {
     }
 
     async fn check_daily_bonus(&mut self) -> Result<()> {
+        if !self.config.village.daily_bonus {
+            return Ok(());
+        }
         tracing::debug!("check_daily_bonus: belum diimplementasikan (skip)");
         Ok(())
     }
 
     async fn check_achievements(&mut self) -> Result<()> {
+        if !self.config.village.achievements {
+            return Ok(());
+        }
         tracing::debug!("check_achievements: belum diimplementasikan (skip)");
         Ok(())
     }
 
     async fn collect_clan_capital_gold(&mut self) -> Result<()> {
+        if !self.config.village.clan_capital_gold {
+            return Ok(());
+        }
         tracing::debug!("collect_clan_capital_gold: belum diimplementasikan (skip)");
         Ok(())
     }
 
     async fn builderbase_routine(&mut self) -> Result<()> {
+        if !self.config.village.builder_base_enabled {
+            return Ok(());
+        }
         tracing::debug!("builderbase_routine: belum diimplementasikan (skip)");
         Ok(())
     }
@@ -1154,7 +1169,8 @@ impl Bot {
         if skip_collect_full {
             tracing::info!("Skip Collect Resources: storage penuh (skip_collect_when_full=true).");
         }
-        let should_collect = !skip_collect_full
+        let should_collect = self.config.village.collect_enabled
+            && !skip_collect_full
             && self
                 .last_collect
                 .map(|t| t.elapsed() >= self.collect_interval)
