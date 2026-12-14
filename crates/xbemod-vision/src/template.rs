@@ -410,14 +410,22 @@ impl TemplateMatcher {
             }
         }
 
-        best.map(|(x, y, conf)| Match {
+        let out = best.map(|(x, y, conf)| Match {
             x,
             y,
             w: n_w,
             h: n_h,
             confidence: conf,
             scale: 1.0,
-        })
+        });
+        if xbemod_common::debug_flags().is_image() {
+            tracing::info!(
+                "[IMAGE] find_best_cached roi=({},{} {}x{}) tmpl={}x{} min={:.2} -> {:?}",
+                cache.xs, cache.ys, cache.roi_w, cache.roi_h, n_w, n_h, self.min_confidence,
+                out.as_ref().map(|m| format!("({},{}) conf={:.3}", m.x, m.y, m.confidence))
+            );
+        }
+        out
     }
 
     /// Find all non-overlapping matches of `needle` inside a precomputed `RegionCache`
@@ -432,6 +440,14 @@ impl TemplateMatcher {
             if !kept.iter().any(|k| iou(&m, k) > self.nms_threshold) {
                 kept.push(m);
             }
+        }
+        if xbemod_common::debug_flags().is_image() {
+            let (tw, th) = needle.image.dimensions();
+            let top = kept.first().map(|m| format!("({},{}) conf={:.3}", m.x, m.y, m.confidence));
+            tracing::info!(
+                "[IMAGE] find_all_cached roi=({},{} {}x{}) tmpl={}x{} min={:.2} hits={} top={:?}",
+                cache.xs, cache.ys, cache.roi_w, cache.roi_h, tw, th, self.min_confidence, kept.len(), top
+            );
         }
         kept
     }
@@ -459,6 +475,14 @@ impl TemplateMatcher {
                     best = Some(m);
                 }
             }
+        }
+        if xbemod_common::debug_flags().is_image() {
+            let (tw, th) = needle.image.dimensions();
+            tracing::info!(
+                "[IMAGE] find_best hay={}x{} tmpl={}x{} min={:.2} -> {:?}",
+                haystack.width(), haystack.height(), tw, th, self.min_confidence,
+                best.as_ref().map(|m| format!("({},{}) s={:.2} conf={:.3}", m.x, m.y, m.scale, m.confidence))
+            );
         }
         best
     }
@@ -500,12 +524,29 @@ impl TemplateMatcher {
 
         let mut matches = find_all_single_scale_cached(cache, needle, self.min_confidence);
         remove_duplicates_by_y(&mut matches, DUPLICATE_Y_DISTANCE);
+        if xbemod_common::debug_flags().is_image() {
+            let (tw, th) = needle.image.dimensions();
+            let top = matches.first().map(|m| format!("({},{}) conf={:.3}", m.x, m.y, m.confidence));
+            tracing::info!(
+                "[IMAGE] find_all_region_cached roi=({},{} {}x{}) tmpl={}x{} min={:.2} hits={} top={:?}",
+                cache.xs, cache.ys, cache.roi_w, cache.roi_h, tw, th, self.min_confidence, matches.len(), top
+            );
+        }
         matches
     }
 
     /// Exact 1x1 best match inside a precomputed `RegionCache` (no coarse stride skip).
     pub fn find_best_region_cached(&self, cache: &RegionCache, needle: &Template) -> Option<Match> {
-        find_best_single_scale_cached(cache, needle, self.min_confidence)
+        let out = find_best_single_scale_cached(cache, needle, self.min_confidence);
+        if xbemod_common::debug_flags().is_image() {
+            let (tw, th) = needle.image.dimensions();
+            tracing::info!(
+                "[IMAGE] find_best_region_cached roi=({},{} {}x{}) tmpl={}x{} min={:.2} -> {:?}",
+                cache.xs, cache.ys, cache.roi_w, cache.roi_h, tw, th, self.min_confidence,
+                out.as_ref().map(|m| format!("({},{}) conf={:.3}", m.x, m.y, m.confidence))
+            );
+        }
+        out
     }
 
     /// Match at multiple scales without NMS (returns raw results).

@@ -62,6 +62,16 @@ pub struct CoCScreenConfig {
     pub loading: [PixelPoint; 2],
     /// Main screen: cyan profile button, silver chat tab.
     pub main: [PixelPoint; 2],
+    /// Main screen top-right gold icon (covered when BuilderMenu or modals open).
+    pub main_top_right: PixelPoint,
+    /// Main screen bottom-right Shop/Settings icon.
+    pub main_bottom_right: PixelPoint,
+    /// Positive pixel checks for Normal (Main Village) bottom-left Attack button.
+    pub main_village_attack: [PixelPoint; 2],
+    /// Positive pixel checks for Builder Base bottom-left Attack button.
+    pub builder_base_attack: [PixelPoint; 2],
+    /// Boat rect on Builder Base to return to Main Village (`(0,0,0,0)` = uncalibrated).
+    pub builder_boat_to_main: Rect,
     /// Main-screen discriminator: optional pixel override for normal village.
     pub main_mode: PixelPoint,
     /// Main-screen discriminator: optional pixel override for builder base.
@@ -123,6 +133,8 @@ pub struct CoCScreenConfig {
     pub settings_modal: [PixelPoint; 2],
     /// Close button (red X) rect/coord on Profile/Settings modal.
     pub settings_close: Rect,
+    /// My Profile tab inside the Profile/Settings modal.
+    pub profile_tab: PixelPoint,
     /// Settings tab inside the Profile/Settings modal.
     pub settings_tab: PixelPoint,
     /// Supercell ID "Switch Account" button inside the Settings tab.
@@ -260,6 +272,8 @@ pub struct CoCScreenConfig {
     /// Outside click-away rect to dismiss the "Update Available" popup.
     pub update_available_close: Rect,
 
+    /// Strict tolerance specifically for `Problem` popup neutral grey checks.
+    pub problem_tolerance: u8,
     /// Per-channel RGB tolerance for every pixel check.
     pub tolerance: u8,
 }
@@ -279,6 +293,17 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(31, 20, 0x1F, 0xDC, 0xFE),  // check cyan di profile button
                 PixelPoint::rgb(60, 340, 0xF7, 0xEF, 0xD0), // check silver di chat tab
             ],
+            main_top_right: PixelPoint::rgb(1045, 35, 0xFF, 0xE5, 0x50),
+            main_bottom_right: PixelPoint::rgb(1040, 655, 0xFC, 0xC8, 0x0E),
+            main_village_attack: [
+                PixelPoint::rgb(45, 680, 0xFF, 0xE4, 0x30), // yellow Attack! button
+                PixelPoint::rgb(95, 700, 0xFF, 0xE3, 0x35), // yellow Attack! button bottom-right
+            ],
+            builder_base_attack: [
+                PixelPoint::rgb(45, 680, 0x7C, 0x89, 0x9B), // blue-grey BB Attack button
+                PixelPoint::rgb(70, 685, 0x4E, 0x3C, 0x28), // brown sword hilt
+            ],
+            builder_boat_to_main: (0, 0, 0, 0),
             main_mode: PixelPoint::todo(1060, 60),
             builder_mode: PixelPoint::todo(1060, 60),
             main_shield_rect: (980, 140, 100, 96),
@@ -340,6 +365,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(77, 140, 0x5D, 0x55, 0x52),  // left border settings 5D5552
             ],
             settings_close: (975, 118, 0, 0),
+            profile_tab: PixelPoint::rgb(150, 85, 0xE8, 0xE8, 0xE0),
             settings_tab: PixelPoint::rgb(875, 85, 0xE7, 0xE8, 0xE1),
             switch_account_btn: PixelPoint::rgb(725, 178, 0x32, 0x8C, 0xFF),
 
@@ -503,6 +529,7 @@ impl Default for CoCScreenConfig {
             ],
             update_available_close: (524, 60, 120, 140), // click-away outside right border
 
+            problem_tolerance: 15,
             tolerance: 35,
         }
     }
@@ -596,6 +623,16 @@ pub enum MainKind {
     /// Builder base (night).
     Builder,
     /// Could not be determined.
+    Unknown,
+}
+
+/// Top-level two-stage screen recognition result:
+/// 1) `check_main_screen` -> `Main(Normal | Builder)`
+/// 2) `check_obstacles`   -> `Obstacle(ScreenStep)` when not on a main screen
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenCheck {
+    Main(MainKind),
+    Obstacle(ScreenStep),
     Unknown,
 }
 
@@ -903,32 +940,39 @@ fn hex(c: Rgba<u8>) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
+fn pixel_matches_raw(actual: Rgba<u8>, target: Rgba<u8>, tol: u8) -> bool {
+    let dr = actual[0] as i32 - target[0] as i32;
+    let dg = actual[1] as i32 - target[1] as i32;
+    let db = actual[2] as i32 - target[2] as i32;
+    (dr * dr + dg * dg + db * db) as f32 <= (tol as f32).powi(2)
+}
+
 /// Log every calibrated pixel check for a stage: coordinate, expected vs actual, match.
 fn log_stage(analyzer: &ColorAnalyzer, img: &Image, name: &str, points: &[PixelPoint], tol: u8) {
+    let pixel_dbg = xbemod_common::debug_flags().is_pixel();
     for p in points {
         if !p.is_calibrated() {
             continue;
         }
         match analyzer.pixel_color(img, p.x, p.y) {
             Some(actual) => {
-                let m = analyzer.color_at(img, p.x, p.y, p.color, tol);
-                tracing::debug!(
-                    "pixel[{:<21}] ({:>4},{:>4}) expected {} actual {} match={}",
-                    name,
-                    p.x,
-                    p.y,
-                    hex(p.color),
-                    hex(actual),
-                    m
-                );
+                let m = pixel_matches_raw(actual, p.color, tol);
+                if pixel_dbg {
+                    tracing::info!(
+                        "[PIXEL][{:<21}] ({:>4},{:>4}) exp={} act={} tol={} match={}",
+                        name, p.x, p.y, hex(p.color), hex(actual), tol, m
+                    );
+                } else {
+                    tracing::debug!(
+                        "pixel[{:<21}] ({:>4},{:>4}) expected {} actual {} match={}",
+                        name, p.x, p.y, hex(p.color), hex(actual), m
+                    );
+                }
             }
             None => {
                 tracing::warn!(
-                    "pixel[{:<21}] ({:>4},{:>4}) out of bounds (expected {})",
-                    name,
-                    p.x,
-                    p.y,
-                    hex(p.color)
+                    "[PIXEL][{:<21}] ({:>4},{:>4}) out of bounds (expected {})",
+                    name, p.x, p.y, hex(p.color)
                 );
             }
         }
@@ -939,8 +983,8 @@ fn log_stage(analyzer: &ColorAnalyzer, img: &Image, name: &str, points: &[PixelP
 pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) {
     log_stage(analyzer, img, "logo", &cfg.logo, cfg.tolerance);
     log_stage(analyzer, img, "loading", &cfg.loading, cfg.tolerance);
-    log_stage(analyzer, img, "problem", &cfg.problem, cfg.tolerance);
-    log_stage(analyzer, img, "problem_pie", &cfg.problem_pie, cfg.tolerance);
+    log_stage(analyzer, img, "problem", &cfg.problem, cfg.problem_tolerance);
+    log_stage(analyzer, img, "problem_pie", &cfg.problem_pie, cfg.problem_tolerance);
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
     log_stage(analyzer, img, "star_bonus_page", &cfg.star_bonus_page, cfg.tolerance);
     log_stage(analyzer, img, "return_home", &cfg.return_home, cfg.tolerance);
@@ -976,6 +1020,9 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "battle_card_victory", &cfg.battle_card_choice_victory, cfg.tolerance);
     log_stage(analyzer, img, "attack_page", &cfg.attack_page, cfg.tolerance);
     log_stage(analyzer, img, "main", &cfg.main, cfg.tolerance);
+    log_stage(analyzer, img, "main_corners", &[cfg.main_top_right, cfg.main_bottom_right], cfg.tolerance);
+    log_stage(analyzer, img, "main_village_atk", &cfg.main_village_attack, cfg.tolerance);
+    log_stage(analyzer, img, "builder_base_atk", &cfg.builder_base_attack, cfg.tolerance);
     log_stage(analyzer, img, "mode", &[cfg.main_mode, cfg.builder_mode], cfg.tolerance);
 }
 
@@ -992,6 +1039,12 @@ pub fn detect_main_kind_in_dir(
     cfg: &CoCScreenConfig,
     templates_dir: &Path,
 ) -> MainKind {
+    if all_match(analyzer, img, &cfg.main_village_attack, cfg.tolerance) {
+        return MainKind::Normal;
+    }
+    if all_match(analyzer, img, &cfg.builder_base_attack, cfg.tolerance) {
+        return MainKind::Builder;
+    }
     if cfg.main_mode.is_calibrated()
         && analyzer.color_at(
             img,
@@ -1165,11 +1218,80 @@ pub fn detect_main_kind_in_dir(
     MainKind::Unknown
 }
 
-/// Classify the current screen in Z-order priority (topmost overlays/modals first).
-pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenStep {
-    if is_problem_affect(analyzer, img, cfg) {
-        ScreenStep::Problem
-    } else if is_post_defense(analyzer, img, cfg) {
+/// Door 1: Check whether the frame is a Main Screen (`MainKind::Normal` or `MainKind::Builder`).
+///
+/// Verifies 4-corner main anchors (`cfg.main`, `main_top_right`, `main_bottom_right`),
+/// rejects right-side panels such as `BuilderMenu`, and requires positive village/builder markers.
+pub fn check_main_screen(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> Option<MainKind> {
+    if !all_match(analyzer, img, &cfg.main, cfg.tolerance) {
+        return None;
+    }
+    if cfg.main_top_right.is_calibrated()
+        && !analyzer.color_at(
+            img,
+            cfg.main_top_right.x,
+            cfg.main_top_right.y,
+            cfg.main_top_right.color,
+            cfg.tolerance,
+        )
+    {
+        return None;
+    }
+    if cfg.main_bottom_right.is_calibrated()
+        && !analyzer.color_at(
+            img,
+            cfg.main_bottom_right.x,
+            cfg.main_bottom_right.y,
+            cfg.main_bottom_right.color,
+            cfg.tolerance,
+        )
+    {
+        return None;
+    }
+    if is_builder_menu(analyzer, img, cfg) {
+        return None;
+    }
+
+    if all_match(analyzer, img, &cfg.main_village_attack, cfg.tolerance) {
+        return Some(MainKind::Normal);
+    }
+    if all_match(analyzer, img, &cfg.builder_base_attack, cfg.tolerance) {
+        return Some(MainKind::Builder);
+    }
+    if cfg.main_mode.is_calibrated()
+        && analyzer.color_at(
+            img,
+            cfg.main_mode.x,
+            cfg.main_mode.y,
+            cfg.main_mode.color,
+            cfg.tolerance,
+        )
+    {
+        return Some(MainKind::Normal);
+    }
+    if cfg.builder_mode.is_calibrated()
+        && analyzer.color_at(
+            img,
+            cfg.builder_mode.x,
+            cfg.builder_mode.y,
+            cfg.builder_mode.color,
+            cfg.tolerance,
+        )
+    {
+        return Some(MainKind::Builder);
+    }
+    None
+}
+
+/// Door 2: Check for popups, problems, modals, drawers, battle overlays, or loading stages.
+///
+/// Intended to be called when [`check_main_screen`] returns `None`.
+pub fn check_obstacles(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenStep {
+    if is_post_defense(analyzer, img, cfg) {
         ScreenStep::PostDefense
     } else if is_star_bonus_page(analyzer, img, cfg) {
         ScreenStep::StarBonusPage
@@ -1211,7 +1333,6 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::StartAttackWindow
     } else if is_multiplayer_window(analyzer, img, cfg) {
         ScreenStep::MultiplayerWindow
-
     } else if is_event_window(analyzer, img, cfg) {
         ScreenStep::EventWindow
     } else if is_dailychallenge_window(analyzer, img, cfg) {
@@ -1224,8 +1345,6 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::LeftChatPopupGatcha
     } else if is_request_window(analyzer, img, cfg) {
         ScreenStep::RequestWindow
-    } else if is_donate_window(analyzer, img, cfg) {
-        ScreenStep::DonateWindow
     } else if is_globalchat_drawer(analyzer, img, cfg) {
         ScreenStep::GlobalChatDrawer
     } else if is_chat_drawer(analyzer, img, cfg) {
@@ -1234,14 +1353,36 @@ pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
         ScreenStep::BattleCardChoice
     } else if is_attack_page(analyzer, img, cfg) {
         ScreenStep::AttackPage
-    } else if is_main_screen(analyzer, img, cfg) {
-        ScreenStep::MainScreen
+    } else if is_problem_affect(analyzer, img, cfg) {
+        ScreenStep::Problem
+    } else if is_donate_window(analyzer, img, cfg) {
+        ScreenStep::DonateWindow
     } else if is_loading(analyzer, img, cfg) {
         ScreenStep::Loading
     } else if is_logo(analyzer, img, cfg) {
         ScreenStep::Logo
     } else {
         ScreenStep::Unknown
+    }
+}
+
+/// Unified two-door screen check: `check_main_screen` first, then `check_obstacles` on miss.
+pub fn check_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenCheck {
+    if let Some(kind) = check_main_screen(analyzer, img, cfg) {
+        return ScreenCheck::Main(kind);
+    }
+    match check_obstacles(analyzer, img, cfg) {
+        ScreenStep::Unknown => ScreenCheck::Unknown,
+        step => ScreenCheck::Obstacle(step),
+    }
+}
+
+/// Classify the current screen (compatibility wrapper over [`check_screen`]).
+pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenStep {
+    match check_screen(analyzer, img, cfg) {
+        ScreenCheck::Main(_) => ScreenStep::MainScreen,
+        ScreenCheck::Obstacle(step) => step,
+        ScreenCheck::Unknown => ScreenStep::Unknown,
     }
 }
 
@@ -1320,30 +1461,125 @@ pub fn save_shield_debug_crops(img: &Image, cfg: &CoCScreenConfig) {
     let _ = overlay.save(dbg_dir.join("shield_overlay.png"));
 }
 
+pub const VISION_DEBUG_DIR: &str = "Logs/vision_debug";
+pub const UNKNOWN_SAFE_CLICK_RECT: Rect = (300, 20, 500, 60);
+pub const MAX_OBSTACLE_ATTEMPTS: usize = 10;
+
+/// Returns `true` if `err` was produced when obstacle/unknown recovery gave up after max attempts.
+#[inline]
+pub fn is_obstacle_stuck_xbemod_error(err: &XbeModError) -> bool {
+    matches!(err, XbeModError::Capture(msg) if msg.contains("OBSTACLE_STUCK:"))
+}
+
+/// Save an informative overlay image showing main/village/builder pixel checks and ROIs
+/// to `Logs/vision_debug/screen_check_latest.png`.
+pub fn save_screen_debug_overlay(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    check: ScreenCheck,
+) {
+    save_screen_debug_overlay_as(analyzer, img, cfg, check, "screen_check_latest.png");
+}
+
+/// Save an informative screen-check overlay image to `Logs/vision_debug/<filename>`.
+pub fn save_screen_debug_overlay_as(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    check: ScreenCheck,
+    filename: &str,
+) {
+    let dbg_dir = Path::new(VISION_DEBUG_DIR);
+    let _ = std::fs::create_dir_all(dbg_dir);
+    let mut overlay = img.clone();
+
+    let mut draw_pt = |p: PixelPoint, label: &str| {
+        if !p.is_calibrated() {
+            return;
+        }
+        let ok = analyzer
+            .pixel_color(img, p.x, p.y)
+            .map(|act| pixel_matches_raw(act, p.color, cfg.tolerance))
+            .unwrap_or(false);
+        let col = if ok { (0, 235, 90, 255) } else { (255, 65, 65, 255) };
+        let bx = (p.x as i32 - 6).max(0);
+        let by = (p.y as i32 - 6).max(0);
+        crate::helpers::pixels::draw_rect(&mut overlay, bx, by, 13, 13, col, 2);
+        crate::helpers::pixels::draw_text_5x7(&mut overlay, bx, (by - 10).max(2), label, 1, col);
+    };
+
+    draw_pt(cfg.main[0], "M0");
+    draw_pt(cfg.main[1], "M1");
+    draw_pt(cfg.main_top_right, "TR");
+    draw_pt(cfg.main_bottom_right, "BR");
+    draw_pt(cfg.main_village_attack[0], "MV0");
+    draw_pt(cfg.main_village_attack[1], "MV1");
+    draw_pt(cfg.builder_base_attack[0], "BB0");
+    draw_pt(cfg.builder_base_attack[1], "BB1");
+
+    let (sx, sy, sw, sh) = cfg.main_shield_rect;
+    if sw > 0 && sh > 0 {
+        crate::helpers::pixels::draw_rect(&mut overlay, sx, sy, sw, sh, (0, 220, 255, 255), 2);
+    }
+    if matches!(check, ScreenCheck::Obstacle(ScreenStep::Problem)) {
+        let (px, py, pw, ph) = cfg.problem_crop_rect;
+        if pw > 0 && ph > 0 {
+            crate::helpers::pixels::draw_rect(&mut overlay, px, py, pw, ph, (255, 220, 0, 255), 2);
+        }
+    }
+
+    let banner = match check {
+        ScreenCheck::Main(k) => format!("CHECK: MAIN({:?})", k),
+        ScreenCheck::Obstacle(s) => format!("CHECK: OBSTACLE({:?})", s),
+        ScreenCheck::Unknown => "CHECK: UNKNOWN".to_string(),
+    };
+    crate::helpers::pixels::draw_filled_rect_alpha(&mut overlay, 8, 8, 360, 24, (15, 18, 24, 210));
+    crate::helpers::pixels::draw_text_5x7(&mut overlay, 14, 14, &banner, 2, (255, 255, 255, 255));
+
+    let out_path = dbg_dir.join(filename);
+    if let Err(e) = overlay.save(&out_path) {
+        tracing::warn!("[IMAGE] gagal simpan {}: {}", out_path.display(), e);
+    } else {
+        tracing::info!("[IMAGE] saved {}", out_path.display());
+    }
+}
+
 /// Inspect a captured frame for GUI Vision Tester and diagnostics.
 pub fn inspect_screen(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> (ScreenStep, MainKind, Vec<ScreenStep>) {
     let analyzer = ColorAnalyzer::new();
-    log_all_pixels(&analyzer, img, cfg);
-    let step = detect_screen(&analyzer, img, cfg);
-    if step == ScreenStep::Problem {
-        let cls = classify_problem_kind(img, cfg);
-        tracing::info!(
-            "inspect_screen Problem classification: kind={:?} tmpl={:?} conf={:.2} best={:?}",
-            cls.kind,
-            cls.matched_template,
-            cls.confidence,
-            cls.best_candidate
-        );
-        save_problem_debug_crops(img, cfg, "inspect");
+    if xbemod_common::debug_flags().is_pixel() {
+        log_all_pixels(&analyzer, img, cfg);
     }
-    let kind = if step == ScreenStep::MainScreen {
-        save_shield_debug_crops(img, cfg);
-        detect_main_kind(&analyzer, img, cfg)
-    } else {
-        MainKind::Unknown
+    let check = check_screen(&analyzer, img, cfg);
+    if xbemod_common::debug_flags().is_image() {
+        save_screen_debug_overlay(&analyzer, img, cfg, check);
+    }
+    let (step, kind) = match check {
+        ScreenCheck::Main(k) => {
+            if xbemod_common::debug_flags().is_image() {
+                save_shield_debug_crops(img, cfg);
+            }
+            (ScreenStep::MainScreen, k)
+        }
+        ScreenCheck::Obstacle(s) => {
+            if s == ScreenStep::Problem {
+                let cls = classify_problem_kind(img, cfg);
+                tracing::info!(
+                    "inspect_screen Problem classification: kind={:?} tmpl={:?} conf={:.2} best={:?}",
+                    cls.kind,
+                    cls.matched_template,
+                    cls.confidence,
+                    cls.best_candidate
+                );
+                save_problem_debug_crops(img, cfg, "inspect");
+            }
+            (s, MainKind::Unknown)
+        }
+        ScreenCheck::Unknown => (ScreenStep::Unknown, MainKind::Unknown),
     };
     let matches = matching_screens(&analyzer, img, cfg);
     (step, kind, matches)
@@ -1361,7 +1597,7 @@ pub fn is_loading(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) 
 
 /// Main screen (either normal village or builder base).
 pub fn is_main_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.main, cfg.tolerance)
+    check_main_screen(analyzer, img, cfg).is_some()
 }
 
 /// "Update Available" popup (optional mini-update modal).
@@ -1395,8 +1631,8 @@ pub fn is_snackpack_collect_page(
 
 /// Problem popup (disconnected / another login / etc.).
 pub fn is_problem_affect(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.problem, cfg.tolerance)
-        || all_match(analyzer, img, &cfg.problem_pie, cfg.tolerance)
+    all_match(analyzer, img, &cfg.problem, cfg.problem_tolerance)
+        || all_match(analyzer, img, &cfg.problem_pie, cfg.problem_tolerance)
 }
 
 /// Chest page (open chest bonus).
@@ -2016,6 +2252,34 @@ pub async fn open_profile_modal(
     }
 }
 
+/// Open the Profile/Settings modal and ensure the `My Profile` tab is active.
+pub async fn open_my_profile_tab(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &CoCScreenConfig,
+    timeout: Duration,
+) -> Result<()> {
+    open_profile_modal(emulator, capture, screenshot_path, cfg, timeout).await?;
+    let analyzer = ColorAnalyzer::new();
+    let img = capture_screen(emulator, capture, screenshot_path).await?;
+    if cfg.profile_tab.is_calibrated()
+        && !analyzer.color_at(
+            &img,
+            cfg.profile_tab.x,
+            cfg.profile_tab.y,
+            cfg.profile_tab.color,
+            cfg.tolerance,
+        )
+    {
+        emulator
+            .tap(cfg.profile_tab.x as i32, cfg.profile_tab.y as i32)
+            .await?;
+        crate::control::sleep_control(Duration::from_millis(350)).await?;
+    }
+    Ok(())
+}
+
 /// Open the Profile/Settings modal and ensure the Settings tab is active.
 pub async fn open_settings_tab(
     emulator: &dyn EmulatorControl,
@@ -2092,80 +2356,165 @@ pub async fn open_supercell_id_drawer(
     Ok(())
 }
 
-/// Wait until the main screen is reached, dismissing known popups/modals along the way.
-///
-/// A fresh screenshot is written via `emulator` before each read so stale
-/// files are never classified. Returns an error if `timeout` elapses first.
-pub async fn wait_main_screen(
+/// Wait until a Main Screen (`Normal` or `Builder`) is reached:
+/// - `check_main_screen` -> returns immediately on hit (with 900ms settle check after obstacles).
+/// - `check_obstacles` -> dismisses active obstacles, waits on `Logo`/`Loading`, and on persistent
+///   `Unknown` taps safe click-away `(300, 20, 500, 60)` before giving up at `MAX_OBSTACLE_ATTEMPTS`.
+pub async fn wait_main_screen_kind(
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
     screenshot_path: &Path,
     cfg: &CoCScreenConfig,
     timeout: Duration,
-) -> Result<()> {
+) -> Result<MainKind> {
     let analyzer = ColorAnalyzer::new();
     let mut deadline = tokio::time::Instant::now() + timeout;
-    let interval = Duration::from_millis(1000);
+    let interval = Duration::from_millis(900);
     let mut saw_non_main = false;
     let mut saved_unknown_problem_crop = false;
+    let mut obstacle_attempts = 0usize;
+    let mut unknown_streak = 0usize;
 
     loop {
         deadline += crate::control::check_control().await?;
         let img = capture_screen(emulator, capture, screenshot_path).await?;
         deadline += crate::control::check_control().await?;
-        log_all_pixels(&analyzer, &img, cfg);
-        let step = detect_screen(&analyzer, &img, cfg);
-        if step == ScreenStep::MainScreen {
+        let check = check_screen(&analyzer, &img, cfg);
+
+        if let ScreenCheck::Main(mut kind) = check {
+            unknown_streak = 0;
             if saw_non_main {
                 deadline += crate::control::sleep_control(Duration::from_millis(900)).await?;
                 let confirm_img = capture_screen(emulator, capture, screenshot_path).await?;
-                let confirm_step = detect_screen(&analyzer, &confirm_img, cfg);
-                if confirm_step != ScreenStep::MainScreen {
-                    tracing::info!(
-                        "MainScreen sempat tampil lalu ketimpa {:?}; dismiss dulu...",
-                        confirm_step
-                    );
-                    if confirm_step == ScreenStep::Problem {
-                        match handle_problem_popup(emulator, &confirm_img, cfg, !saved_unknown_problem_crop).await? {
-                            ProblemAction::WaitedCooldown(d) => {
-                                deadline += d;
-                                saved_unknown_problem_crop = false;
-                            }
-                            ProblemAction::Idle => saved_unknown_problem_crop = true,
-                            ProblemAction::Tapped => saved_unknown_problem_crop = false,
-                        }
-                    } else {
-                        dismiss_screen_step_with_image(emulator, confirm_step, Some(&confirm_img), cfg).await?;
+                match check_screen(&analyzer, &confirm_img, cfg) {
+                    ScreenCheck::Main(confirmed_kind) => {
+                        kind = confirmed_kind;
                     }
-                    deadline += crate::control::sleep_control(interval).await?;
-                    continue;
+                    ScreenCheck::Obstacle(confirm_step) => {
+                        tracing::info!(
+                            "MainScreen sempat tampil lalu ketimpa {:?}; dismiss dulu...",
+                            confirm_step
+                        );
+                        if !matches!(confirm_step, ScreenStep::Logo | ScreenStep::Loading) {
+                            obstacle_attempts += 1;
+                        }
+                        if confirm_step == ScreenStep::Problem {
+                            match handle_problem_popup(emulator, &confirm_img, cfg, !saved_unknown_problem_crop).await? {
+                                ProblemAction::WaitedCooldown(d) => {
+                                    deadline += d;
+                                    saved_unknown_problem_crop = false;
+                                }
+                                ProblemAction::Idle => saved_unknown_problem_crop = true,
+                                ProblemAction::Tapped => saved_unknown_problem_crop = false,
+                            }
+                        } else {
+                            dismiss_screen_step_with_image(emulator, confirm_step, Some(&confirm_img), cfg).await?;
+                        }
+                        if obstacle_attempts >= MAX_OBSTACLE_ATTEMPTS {
+                            save_screen_debug_overlay_as(&analyzer, &confirm_img, cfg, ScreenCheck::Obstacle(confirm_step), "stuck_obstacle_latest.png");
+                            return Err(XbeModError::Capture(format!(
+                                "OBSTACLE_STUCK: gagal mencapai MainScreen setelah {}x obstacle ({:?}); lihat Logs/vision_debug/stuck_obstacle_latest.png",
+                                obstacle_attempts, confirm_step
+                            )));
+                        }
+                        deadline += crate::control::sleep_control(interval).await?;
+                        continue;
+                    }
+                    ScreenCheck::Unknown => {
+                        unknown_streak += 1;
+                        obstacle_attempts += 1;
+                        if xbemod_common::debug_flags().is_image() {
+                            save_screen_debug_overlay(&analyzer, &confirm_img, cfg, ScreenCheck::Unknown);
+                        }
+                        if obstacle_attempts >= MAX_OBSTACLE_ATTEMPTS {
+                            save_screen_debug_overlay_as(&analyzer, &confirm_img, cfg, ScreenCheck::Unknown, "stuck_obstacle_latest.png");
+                            return Err(XbeModError::Capture(format!(
+                                "OBSTACLE_STUCK: screen tetap Unknown setelah {}x percobaan; lihat Logs/vision_debug/stuck_obstacle_latest.png",
+                                obstacle_attempts
+                            )));
+                        }
+                        deadline += crate::control::sleep_control(Duration::from_millis(600)).await?;
+                        continue;
+                    }
                 }
             }
-            match detect_main_kind(&analyzer, &img, cfg) {
+            match kind {
                 MainKind::Normal => tracing::info!("Main screen detected (normal village); ready."),
                 MainKind::Builder => tracing::info!("Main screen detected (builder base); ready."),
                 MainKind::Unknown => tracing::info!("Main screen detected (kind unknown); ready."),
             }
-            return Ok(());
+            return Ok(kind);
         }
 
         saw_non_main = true;
-        if step == ScreenStep::Problem {
-            match handle_problem_popup(emulator, &img, cfg, !saved_unknown_problem_crop).await? {
-                ProblemAction::WaitedCooldown(d) => {
-                    deadline += d;
+        match check {
+            ScreenCheck::Obstacle(step) => {
+                unknown_streak = 0;
+                if matches!(step, ScreenStep::Logo | ScreenStep::Loading) {
                     saved_unknown_problem_crop = false;
+                    dismiss_screen_step_with_image(emulator, step, Some(&img), cfg).await?;
+                } else if step == ScreenStep::Problem {
+                    match handle_problem_popup(emulator, &img, cfg, !saved_unknown_problem_crop).await? {
+                        ProblemAction::WaitedCooldown(d) => {
+                            deadline += d;
+                            saved_unknown_problem_crop = false;
+                        }
+                        ProblemAction::Idle => {
+                            saved_unknown_problem_crop = true;
+                            obstacle_attempts += 1;
+                        }
+                        ProblemAction::Tapped => {
+                            saved_unknown_problem_crop = false;
+                            obstacle_attempts += 1;
+                        }
+                    }
+                } else {
+                    saved_unknown_problem_crop = false;
+                    let acted = dismiss_screen_step_with_image(emulator, step, Some(&img), cfg).await?;
+                    if !(step == ScreenStep::BattleCardChoice && !acted) {
+                        obstacle_attempts += 1;
+                    }
                 }
-                ProblemAction::Idle => saved_unknown_problem_crop = true,
-                ProblemAction::Tapped => saved_unknown_problem_crop = false,
             }
-        } else {
-            saved_unknown_problem_crop = false;
-            dismiss_screen_step_with_image(emulator, step, Some(&img), cfg).await?;
+            ScreenCheck::Unknown => {
+                saved_unknown_problem_crop = false;
+                unknown_streak += 1;
+                obstacle_attempts += 1;
+                if xbemod_common::debug_flags().is_image() {
+                    save_screen_debug_overlay(&analyzer, &img, cfg, ScreenCheck::Unknown);
+                }
+                if unknown_streak == 1 {
+                    tracing::info!(
+                        "Unknown screen (attempt {}/{}); tunggu sebentar lalu cek ulang...",
+                        obstacle_attempts, MAX_OBSTACLE_ATTEMPTS
+                    );
+                    deadline += crate::control::check_control().await?;
+                    if obstacle_attempts < MAX_OBSTACLE_ATTEMPTS {
+                        deadline += crate::control::sleep_control(Duration::from_millis(600)).await?;
+                        continue;
+                    }
+                } else {
+                    tracing::warn!(
+                        "Unknown screen persisten (streak={}, attempt={}/{}); tap safe click-away {:?}...",
+                        unknown_streak, obstacle_attempts, MAX_OBSTACLE_ATTEMPTS, UNKNOWN_SAFE_CLICK_RECT
+                    );
+                    let _ = tap_rect_random(emulator, UNKNOWN_SAFE_CLICK_RECT).await;
+                }
+            }
+            ScreenCheck::Main(_) => unreachable!(),
         }
-        deadline += crate::control::check_control().await?;
 
+        if obstacle_attempts >= MAX_OBSTACLE_ATTEMPTS {
+            save_screen_debug_overlay_as(&analyzer, &img, cfg, check, "stuck_obstacle_latest.png");
+            return Err(XbeModError::Capture(format!(
+                "OBSTACLE_STUCK: gagal mencapai MainScreen setelah {}x obstacle/unknown ({:?}); cek Logs/vision_debug/stuck_obstacle_latest.png",
+                obstacle_attempts, check
+            )));
+        }
+
+        deadline += crate::control::check_control().await?;
         if tokio::time::Instant::now() >= deadline {
+            save_screen_debug_overlay_as(&analyzer, &img, cfg, check, "stuck_obstacle_latest.png");
             return Err(XbeModError::Capture(format!(
                 "timed out waiting for main screen ({}s)",
                 timeout.as_secs()
@@ -2173,6 +2522,19 @@ pub async fn wait_main_screen(
         }
         deadline += crate::control::sleep_control(interval).await?;
     }
+}
+
+/// Wait until the main screen is reached, dismissing known popups/modals along the way.
+pub async fn wait_main_screen(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &CoCScreenConfig,
+    timeout: Duration,
+) -> Result<()> {
+    wait_main_screen_kind(emulator, capture, screenshot_path, cfg, timeout)
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -2190,6 +2552,26 @@ mod tests {
         img
     }
 
+    fn img_main_village(cfg: &CoCScreenConfig) -> Image {
+        let mut img = img_with(&cfg.main);
+        img.put_pixel(cfg.main_top_right.x, cfg.main_top_right.y, cfg.main_top_right.color);
+        img.put_pixel(cfg.main_bottom_right.x, cfg.main_bottom_right.y, cfg.main_bottom_right.color);
+        for p in &cfg.main_village_attack {
+            img.put_pixel(p.x, p.y, p.color);
+        }
+        img
+    }
+
+    fn img_builder_base(cfg: &CoCScreenConfig) -> Image {
+        let mut img = img_with(&cfg.main);
+        img.put_pixel(cfg.main_top_right.x, cfg.main_top_right.y, cfg.main_top_right.color);
+        img.put_pixel(cfg.main_bottom_right.x, cfg.main_bottom_right.y, cfg.main_bottom_right.color);
+        for p in &cfg.builder_base_attack {
+            img.put_pixel(p.x, p.y, p.color);
+        }
+        img
+    }
+
     #[test]
     fn detect_each_stage() {
         let cfg = CoCScreenConfig::default();
@@ -2198,7 +2580,9 @@ mod tests {
 
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.logo), &cfg), ScreenStep::Logo);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.loading), &cfg), ScreenStep::Loading);
-        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.main), &cfg), ScreenStep::MainScreen);
+        assert_eq!(check_main_screen(&analyzer, &img_main_village(&cfg), &cfg), Some(MainKind::Normal));
+        assert_eq!(check_main_screen(&analyzer, &img_builder_base(&cfg), &cfg), Some(MainKind::Builder));
+        assert_eq!(detect_screen(&analyzer, &img_main_village(&cfg), &cfg), ScreenStep::MainScreen);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.update_available), &cfg), ScreenStep::UpdateAvailable);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.welcome), &cfg), ScreenStep::Welcome);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.goldpass), &cfg), ScreenStep::GoldPass);
@@ -2224,6 +2608,24 @@ mod tests {
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.settings_modal), &cfg),
             ScreenStep::SettingsModal
+        );
+
+        // Dark profile header pixels (which match `problem`) must not hijack `SettingsModal`.
+        let mut profile_dark_over_settings = img_with(&cfg.settings_modal);
+        profile_dark_over_settings.put_pixel(335, 305, Rgba([0x11, 0x0D, 0x0D, 255]));
+        profile_dark_over_settings.put_pixel(750, 305, Rgba([0x0F, 0x0C, 0x0A, 255]));
+        assert_eq!(
+            detect_screen(&analyzer, &profile_dark_over_settings, &cfg),
+            ScreenStep::SettingsModal
+        );
+
+        // Problem popup over dimmed background must beat `DonateWindow` dark pixels.
+        let mut problem_over_dimmed = img_with(&cfg.problem_pie);
+        problem_over_dimmed.put_pixel(421, 60, Rgba([0x0C, 0x11, 0x0A, 255]));
+        problem_over_dimmed.put_pixel(421, 695, Rgba([0x12, 0x12, 0x0C, 255]));
+        assert_eq!(
+            detect_screen(&analyzer, &problem_over_dimmed, &cfg),
+            ScreenStep::Problem
         );
 
         // SupercellIdDrawer must take priority even if SettingsModal pixel is still visible.
@@ -2378,12 +2780,27 @@ mod tests {
     fn tolerance_allows_drift() {
         let cfg = CoCScreenConfig::default();
         let analyzer = ColorAnalyzer::new();
-        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
+        let mut img = img_main_village(&cfg);
         for p in &cfg.main {
             let c = p.color;
             img.put_pixel(p.x, p.y, Rgba([c[0].saturating_add(5), c[1], c[2], 255]));
         }
         assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::MainScreen);
+
+        // BuilderMenu over MainScreen must NOT pass check_main_screen and must fall into check_obstacles.
+        let mut main_with_builder_menu = img_main_village(&cfg);
+        for p in &cfg.builder_menu {
+            main_with_builder_menu.put_pixel(p.x, p.y, p.color);
+        }
+        assert_eq!(check_main_screen(&analyzer, &main_with_builder_menu, &cfg), None);
+        assert_eq!(check_obstacles(&analyzer, &main_with_builder_menu, &cfg), ScreenStep::BuilderMenu);
+
+        // ChatDrawer with brownish/dark pixels near problem_pie must detect ChatDrawer without colliding with Problem.
+        let mut chat_img = img_with(&cfg.chat_drawer);
+        chat_img.put_pixel(355, 305, Rgba([0x34, 0x30, 0x2E, 255]));
+        chat_img.put_pixel(750, 305, Rgba([0x53, 0x36, 0x34, 255]));
+        assert_eq!(check_obstacles(&analyzer, &chat_img, &cfg), ScreenStep::ChatDrawer);
+        assert_eq!(matching_screens(&analyzer, &chat_img, &cfg), vec![ScreenStep::ChatDrawer]);
     }
 
     #[test]

@@ -812,15 +812,14 @@ impl ConfigApp {
                     ui,
                     self,
                     380.0,
-                    |s, ui| s.card_halt_attack(ui),
-                    |s, ui| s.card_strategy_army(ui),
-                );
-                widgets::responsive_columns_2_or_1(
-                    ui,
-                    self,
-                    380.0,
-                    |s, ui| s.card_search_filters(ui),
-                    |s, ui| s.card_end_battle(ui),
+                    |s, ui| {
+                        s.card_halt_attack(ui);
+                        s.card_search_filters(ui);
+                    },
+                    |s, ui| {
+                        s.card_strategy_army(ui);
+                        s.card_end_battle(ui);
+                    },
                 );
             });
         });
@@ -1630,6 +1629,14 @@ impl ConfigApp {
                         ui.label(RichText::new("Min Elixir").color(TEXT_SECONDARY));
                         ui.add(
                             egui::DragValue::new(&mut s.config.search.filters.min_elixir)
+                                .speed(1000.0),
+                        );
+                        ui.end_row();
+
+                        ui.label(RichText::new("Min Gold + Elixir").color(TEXT_SECONDARY))
+                            .on_hover_text("0 = nonaktif; cek (Gold + Elixir) >= nilai ini. Set Min Gold & Min Elixir = 0 jika ingin filter murni dari total G+E.");
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.search.filters.min_gold_plus_elixir)
                                 .speed(1000.0),
                         );
                         ui.end_row();

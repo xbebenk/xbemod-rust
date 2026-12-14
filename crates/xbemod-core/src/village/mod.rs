@@ -4,12 +4,13 @@
 use self::scenery::is_inside_diamond;
 use self::size::get_village_size;
 use crate::bot::Bot;
-use crate::screen::{detect_main_kind, detect_screen, open_supercell_id_drawer, MainKind, ScreenStep};
+use crate::screen::{check_main_screen, open_supercell_id_drawer, wait_main_screen_kind, MainKind};
 use anyhow::{anyhow, Result};
 use image::Rgba;
 use std::path::Path;
 use std::time::Duration;
 use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
+pub mod achievements;
 pub mod report;
 pub mod size;
 pub mod objects;
@@ -299,16 +300,22 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
         account_number
     );
 
-    // 1. Only continue on the normal village main screen.
+    // 1. Pastikan berada di normal village main screen (tunggu/dismiss obstacle bila sempat Unknown).
     let analyzer = ColorAnalyzer::new();
     let screen = capture_screen(bot).await?;
-    let step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
-    anyhow::ensure!(
-        step == ScreenStep::MainScreen,
-        "switch-account: expected MainScreen, got {:?}",
-        step
-    );
-    let kind = detect_main_kind(&analyzer, &screen, &bot.screen_cfg);
+    let kind = match check_main_screen(&analyzer, &screen, &bot.screen_cfg) {
+        Some(k) => k,
+        None => {
+            wait_main_screen_kind(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.screen_cfg,
+                Duration::from_secs(30),
+            )
+            .await?
+        }
+    };
     anyhow::ensure!(
         kind == MainKind::Normal,
         "switch-account: expected Normal main screen, got {:?}",

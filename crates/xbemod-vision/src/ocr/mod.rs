@@ -375,6 +375,24 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
             0.0
         };
 
+        if xbemod_common::debug_flags().is_ocr() {
+            let detail: Vec<String> = char_results
+                .iter()
+                .map(|c| format!("'{}'@({},{},{},{})={:.2}", c.ch, c.bbox.0, c.bbox.1, c.bbox.2, c.bbox.3, c.confidence))
+                .collect();
+            tracing::info!(
+                "[OCR] font={} {}x{} segs={} text={:?} conf={:.3} min_conf={:.2} chars=[{}]",
+                font_name,
+                rw,
+                rh,
+                segments.len(),
+                text,
+                confidence,
+                self.min_confidence,
+                detail.join(", ")
+            );
+        }
+
         Ok(OcrResult {
             text,
             confidence,

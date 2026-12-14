@@ -25,11 +25,16 @@ pub fn section_card(
         .inner_margin(Margin::symmetric(16.0, 14.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if !icon.is_empty() {
                     ui.label(RichText::new(icon).size(16.0).color(ACCENT_HOVER));
                 }
-                ui.label(RichText::new(title).size(15.5).strong().color(TEXT_PRIMARY));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title).size(15.5).strong().color(TEXT_PRIMARY),
+                    )
+                    .wrap(),
+                );
             });
             if let Some(sub) = subtitle {
                 ui.add(

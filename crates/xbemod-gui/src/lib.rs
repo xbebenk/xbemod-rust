@@ -26,6 +26,8 @@ pub struct WindowState {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
 }
 
 impl WindowState {
@@ -45,6 +47,7 @@ impl WindowState {
             && (self.y - other.y).abs() < 1.0
             && (self.width - other.width).abs() < 1.0
             && (self.height - other.height).abs() < 1.0
+            && self.sidebar_collapsed == other.sidebar_collapsed
     }
 }
 

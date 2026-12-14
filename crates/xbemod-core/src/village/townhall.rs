@@ -2,7 +2,7 @@
 
 use crate::bot::Bot;
 use crate::helpers::pixels::draw_rect;
-use crate::screen::{capture_screen, detect_main_kind, detect_screen, MainKind, ScreenStep};
+use crate::screen::{capture_screen, check_main_screen, wait_main_screen_kind, MainKind};
 use crate::village::scenery::{is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
@@ -409,14 +409,23 @@ pub async fn detect_own_th_level_with_probe(
     bot: &mut Bot,
     save_debug: bool,
 ) -> Result<ThProbeOutcome> {
-    let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let mut img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     let analyzer = ColorAnalyzer::new();
-    let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
-    if step != ScreenStep::MainScreen {
-        tracing::warn!("detect_own_th_level: butuh MainScreen, terbaca {:?}", step);
-        return Ok(ThProbeOutcome::default());
-    }
-    let kind = detect_main_kind(&analyzer, &img, &bot.screen_cfg);
+    let kind = match check_main_screen(&analyzer, &img, &bot.screen_cfg) {
+        Some(k) => k,
+        None => {
+            let k = wait_main_screen_kind(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.screen_cfg,
+                std::time::Duration::from_secs(20),
+            )
+            .await?;
+            img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            k
+        }
+    };
     if kind != MainKind::Normal {
         tracing::warn!(
             "detect_own_th_level: butuh MainKind::Normal, terbaca {:?}",

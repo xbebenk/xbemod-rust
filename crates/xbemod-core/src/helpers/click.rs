@@ -39,12 +39,19 @@ pub async fn wait_ms(ms: u64) {
     let _ = crate::control::sleep_control(Duration::from_millis(ms)).await;
 }
 
-/// Tap at specific coordinates via emulator with standard delay (cooperative with Pause/Stop).
-pub async fn tap(emulator: &dyn EmulatorControl, x: i32, y: i32) -> Result<()> {
+async fn tap_inner(emulator: &dyn EmulatorControl, x: i32, y: i32) -> Result<()> {
     crate::control::check_control().await?;
     emulator.tap(x, y).await?;
     crate::control::sleep_control(Duration::from_millis(TAP_DELAY_MS)).await?;
     Ok(())
+}
+
+/// Tap at specific coordinates via emulator with standard delay (cooperative with Pause/Stop).
+pub async fn tap(emulator: &dyn EmulatorControl, x: i32, y: i32) -> Result<()> {
+    if xbemod_common::debug_flags().is_click() {
+        tracing::info!("[CLICK] tap ({}, {}) delay={}ms", x, y, TAP_DELAY_MS);
+    }
+    tap_inner(emulator, x, y).await
 }
 
 /// Tap at specific coordinates `count` times with an optional log message.
@@ -57,9 +64,11 @@ pub async fn click(
 ) -> Result<()> {
     if !message.is_empty() {
         tracing::info!("click ({}, {}) x{}: {}", x, y, count, message);
+    } else if xbemod_common::debug_flags().is_click() {
+        tracing::info!("[CLICK] click ({}, {}) x{}", x, y, count);
     }
     for _ in 0..count {
-        tap(emulator, x, y).await?;
+        tap_inner(emulator, x, y).await?;
     }
     Ok(())
 }
@@ -68,25 +77,36 @@ pub async fn click(
 #[inline]
 pub async fn tap_rect_center(emulator: &dyn EmulatorControl, rect: Rect) -> Result<()> {
     let (cx, cy) = rect_center(rect);
-    tap(emulator, cx, cy).await
+    if xbemod_common::debug_flags().is_click() {
+        tracing::info!(
+            "[CLICK] tap_rect_center ({}, {}) in rect ({},{},{},{})",
+            cx, cy, rect.0, rect.1, rect.2, rect.3
+        );
+    }
+    tap_inner(emulator, cx, cy).await
 }
 
 /// Tap at random point within a rectangle `(x, y, w, h)`.
 pub async fn tap_rect_random(emulator: &dyn EmulatorControl, rect: Rect) -> Result<()> {
     let (x, y, w, h) = rect;
     if w == 0 || h == 0 {
-        return tap(emulator, x, y).await;
+        if xbemod_common::debug_flags().is_click() {
+            tracing::info!("[CLICK] tap_rect_random ({}, {}) [point]", x, y);
+        }
+        return tap_inner(emulator, x, y).await;
     }
     let s1 = next_random_u64();
     let rx = x + (s1 % w as u64) as i32;
     let s2 = next_random_u64();
     let ry = y + (s2 % h as u64) as i32;
 
-    tracing::info!(
-        "tap_rect_random: klik ({}, {}) di dalam rect ({}, {}, {}, {})",
-        rx, ry, x, y, w, h
-    );
-    tap(emulator, rx, ry).await
+    if xbemod_common::debug_flags().is_click() {
+        tracing::info!(
+            "[CLICK] tap_rect_random ({}, {}) in rect ({},{},{},{})",
+            rx, ry, x, y, w, h
+        );
+    }
+    tap_inner(emulator, rx, ry).await
 }
 
 /// Dismiss dialog/popup dengan mengetuk area `rect` (domain-agnostic).
@@ -104,10 +124,12 @@ pub async fn click_drag(
     ey: i32,
     stop_delay_ms: u32,
 ) {
-    tracing::debug!(
-        "click_drag: game ({},{})->({},{}) stop_delay={}ms",
-        sx, sy, ex, ey, stop_delay_ms
-    );
+    if xbemod_common::debug_flags().is_click() {
+        tracing::info!(
+            "[CLICK] click_drag ({},{})->({},{}) stop_delay={}ms",
+            sx, sy, ex, ey, stop_delay_ms
+        );
+    }
     if let Err(e) = bot.emulator.swipe(sx, sy, ex, ey, stop_delay_ms).await {
         tracing::warn!("click_drag: gagal: {}", e);
     }
@@ -126,12 +148,18 @@ pub async fn random_center_drag(
     let sx = (cx + rand_range(-100, 100)).clamp(0, sw as i32 - 1);
     let sy = (cy + rand_range(-100, 100)).clamp(0, sh as i32 - 1);
 
-    tracing::debug!(
-        "random_center_drag: game start=({},{}) delta=({},{})",
-        sx, sy, dx, dy
-    );
+    if xbemod_common::debug_flags().is_click() {
+        tracing::info!(
+            "[CLICK] random_center_drag start=({},{}) delta=({},{})",
+            sx, sy, dx, dy
+        );
+    }
     match emulator.swipe(sx, sy, sx + dx, sy + dy, 1000).await {
-        Ok(()) => tracing::info!("run_drag: drag selesai (start={},{})", sx, sy),
+        Ok(()) => {
+            if xbemod_common::debug_flags().is_click() {
+                tracing::info!("[CLICK] random_center_drag selesai (start={},{})", sx, sy);
+            }
+        }
         Err(e) => tracing::warn!("run_drag: gagal: {}", e),
     }
 }

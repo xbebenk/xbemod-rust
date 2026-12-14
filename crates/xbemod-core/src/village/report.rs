@@ -548,6 +548,17 @@ mod tests {
         for p in &scfg.main {
             img.put_pixel(p.x, p.y, p.color);
         }
+        if scfg.main_top_right.is_calibrated() {
+            img.put_pixel(scfg.main_top_right.x, scfg.main_top_right.y, scfg.main_top_right.color);
+        }
+        if scfg.main_bottom_right.is_calibrated() {
+            img.put_pixel(scfg.main_bottom_right.x, scfg.main_bottom_right.y, scfg.main_bottom_right.color);
+        }
+        for p in &scfg.main_village_attack {
+            if p.is_calibrated() {
+                img.put_pixel(p.x, p.y, p.color);
+            }
+        }
         img.put_pixel(scfg.main_mode.x, scfg.main_mode.y, scfg.main_mode.color);
         if let Some(hd) = vcfg.has_dark {
             img.put_pixel(hd.x, hd.y, hd.color);

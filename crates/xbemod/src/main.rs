@@ -1,4 +1,4 @@
-﻿//! xbeMod - CoC main binary.
+//! xbeMod - CoC main binary.
 //!
 //! Usage:
 //!   xbemod list-instances
@@ -279,10 +279,62 @@ fn main() -> Result<()> {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct LocalTimer;
+    impl tracing_subscriber::fmt::time::FormatTime for LocalTimer {
+        fn format_time(
+            &self,
+            w: &mut tracing_subscriber::fmt::format::Writer<'_>,
+        ) -> std::fmt::Result {
+            #[cfg(windows)]
+            {
+                #[repr(C)]
+                struct SysTime {
+                    year: u16,
+                    month: u16,
+                    day_of_week: u16,
+                    day: u16,
+                    hour: u16,
+                    minute: u16,
+                    second: u16,
+                    milliseconds: u16,
+                }
+                extern "system" {
+                    fn GetLocalTime(st: *mut SysTime);
+                }
+                let mut st = SysTime {
+                    year: 0,
+                    month: 0,
+                    day_of_week: 0,
+                    day: 0,
+                    hour: 0,
+                    minute: 0,
+                    second: 0,
+                    milliseconds: 0,
+                };
+                unsafe { GetLocalTime(&mut st) };
+                write!(
+                    w,
+                    "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+                    st.year, st.month, st.day, st.hour, st.minute, st.second, st.milliseconds
+                )
+            }
+            #[cfg(not(windows))]
+            {
+                tracing_subscriber::fmt::time::SystemTime.format_time(w)
+            }
+        }
+    }
+
     tracing_subscriber::registry()
         .with(filter_layer)
-        .with(fmt::layer().with_writer(io::stdout))
-        .with(fmt::layer().with_writer(file_appender).with_ansi(false))
+        .with(fmt::layer().with_timer(LocalTimer).with_writer(io::stdout))
+        .with(
+            fmt::layer()
+                .with_timer(LocalTimer)
+                .with_writer(file_appender)
+                .with_ansi(false),
+        )
         .with(GuiLogLayer)
         .init();
 

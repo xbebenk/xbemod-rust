@@ -17,9 +17,10 @@ pub mod vision_test;
 pub use attack::{AccountLootTotals, AttackReportEntry, SessionLootReport};
 pub use bot::{Bot, BotTelemetry, GameState, RunState};
 pub use screen::{
-    classify_problem_kind, crop_problem_image, detect_screen, dismiss_screen_step,
-    dismiss_screen_step_with_image, inspect_screen, wait_main_screen, CoCScreenConfig, MainKind,
-    ProblemClassification, ProblemKind, ScreenStep,
+    check_main_screen, check_obstacles, check_screen, classify_problem_kind, crop_problem_image, is_obstacle_stuck_xbemod_error,
+    detect_screen, dismiss_screen_step, dismiss_screen_step_with_image, inspect_screen,
+    wait_main_screen, wait_main_screen_kind, CoCScreenConfig, MainKind, ProblemClassification,
+    ProblemKind, ScreenCheck, ScreenStep,
 };
 pub use state::BotState;
 

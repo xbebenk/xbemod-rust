@@ -469,6 +469,7 @@ pub fn matches_search_filters(loot: &LootInfo, filters: &SearchFilters) -> bool 
     }
     loot.gold >= filters.min_gold
         && loot.elixir >= filters.min_elixir
+        && loot.gold.saturating_add(loot.elixir) >= filters.min_gold_plus_elixir
         && loot.dark >= filters.min_dark_elixir
 }
 
@@ -713,9 +714,10 @@ pub async fn run_village_search(bot: &mut Bot) -> Result<SearchOutcome> {
     let filters = &bot.config.search.filters;
     tracing::info!("=======================================================");
     tracing::info!(
-        "Aim: [G]:{:>7} [E]:{:>7} [D]:{:>5} (Max: {}) for: {}",
+        "Aim: [G]:{:>7} [E]:{:>7} [G+E]:{:>7} [D]:{:>5} (Max: {}) for: {}",
         filters.min_gold,
         filters.min_elixir,
+        filters.min_gold_plus_elixir,
         filters.min_dark_elixir,
         max_searches,
         bot.config.attack.strategy
@@ -862,5 +864,36 @@ mod tests {
         assert_eq!(iso.get_pixel(4, 7).0[0], 255);
         assert_eq!(iso.get_pixel(14, 7).0[0], 0);
         assert_eq!(iso.get_pixel(22, 2).0[0], 0);
+    }
+}
+
+#[cfg(test)]
+mod filter_sum_tests {
+    use super::*;
+
+    #[test]
+    fn gold_plus_elixir_filter_works() {
+        let loot = LootInfo {
+            gold: 900_000,
+            elixir: 650_000,
+            dark: 5_000,
+            ok: true,
+            ..Default::default()
+        };
+
+        let mut f = SearchFilters {
+            min_gold: 0,
+            min_elixir: 0,
+            min_gold_plus_elixir: 1_500_000,
+            min_dark_elixir: 0,
+        };
+        assert!(matches_search_filters(&loot, &f));
+
+        f.min_gold_plus_elixir = 1_600_000;
+        assert!(!matches_search_filters(&loot, &f));
+
+        f.min_gold_plus_elixir = 1_500_000;
+        f.min_elixir = 700_000;
+        assert!(!matches_search_filters(&loot, &f));
     }
 }

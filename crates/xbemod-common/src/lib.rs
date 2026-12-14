@@ -6,10 +6,12 @@
 //#![warn(missing_docs)]
 
 pub mod config;
+pub mod debug;
 pub mod error;
 pub mod profile;
 
 pub use config::*;
+pub use debug::*;
 pub use error::*;
 pub use profile::*;
 

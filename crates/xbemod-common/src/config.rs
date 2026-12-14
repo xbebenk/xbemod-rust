@@ -364,6 +364,7 @@ impl Default for SearchConfig {
 pub struct SearchFilters {
     pub min_gold: u64,
     pub min_elixir: u64,
+    pub min_gold_plus_elixir: u64,
     pub min_dark_elixir: u64,
 }
 
@@ -372,6 +373,7 @@ impl Default for SearchFilters {
         Self {
             min_gold: 100_000,
             min_elixir: 100_000,
+            min_gold_plus_elixir: 0,
             min_dark_elixir: 0,
         }
     }

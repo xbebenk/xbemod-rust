@@ -3,7 +3,7 @@
 //! Orchestrates the main loop using VisionSystem + EmulatorControl.
 
 use crate::auto_upgrade::runner::run_auto_upgrade;
-use crate::screen::{wait_main_screen, CoCScreenConfig};
+use crate::screen::{check_main_screen, wait_main_screen_kind, CoCScreenConfig, MainKind};
 use crate::state::BotState;
 use crate::village::collect_resources;
 use crate::village::report::{
@@ -25,6 +25,7 @@ use std::collections::HashMap;
 struct AccountState {
     last_attack: Option<Instant>,
     last_collect: Option<Instant>,
+    last_achievements_check: Option<Instant>,
     last_upgrade_check: Option<Instant>,
     last_request: Option<Instant>,
     last_donate: Option<Instant>,
@@ -104,6 +105,7 @@ pub struct Bot {
     /// Cooldown trackers for periodic village tasks.
     pub last_attack: Option<Instant>,
     pub last_collect: Option<Instant>,
+    pub last_achievements_check: Option<Instant>,
     pub last_upgrade_check: Option<Instant>,
     pub last_request: Option<Instant>,
     pub last_donate: Option<Instant>,
@@ -119,6 +121,7 @@ pub struct Bot {
     account_timers: HashMap<u32, AccountState>,
     just_switched_account: bool,
     pending_start_account: Option<u32>,
+    pending_switch_target: Option<(u32, usize)>,
     pub session_started: Instant,
     pub attack_report: crate::attack::report::SessionLootReport,
     pub last_village_report: Option<crate::village::report::VillageReport>,
@@ -280,6 +283,7 @@ impl Bot {
             needs_converge: true,
             last_attack: None,
             last_collect: None,
+            last_achievements_check: None,
             last_upgrade_check: None,
             last_request: None,
             last_donate: None,
@@ -294,6 +298,7 @@ impl Bot {
             account_timers: HashMap::new(),
             just_switched_account: false,
             pending_start_account,
+            pending_switch_target: None,
             session_started: Instant::now(),
             attack_report: crate::attack::report::SessionLootReport::default(),
             last_village_report: None,
@@ -334,7 +339,7 @@ impl Bot {
 
         let emu = &*self.emulator;
         let cap = &mut *self.capture;
-        wait_main_screen(
+        wait_main_screen_kind(
             emu,
             cap,
             &self.screenshot_path,
@@ -347,11 +352,9 @@ impl Bot {
         Ok(())
     }
 
-    /// Wait for main screen with 2-tier freeze recovery if `wait_main_screen` times out:
-    /// 1) Force-stop & relaunch the game app.
-    /// 2) If still stuck, trigger full `emulator.relaunch()` and retry.
-    async fn recover_main_screen(&mut self, timeout: Duration) -> Result<()> {
-        let first = wait_main_screen(
+    /// Wait for main screen (`MainKind`) with 2-tier freeze recovery if `wait_main_screen_kind` times out.
+    async fn recover_main_screen_kind(&mut self, timeout: Duration) -> Result<MainKind> {
+        let first = wait_main_screen_kind(
             &*self.emulator,
             &mut *self.capture,
             &self.screenshot_path,
@@ -361,10 +364,11 @@ impl Bot {
         .await;
 
         let err = match first {
-            Ok(()) => return Ok(()),
+            Ok(kind) => return Ok(kind),
             Err(e) => {
                 if crate::control::is_stopped_xbemod_error(&e)
                     || matches!(e, xbemod_common::XbeModError::UpdateRequired)
+                    || crate::screen::is_obstacle_stuck_xbemod_error(&e)
                     || self.run_state() == RunState::Stopped
                 {
                     return Err(e.into());
@@ -387,7 +391,7 @@ impl Bot {
                 crate::control::sleep_control(Duration::from_secs(3)).await?;
                 self.needs_converge = true;
                 self.village_diamond = None;
-                match wait_main_screen(
+                match wait_main_screen_kind(
                     &*self.emulator,
                     &mut *self.capture,
                     &self.screenshot_path,
@@ -396,7 +400,7 @@ impl Bot {
                 )
                 .await
                 {
-                    Ok(()) => return Ok(()),
+                    Ok(kind) => return Ok(kind),
                     Err(e2) => {
                         if crate::control::is_stopped_xbemod_error(&e2)
                             || matches!(e2, xbemod_common::XbeModError::UpdateRequired)
@@ -425,7 +429,7 @@ impl Bot {
             }
         }
 
-        wait_main_screen(
+        let kind = wait_main_screen_kind(
             &*self.emulator,
             &mut *self.capture,
             &self.screenshot_path,
@@ -433,7 +437,46 @@ impl Bot {
             timeout,
         )
         .await?;
+        Ok(kind)
+    }
+
+    async fn recover_main_screen(&mut self, timeout: Duration) -> Result<()> {
+        self.recover_main_screen_kind(timeout).await.map(|_| ())
+    }
+
+    /// Ensure the game is specifically on Main Village (`MainKind::Normal`).
+    async fn ensure_main_village(&mut self, timeout: Duration) -> Result<()> {
+        let kind = self.recover_main_screen_kind(timeout).await?;
+        if kind == MainKind::Builder {
+            tracing::warn!("Bot berada di Builder Base padahal butuh Main Village!");
+            if self.screen_cfg.builder_boat_to_main != (0, 0, 0, 0) {
+                tracing::info!("Mengetuk Boat untuk kembali ke Main Village...");
+                crate::helpers::click::tap_rect_random(
+                    &*self.emulator,
+                    self.screen_cfg.builder_boat_to_main,
+                )
+                .await?;
+                crate::control::sleep_control(Duration::from_secs(2)).await?;
+                let _ = self.recover_main_screen_kind(timeout).await?;
+                self.needs_converge = true;
+                self.village_diamond = None;
+            }
+        }
         Ok(())
+    }
+
+    async fn is_on_main_village_now(&mut self) -> bool {
+        if let Ok(img) = crate::screen::capture_screen(
+            &*self.emulator,
+            &mut *self.capture,
+            &self.screenshot_path,
+        )
+        .await
+        {
+            let analyzer = xbemod_vision::ColorAnalyzer::new();
+            return check_main_screen(&analyzer, &img, &self.screen_cfg) == Some(MainKind::Normal);
+        }
+        false
     }
 
     pub(crate) fn record_village_report(&mut self, report: crate::village::report::VillageReport) {
@@ -564,7 +607,9 @@ impl Bot {
     /// (if halted & builder ready -> Auto-Upgrade -> VillageReport & check halt -> Converge zoom).
     async fn first_check_routine(&mut self) -> Result<(bool, bool, Option<bool>)> {
         self.set_telemetry_step("FirstCheck: MainScreen & converge");
-        self.recover_main_screen(Duration::from_secs(120)).await?;
+        if !self.is_on_main_village_now().await {
+            self.ensure_main_village(Duration::from_secs(120)).await?;
+        }
         if let Some(cont) = self.check_abort() {
             return Ok((false, false, Some(cont)));
         }
@@ -576,7 +621,7 @@ impl Bot {
         self.set_telemetry_step("FirstCheck: VillageReport & TH");
         if let Err(e) = crate::village::townhall::detect_own_th_level(
             self,
-            self.config.advanced.debug_images,
+            xbemod_common::save_debug_images(self.config.advanced.debug_images),
         )
         .await
         {
@@ -643,6 +688,11 @@ impl Bot {
             if !halted {
                 tracing::info!("FirstCheck: resource berkurang setelah Auto-Upgrade; lanjut normal!");
             }
+        }
+
+        if report.ok && !can_try_upgrade {
+            // Sudah dibaca dan memang tidak ada builder/module upgrade yang eligible pada iterasi ini.
+            self.last_upgrade_check = Some(Instant::now());
         }
 
         if halted {
@@ -772,7 +822,9 @@ impl Bot {
         if !self.config.village.achievements {
             return Ok(());
         }
-        tracing::debug!("check_achievements: belum diimplementasikan (skip)");
+        self.set_telemetry_step("Checking Achievements");
+        crate::village::achievements::check_achievements_if_badge(self).await?;
+        self.last_achievements_check = Some(Instant::now());
         Ok(())
     }
 
@@ -853,7 +905,6 @@ impl Bot {
             let next_cursor = self.account_cursor % self.switch_accounts.len();
             let next_account = self.switch_accounts[next_cursor];
             let prev = excluded_account_id.unwrap_or(next_account);
-            self.set_telemetry_step(&format!("Switching to slot #{}", next_account));
             tracing::info!(
                 "Rotasi akun (slot #{} dikeluarkan) -> slot #{} ({}/{})",
                 prev,
@@ -861,58 +912,11 @@ impl Bot {
                 next_cursor + 1,
                 self.switch_accounts.len()
             );
-            crate::village::switch_account(self, next_account).await?;
-
-            self.account_cursor = next_cursor;
-            let next_state = self
-                .account_timers
-                .get(&next_account)
-                .cloned()
-                .unwrap_or_default();
-            self.last_attack = next_state.last_attack;
-            self.last_collect = next_state.last_collect;
-            self.last_upgrade_check = next_state.last_upgrade_check;
-            self.last_request = next_state.last_request;
-            self.last_donate = next_state.last_donate;
-            self.last_donate_empty = next_state.last_donate_empty;
-            *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
-            self.last_village_report = next_state.village_report;
-            if let Ok(mut t) = self.telemetry.lock() {
-                t.village_report = self.last_village_report.clone();
-            }
-            self.sync_account_th_to_runtime(next_state.detected_th_level);
-
-            self.visit_attacks_done = 0;
-            self.needs_converge = true;
-            self.village_diamond = None;
-            self.just_switched_account = true;
-
-            if let Some(cont) = self.check_abort() {
-                return Ok(Some(cont));
-            }
+            return self.apply_switch_to_account(next_account, next_cursor, None).await;
         } else if self.switch_accounts.len() > 1 {
             let current_account = self.switch_accounts[self.account_cursor];
             let next_cursor = (self.account_cursor + 1) % self.switch_accounts.len();
             let next_account = self.switch_accounts[next_cursor];
-
-            let cur_th = (self.auto_upgrade_config.town_hall_level > 0)
-                .then_some(self.auto_upgrade_config.town_hall_level);
-            self.account_timers.insert(
-                current_account,
-                AccountState {
-                    last_attack: self.last_attack,
-                    last_collect: self.last_collect,
-                    last_upgrade_check: self.last_upgrade_check,
-                    last_request: self.last_request,
-                    last_donate: self.last_donate,
-                    last_donate_empty: self.last_donate_empty,
-                    upgrade_session: self.auto_upgrade_session.borrow().clone(),
-                    village_report: self.last_village_report.clone(),
-                    detected_th_level: cur_th,
-                },
-            );
-
-            self.set_telemetry_step(&format!("Switching to slot #{}", next_account));
             tracing::info!(
                 "Rotasi akun: slot #{} ({}/{}) -> slot #{} ({}/{})",
                 current_account,
@@ -922,37 +926,73 @@ impl Bot {
                 next_cursor + 1,
                 self.switch_accounts.len()
             );
-            crate::village::switch_account(self, next_account).await?;
-
-            self.account_cursor = next_cursor;
-            let next_state = self
-                .account_timers
-                .get(&next_account)
-                .cloned()
-                .unwrap_or_default();
-            self.last_attack = next_state.last_attack;
-            self.last_collect = next_state.last_collect;
-            self.last_upgrade_check = next_state.last_upgrade_check;
-            self.last_request = next_state.last_request;
-            self.last_donate = next_state.last_donate;
-            self.last_donate_empty = next_state.last_donate_empty;
-            *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
-            self.last_village_report = next_state.village_report;
-            if let Ok(mut t) = self.telemetry.lock() {
-                t.village_report = self.last_village_report.clone();
-            }
-            self.sync_account_th_to_runtime(next_state.detected_th_level);
-
-            self.visit_attacks_done = 0;
-            self.needs_converge = true;
-            self.village_diamond = None;
-            self.just_switched_account = true;
-
-            if let Some(cont) = self.check_abort() {
-                return Ok(Some(cont));
-            }
+            return self
+                .apply_switch_to_account(next_account, next_cursor, Some(current_account))
+                .await;
         }
 
+        Ok(None)
+    }
+
+    async fn apply_switch_to_account(
+        &mut self,
+        next_account: u32,
+        next_cursor: usize,
+        save_current_slot: Option<u32>,
+    ) -> Result<Option<bool>> {
+        if let Some(current_account) = save_current_slot {
+            let cur_th = (self.auto_upgrade_config.town_hall_level > 0)
+                .then_some(self.auto_upgrade_config.town_hall_level);
+            self.account_timers.insert(
+                current_account,
+                AccountState {
+                    last_attack: self.last_attack,
+                    last_collect: self.last_collect,
+                    last_achievements_check: self.last_achievements_check,
+                    last_upgrade_check: self.last_upgrade_check,
+                    last_request: self.last_request,
+                    last_donate: self.last_donate,
+                    last_donate_empty: self.last_donate_empty,
+                    upgrade_session: self.auto_upgrade_session.borrow().clone(),
+                    village_report: self.last_village_report.clone(),
+                    detected_th_level: cur_th,
+                },
+            );
+        }
+
+        self.pending_switch_target = Some((next_account, next_cursor));
+        self.set_telemetry_step(&format!("Switching to slot #{}", next_account));
+        crate::village::switch_account(self, next_account).await?;
+        self.pending_switch_target = None;
+
+        self.account_cursor = next_cursor;
+        let next_state = self
+            .account_timers
+            .get(&next_account)
+            .cloned()
+            .unwrap_or_default();
+        self.last_attack = next_state.last_attack;
+        self.last_collect = next_state.last_collect;
+        self.last_achievements_check = next_state.last_achievements_check;
+        self.last_upgrade_check = next_state.last_upgrade_check;
+        self.last_request = next_state.last_request;
+        self.last_donate = next_state.last_donate;
+        self.last_donate_empty = next_state.last_donate_empty;
+        *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
+        self.last_village_report = next_state.village_report;
+        if let Ok(mut t) = self.telemetry.lock() {
+            t.village_report = self.last_village_report.clone();
+        }
+        self.sync_account_th_to_runtime(next_state.detected_th_level);
+
+        self.visit_attacks_done = 0;
+        self.needs_converge = true;
+        self.village_diamond = None;
+        self.just_switched_account = true;
+
+        if let Some(cont) = self.check_abort() {
+            return Ok(Some(cont));
+        }
         Ok(None)
     }
 
@@ -1020,6 +1060,21 @@ impl Bot {
                         }
                         break;
                     }
+                    let is_obstacle_stuck = e.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<xbemod_common::XbeModError>()
+                            .map(crate::screen::is_obstacle_stuck_xbemod_error)
+                            .unwrap_or(false)
+                    });
+                    if is_obstacle_stuck {
+                        tracing::error!(
+                            "Bot dihentikan otomatis karena nyangkut obstacle/unknown: {e:#}"
+                        );
+                        if let Ok(mut ctrl) = self.control.lock() {
+                            *ctrl = RunState::Stopped;
+                        }
+                        break;
+                    }
                     tracing::error!("Error in main loop iteration: {e:#}");
                     self.just_switched_account = false;
                     self.sleep_responsive(Duration::from_secs(5)).await;
@@ -1059,12 +1114,27 @@ impl Bot {
             "screenshot_path belum diset pada Bot"
         );
 
-        // 2. Pastikan berada di main screen (menutup popup jika ada; recover jika freeze)
-        self.set_telemetry_step("Waiting main screen");
-        self.recover_main_screen(Duration::from_secs(120)).await?;
+        // 2. Pastikan berada di Main Village (menutup obstacles jika ada; recover jika freeze)
+        self.set_telemetry_step("Waiting main village");
+        self.ensure_main_village(Duration::from_secs(120)).await?;
         self.state = BotState::OnMainScreen;
         if let Some(cont) = self.check_abort() {
             return Ok(cont);
+        }
+
+        // 2.2. Jika switch akun di akhir putaran sebelumnya sempat gagal, selesaikan dulu (jangan attack ulang akun lama)
+        if let Some((target_acc, target_cursor)) = self.pending_switch_target {
+            tracing::warn!(
+                "Melanjutkan switch akun tertunda ke slot #{} sebelum memulai routine baru...",
+                target_acc
+            );
+            if let Some(cont) = self.apply_switch_to_account(target_acc, target_cursor, None).await? {
+                return Ok(cont);
+            }
+            self.ensure_main_village(Duration::from_secs(120)).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
         }
 
         // 2.5. Opsional: pindah ke akun awal pilihan user (`start_account`) saat bot baru start
@@ -1090,7 +1160,7 @@ impl Bot {
                 return Ok(cont);
             }
 
-            self.recover_main_screen(Duration::from_secs(120)).await?;
+            self.ensure_main_village(Duration::from_secs(120)).await?;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
             }

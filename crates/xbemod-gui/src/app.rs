@@ -57,17 +57,53 @@ pub fn global_log_seq() -> u64 {
     GLOBAL_LOG_SEQ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+fn local_hms_now() -> String {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SysTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        extern "system" {
+            fn GetLocalTime(st: *mut SysTime);
+        }
+        let mut st = SysTime {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe { GetLocalTime(&mut st) };
+        format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second)
+    }
+    #[cfg(not(windows))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| {
+                let s = d.as_secs() % 86400;
+                format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+            })
+            .unwrap_or_else(|_| "??:??:??".to_string())
+    }
+}
+
 /// Append a log entry into the global GUI log buffer (capped at 1000 entries).
 pub fn push_global_log(level: &str, message: &str) {
     let buf_arc = global_log_buffer();
     let mut buffer = buf_arc.lock().unwrap();
-    let time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| {
-            let s = d.as_secs() % 86400;
-            format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
-        })
-        .unwrap_or_else(|_| "??:??:??".to_string());
+    let time = local_hms_now();
     buffer.push(LogEntry {
         level: level.to_string(),
         message: message.to_string(),
@@ -281,6 +317,8 @@ pub struct ConfigApp {
     last_attack_report: Option<xbemod_core::SessionLootReport>,
     last_village_report: Option<xbemod_core::village::report::VillageReport>,
     last_session_elapsed_secs: u64,
+    last_active_account: Option<u32>,
+    last_run_was_single_account: bool,
     attack_report_filter_account: Option<u32>,
     rt: tokio::runtime::Runtime,
 }
@@ -421,7 +459,9 @@ impl ConfigApp {
             tray,
             emu,
             bot_control: None,
-            sidebar_collapsed: false,
+            sidebar_collapsed: crate::load_window_state()
+                .map(|ws| ws.sidebar_collapsed)
+                .unwrap_or(false),
             log_collapsed: false,
             log_filter: String::new(),
             log_show_info: true,
@@ -469,6 +509,8 @@ impl ConfigApp {
             last_attack_report: None,
             last_village_report: None,
             last_session_elapsed_secs: 0,
+            last_active_account: None,
+            last_run_was_single_account: false,
             attack_report_filter_account: None,
             rt: tokio::runtime::Runtime::new().expect("failed to build tokio runtime"),
         }
@@ -489,13 +531,7 @@ impl ConfigApp {
             return;
         }
         let mut buffer = self.log_buffer.lock().unwrap();
-        let time = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| {
-                let s = d.as_secs() % 86400;
-                format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
-            })
-            .unwrap_or_else(|_| "??:??:??".to_string());
+        let time = local_hms_now();
         buffer.push(LogEntry {
             level: level.to_string(),
             message: message.to_string(),
@@ -936,6 +972,10 @@ impl eframe::App for ConfigApp {
                             .clicked()
                         {
                             self.sidebar_collapsed = false;
+                            if let Some(ws) = &mut self.last_window_state {
+                                ws.sidebar_collapsed = false;
+                            }
+                            self.window_state_dirty = true;
                         }
                     });
                 } else {
@@ -967,6 +1007,10 @@ impl eframe::App for ConfigApp {
                                 .clicked()
                             {
                                 self.sidebar_collapsed = true;
+                                if let Some(ws) = &mut self.last_window_state {
+                                    ws.sidebar_collapsed = true;
+                                }
+                                self.window_state_dirty = true;
                             }
                         });
                     });
@@ -1415,6 +1459,7 @@ impl ConfigApp {
             y: outer.min.y,
             width: inner.width(),
             height: inner.height(),
+            sidebar_collapsed: self.sidebar_collapsed,
         };
         if !state.is_valid_to_save() {
             return;
@@ -1441,7 +1486,8 @@ impl ConfigApp {
 
     fn flush_window_state(&mut self) {
         if self.window_state_dirty {
-            if let Some(ws) = &self.last_window_state {
+            if let Some(ws) = &mut self.last_window_state {
+                ws.sidebar_collapsed = self.sidebar_collapsed;
                 crate::save_window_state(ws);
             }
             self.window_state_dirty = false;
@@ -1514,6 +1560,17 @@ impl ConfigApp {
             ),
             None => (None, None, None),
         };
+        if let Some((Some(slot), _, _, _, _)) = &telemetry {
+            self.last_active_account = Some(*slot);
+            self.last_run_was_single_account = false;
+        } else if running && self.config.general.switch_accounts.is_empty() {
+            if let Some(slot) = self.config.general.start_account {
+                self.last_active_account = Some(slot);
+                self.last_run_was_single_account = false;
+            } else if self.last_active_account.is_none() {
+                self.last_run_was_single_account = true;
+            }
+        }
         if let Some(vr) = live_vr {
             self.last_village_report = Some(vr);
         }
@@ -1671,16 +1728,29 @@ impl ConfigApp {
                     None => "-".to_string(),
                 }
             };
+            let current_account_txt = if let Some(slot) = self.last_active_account {
+                self.config.general.account_label(slot)
+            } else if self.last_run_was_single_account {
+                "Single".to_string()
+            } else {
+                "-".to_string()
+            };
             let builders_txt = match &vr {
                 Some(r) if r.total_builders > 0 => format!("{}/{}", r.free_builders, r.total_builders),
                 _ => "-".to_string(),
             };
-            // Resource KPI strip (5 -> 3 -> 2 -> 1)
+            // Resource KPI strip (6 -> 3 -> 2 -> 1)
             widgets::responsive_kpi_strip(
                 ui,
-                130.0,
-                &[5, 3, 2, 1],
+                115.0,
+                &[6, 3, 2, 1],
                 &[
+                    widgets::KpiItem {
+                        icon: icons::USER,
+                        label: "Current Account",
+                        value: current_account_txt,
+                        accent: INFO,
+                    },
                     widgets::KpiItem {
                         icon: icons::HAMMER,
                         label: "Builders Free",
@@ -2109,6 +2179,34 @@ impl ConfigApp {
                                 },
                             );
                         }
+                        ui.add_space(8.0);
+                        if widgets::cta_button(ui, icons::SPARKLE, "Claim Achievements", ACCENT)
+                            .clicked()
+                        {
+                            s.add_log("INFO", "VillageActions: running Claim Achievements...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Claim Achievements...",
+                                |mut b| async move {
+                                    match xbemod_core::village::achievements::claim_achievements(&mut b).await {
+                                        Ok(n) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            status: format!("achievements: {} claimed", n),
+                                            log: Some(format!("VillageActions: achievements: {} claimed", n)),
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("achievements error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
                         if s.vision_pending {
                             ui.spinner();
                         }
@@ -2140,6 +2238,59 @@ impl ConfigApp {
                 }
             },
         );
+
+        ui.add_space(10.0);
+        self.card_with_icon(
+            ui,
+            icons::SLIDERS,
+            "Village Routines & Intervals",
+            Some("Automatic village chores and periodic loop timers"),
+            |s, ui| {
+                ui.add_enabled_ui(!s.running, |ui| {
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.collect_enabled,
+                        "Collect Resources (Gold / Elixir / Dark Elixir)",
+                    );
+                    ui.add_space(4.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.achievements,
+                        "Claim Achievements (auto-detect badge + clear friend notif)",
+                    );
+                    ui.add_space(10.0);
+
+                    egui::Grid::new("village_intervals_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Cycle Interval").color(TEXT_SECONDARY));
+                            ui.add(
+                                egui::DragValue::new(&mut s.config.village.cycle_interval_secs)
+                                    .range(5..=600)
+                                    .suffix(" s"),
+                            );
+                            ui.end_row();
+
+                            ui.label(RichText::new("Collect Interval").color(TEXT_SECONDARY));
+                            ui.add(
+                                egui::DragValue::new(&mut s.config.village.collect_interval_secs)
+                                    .range(30..=3600)
+                                    .suffix(" s"),
+                            );
+                            ui.end_row();
+
+                            ui.label(RichText::new("Upgrade Check Interval").color(TEXT_SECONDARY));
+                            ui.add(
+                                egui::DragValue::new(&mut s.config.village.upgrade_interval_secs)
+                                    .range(30..=3600)
+                                    .suffix(" s"),
+                            );
+                            ui.end_row();
+                        });
+                });
+            },
+        );
     }
 
     fn vision_tab(&mut self, ui: &mut egui::Ui) {
@@ -2167,6 +2318,53 @@ impl ConfigApp {
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             self.card_with_icon(
                 ui,
+                icons::BUG,
+                "Granular Debug Toggles",
+                Some("Filter log & debug overlay secara spesifik saat testing"),
+                |_s, ui| {
+                    let dbg = xbemod_common::debug_flags();
+                    let img_on = dbg.is_image();
+                    let px_on = dbg.is_pixel();
+                    let ocr_on = dbg.is_ocr();
+                    let clk_on = dbg.is_click();
+
+                    ui.horizontal_wrapped(|ui| {
+                        if widgets::subtab_pill(ui, "", "Image", img_on).clicked() {
+                            dbg.set_image(!img_on);
+                        }
+                        if widgets::subtab_pill(ui, "", "Pixel", px_on).clicked() {
+                            dbg.set_pixel(!px_on);
+                        }
+                        if widgets::subtab_pill(ui, "", "OCR", ocr_on).clicked() {
+                            dbg.set_ocr(!ocr_on);
+                        }
+                        if widgets::subtab_pill(ui, "", "Click", clk_on).clicked() {
+                            dbg.set_click(!clk_on);
+                        }
+                        ui.separator();
+                        if widgets::subtab_pill(ui, "", "All", img_on && px_on && ocr_on && clk_on)
+                            .clicked()
+                        {
+                            dbg.set_all(true);
+                        }
+                        if widgets::subtab_pill(ui, "", "Off", !dbg.any()).clicked() {
+                            dbg.set_all(false);
+                        }
+                    });
+                    if img_on {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Image Debug ON: overlay tersimpan di Logs/vision_debug/screen_check_latest.png (+ Logs/attack_crops/ & Logs/screen_crops/)")
+                                .size(11.5)
+                                .color(ACCENT),
+                        );
+                    }
+                },
+            );
+            ui.add_space(10.0);
+
+            self.card_with_icon(
+                ui,
                 icons::MONITOR,
                 "Screen Detection (screen.rs)",
                 Some("Detect active page, check pixel collisions, and test dismiss"),
@@ -2187,9 +2385,11 @@ impl ConfigApp {
                                         let (step, kind, matches) =
                                             xbemod_core::inspect_screen(&img, &b.screen_cfg);
                                         let base = if step == xbemod_core::ScreenStep::MainScreen {
-                                            format!("Detected: {:?} ({:?})", step, kind)
+                                            format!("MAIN SCREEN ({:?})", kind)
+                                        } else if step == xbemod_core::ScreenStep::Unknown {
+                                            "UNKNOWN (not MainScreen & no Obstacle matched)".to_string()
                                         } else {
-                                            format!("Detected: {:?}", step)
+                                            format!("OBSTACLE: {:?}", step)
                                         };
                                         let msg = if matches.len() > 1 {
                                             format!("{} | COLLISION matches={:?}", base, matches)
@@ -2302,10 +2502,14 @@ impl ConfigApp {
                             .rounding(Rounding::same(6.0))
                             .inner_margin(Margin::symmetric(10.0, 6.0))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&s.vision_screen_status)
-                                        .monospace()
-                                        .color(TEXT_PRIMARY),
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&s.vision_screen_status)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
                                 );
                             });
                     }
@@ -2424,7 +2628,7 @@ impl ConfigApp {
                         }
                     });
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Scenery:").color(TEXT_SECONDARY));
                         ui.add(
                             egui::TextEdit::singleline(&mut s.vision_scenery)
@@ -2653,10 +2857,14 @@ impl ConfigApp {
                             .rounding(Rounding::same(6.0))
                             .inner_margin(Margin::symmetric(10.0, 6.0))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&s.vision_status)
-                                        .monospace()
-                                        .color(TEXT_PRIMARY),
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&s.vision_status)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
                                 );
                             });
                     }
@@ -2865,10 +3073,14 @@ impl ConfigApp {
                             .rounding(Rounding::same(6.0))
                             .inner_margin(Margin::symmetric(10.0, 6.0))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&s.vision_attack_status)
-                                        .monospace()
-                                        .color(TEXT_PRIMARY),
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&s.vision_attack_status)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
                                 );
                             });
                     }
@@ -2964,10 +3176,14 @@ impl ConfigApp {
                             .rounding(Rounding::same(6.0))
                             .inner_margin(Margin::symmetric(10.0, 6.0))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&s.vision_upgrade_status)
-                                        .monospace()
-                                        .color(TEXT_PRIMARY),
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&s.vision_upgrade_status)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
                                 );
                             });
                     }
@@ -3140,10 +3356,14 @@ impl ConfigApp {
                             .rounding(Rounding::same(6.0))
                             .inner_margin(Margin::symmetric(10.0, 6.0))
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&s.vision_donate_status)
-                                        .monospace()
-                                        .color(TEXT_PRIMARY),
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&s.vision_donate_status)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
                                 );
                             });
                     }
@@ -3161,25 +3381,17 @@ impl ConfigApp {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Level:").size(12.5).color(TEXT_MUTED));
-                    let all_on = self.log_show_info
-                        && self.log_show_warn
-                        && self.log_show_error
-                        && self.log_show_debug;
-                    let none_on = !self.log_show_info
-                        && !self.log_show_warn
-                        && !self.log_show_error
-                        && !self.log_show_debug;
+                    let all_on = self.log_show_info && self.log_show_warn && self.log_show_error;
+                    let none_on = !self.log_show_info && !self.log_show_warn && !self.log_show_error;
                     if widgets::subtab_pill(ui, "", "All", all_on).clicked() {
                         self.log_show_info = true;
                         self.log_show_warn = true;
                         self.log_show_error = true;
-                        self.set_debug_log_enabled(true);
                     }
                     if widgets::subtab_pill(ui, "", "None", none_on).clicked() {
                         self.log_show_info = false;
                         self.log_show_warn = false;
                         self.log_show_error = false;
-                        self.set_debug_log_enabled(false);
                     }
                     if widgets::subtab_pill(ui, "", "INFO", self.log_show_info).clicked() {
                         self.log_show_info = !self.log_show_info;
@@ -3189,9 +3401,6 @@ impl ConfigApp {
                     }
                     if widgets::subtab_pill(ui, "", "ERROR", self.log_show_error).clicked() {
                         self.log_show_error = !self.log_show_error;
-                    }
-                    if widgets::subtab_pill(ui, "", "DEBUG", self.log_show_debug).clicked() {
-                        self.set_debug_log_enabled(!self.log_show_debug);
                     }
                     ui.separator();
                     if widgets::subtab_pill(ui, "", "Wrap", self.log_wrap).clicked() {
@@ -3960,6 +4169,8 @@ impl ConfigApp {
         self.last_attack_report = None;
         self.last_village_report = None;
         self.last_session_elapsed_secs = 0;
+        self.last_active_account = None;
+        self.last_run_was_single_account = false;
         self.paused = false;
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -4203,6 +4414,17 @@ impl ConfigApp {
                         if msg == "Bot stopped." || msg.starts_with("Error") {
                             if let Some(arc) = &self.bot_telemetry {
                                 if let Ok(t) = arc.lock() {
+                                    if let Some(slot) = t.active_account {
+                                        self.last_active_account = Some(slot);
+                                        self.last_run_was_single_account = false;
+                                    } else if self.config.general.switch_accounts.is_empty() {
+                                        if let Some(slot) = self.config.general.start_account {
+                                            self.last_active_account = Some(slot);
+                                            self.last_run_was_single_account = false;
+                                        } else if self.last_active_account.is_none() {
+                                            self.last_run_was_single_account = true;
+                                        }
+                                    }
                                     if t.attack_report.total_attacks > 0 {
                                         self.last_attack_report = Some(t.attack_report.clone());
                                         self.last_session_elapsed_secs = t.session_elapsed_secs;
@@ -4241,6 +4463,17 @@ impl ConfigApp {
                     self.paused = false;
                     if let Some(arc) = &self.bot_telemetry {
                         if let Ok(t) = arc.lock() {
+                            if let Some(slot) = t.active_account {
+                                self.last_active_account = Some(slot);
+                                self.last_run_was_single_account = false;
+                            } else if self.config.general.switch_accounts.is_empty() {
+                                if let Some(slot) = self.config.general.start_account {
+                                    self.last_active_account = Some(slot);
+                                    self.last_run_was_single_account = false;
+                                } else if self.last_active_account.is_none() {
+                                    self.last_run_was_single_account = true;
+                                }
+                            }
                             if t.attack_report.total_attacks > 0 {
                                 self.last_attack_report = Some(t.attack_report.clone());
                                 self.last_session_elapsed_secs = t.session_elapsed_secs;
@@ -4663,6 +4896,8 @@ mod tests {
             last_attack_report: None,
             last_village_report: None,
             last_session_elapsed_secs: 0,
+            last_active_account: None,
+            last_run_was_single_account: false,
             attack_report_filter_account: None,
             rt: tokio::runtime::Runtime::new().unwrap(),
         }
