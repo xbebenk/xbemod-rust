@@ -179,8 +179,10 @@ pub struct CoCScreenConfig {
     /// Rect/coord to close the Shop window.
     pub shop_window_close: Rect,
 
-    /// In-battle event 3-card choice popup (33% / 66% / 100% destruction).
+    /// In-battle event 3-card choice popup (33% / 66% mid-battle).
     pub battle_card_choice: [PixelPoint; 2],
+    /// 100% Victory event 3-card choice popup (ribbon pushed down below Victory banner).
+    pub battle_card_choice_victory: [PixelPoint; 2],
     /// Clickable rects for the 3 horizontal cards: [left, middle, right].
     pub battle_card_rects: [Rect; 3],
 
@@ -398,8 +400,12 @@ impl Default for CoCScreenConfig {
             shop_window_close: (1035, 45, 0, 0),
 
             battle_card_choice: [
-                PixelPoint::rgb(310, 120, 0x9F, 0x2C, 0x2C), // red left flag / pita
+                PixelPoint::rgb(310, 120, 0x9F, 0x2C, 0x2C), // red left flag / pita (mid-battle)
                 PixelPoint::rgb(645, 122, 0xFF, 0xFF, 0xCC), // yellow "Pick a reward!" char !
+            ],
+            battle_card_choice_victory: [
+                PixelPoint::rgb(645, 205, 0x94, 0x29, 0x29), // red ribbon right of text (100% Victory)
+                PixelPoint::rgb(540, 210, 0xEF, 0xEF, 0xBF), // yellow "Pick a reward!" text (100% Victory)
             ],
             battle_card_rects: [
                 (175, 245, 200, 300), // left card
@@ -967,6 +973,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "globalchat_drawer", &cfg.globalchat_drawer, cfg.tolerance);
     log_stage(analyzer, img, "chat_drawer", &cfg.chat_drawer, cfg.tolerance);
     log_stage(analyzer, img, "battle_card_choice", &cfg.battle_card_choice, cfg.tolerance);
+    log_stage(analyzer, img, "battle_card_victory", &cfg.battle_card_choice_victory, cfg.tolerance);
     log_stage(analyzer, img, "attack_page", &cfg.attack_page, cfg.tolerance);
     log_stage(analyzer, img, "main", &cfg.main, cfg.tolerance);
     log_stage(analyzer, img, "mode", &[cfg.main_mode, cfg.builder_mode], cfg.tolerance);
@@ -1476,9 +1483,34 @@ pub fn is_shop_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     all_match(analyzer, img, &cfg.shop_window, cfg.tolerance)
 }
 
-/// In-battle event 3-card choice popup open.
+/// In-battle / Victory event 3-card choice popup open.
 pub fn is_battle_card_choice(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.battle_card_choice, cfg.tolerance)
+        || all_match(analyzer, img, &cfg.battle_card_choice_victory, cfg.tolerance)
+}
+
+/// Detect whether card `rect` shows a red `"Full!"` ribbon at its top-left corner.
+fn is_battle_card_full(img: &Image, rect: Rect, victory_variant: bool) -> bool {
+    let (rx, ry, _, _) = rect;
+    let (iw, ih) = img.dimensions();
+    let x0 = (rx - 20).max(0) as u32;
+    let x1 = (rx + 90).min(iw as i32).max(0) as u32;
+    let (y_top, y_bot) = if victory_variant { (275, 325) } else { (190, 245) };
+    let y0 = y_top.max(0) as u32;
+    let y1 = y_bot.min(ih as i32).max(0) as u32;
+    let mut red_px = 0usize;
+    for y in (y0..y1).step_by(2) {
+        for x in (x0..x1).step_by(2) {
+            let p = img.get_pixel(x, y).0;
+            if p[0] >= 140 && p[1] <= 65 && p[2] <= 65 {
+                red_px += 1;
+                if red_px >= 12 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Live attack / scouting page open.
@@ -1787,19 +1819,59 @@ pub async fn dismiss_screen_step_with_image(
             tap_if_calibrated(emulator, "Chat drawer", cfg.chat_drawer_close).await
         }
         ScreenStep::BattleCardChoice => {
-            let valid: Vec<Rect> = cfg
+            let all_valid: Vec<(usize, Rect)> = cfg
                 .battle_card_rects
                 .iter()
                 .copied()
-                .filter(|&r| r != (0, 0, 0, 0))
+                .enumerate()
+                .filter(|&(_, r)| r != (0, 0, 0, 0))
                 .collect();
-            if valid.is_empty() {
+            if all_valid.is_empty() {
                 tracing::warn!("BattleCardChoice: belum ada battle_card_rects yang dikalibrasi");
                 Ok(false)
+            } else if let Some(frame) = img {
+                let analyzer = ColorAnalyzer::new();
+                let victory_variant =
+                    all_match(&analyzer, frame, &cfg.battle_card_choice_victory, cfg.tolerance);
+                let mut open_cards: Vec<(usize, Rect)> = Vec::with_capacity(all_valid.len());
+                let mut full_indices: Vec<usize> = Vec::new();
+                for (slot_idx, rect) in &all_valid {
+                    if is_battle_card_full(frame, *rect, victory_variant) {
+                        full_indices.push(*slot_idx);
+                    } else {
+                        open_cards.push((*slot_idx, *rect));
+                    }
+                }
+                if !full_indices.is_empty() {
+                    tracing::info!(
+                        "BattleCardChoice: skip kartu Full! {:?} (victory={})",
+                        full_indices,
+                        victory_variant
+                    );
+                }
+                if open_cards.is_empty() {
+                    tracing::warn!(
+                        "BattleCardChoice: semua kartu ({}) bertanda Full!; menunggu auto-timeout popup...",
+                        all_valid.len()
+                    );
+                    Ok(false)
+                } else {
+                    let pick = (crate::helpers::click::rand_range(0, open_cards.len() as i32 - 1)
+                        as usize)
+                        .min(open_cards.len() - 1);
+                    let (slot_idx, rect) = open_cards[pick];
+                    tap_if_calibrated(
+                        emulator,
+                        &format!("Battle card choice #{}", slot_idx),
+                        rect,
+                    )
+                    .await
+                }
             } else {
-                let idx = (crate::helpers::click::rand_range(0, valid.len() as i32 - 1) as usize)
-                    .min(valid.len() - 1);
-                tap_if_calibrated(emulator, "Battle card choice popup", valid[idx]).await
+                let pick = (crate::helpers::click::rand_range(0, all_valid.len() as i32 - 1)
+                    as usize)
+                    .min(all_valid.len() - 1);
+                tap_if_calibrated(emulator, "Battle card choice popup", all_valid[pick].1).await
             }
         }
         ScreenStep::AttackPage => {
@@ -2230,6 +2302,10 @@ mod tests {
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.battle_card_choice), &cfg),
+            ScreenStep::BattleCardChoice
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.battle_card_choice_victory), &cfg),
             ScreenStep::BattleCardChoice
         );
         assert_eq!(

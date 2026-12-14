@@ -14,7 +14,9 @@ use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
 use crate::helpers::click::{rand_range, tap};
 use crate::helpers::pixels::{draw_line, draw_rect};
-use crate::screen::{capture_screen, detect_screen, dismiss_screen_step, ScreenStep};
+use crate::screen::{
+    capture_screen, detect_screen, dismiss_screen_step, dismiss_screen_step_with_image, ScreenStep,
+};
 use crate::village::scenery::{expand_diamond_tiles, is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
 use crate::village::townhall::{detect_enemy_th_in_cache, ThMatch};
@@ -562,50 +564,75 @@ fn troop_deploy_priority(name: &str) -> (u8, usize) {
         ("IceH", 1),
         ("IceG", 1),
         ("Yeti", 1),
+        ("IceYeti", 1),
+        ("WitchGolem", 1),
         ("Giant", 2),
         ("SGiant", 2),
         ("RootR", 2),
+        ("RootRider", 2),
         ("GSkel", 2),
+        ("GiantSkeleton", 2),
+        ("GiantThrower", 2),
+        ("Mecha", 2),
+        ("BattleRam", 2),
         ("SQGiwiz", 2),
         ("Drag", 3),
         ("SDrag", 3),
+        ("AzureDragon", 3),
         ("Ball", 3),
         ("RBall", 3),
+        ("LavaLoon", 3),
+        ("SkeletonBarrel", 3),
         ("EDrag", 3),
         ("RDrag", 3),
         ("DragR", 3),
         ("ETitan", 3),
+        ("ElectroTitan", 3),
         ("BabyD", 3),
         ("InfernoD", 3),
+        ("BroomWitch", 3),
         ("Hogs", 3),
         ("SHogs", 3),
+        ("RamRider", 3),
+        ("HogWizard", 3),
         ("Valk", 3),
         ("SValk", 3),
         ("Bowl", 3),
         ("SBowl", 3),
+        ("Throwel", 3),
+        ("Thrower", 3),
         ("Mine", 3),
+        ("Cookie", 3),
+        ("RoyalGhost", 3),
         ("Wall", 4),
         ("SWall", 4),
         ("SQWall", 4),
         ("Barb", 5),
         ("SBarb", 5),
+        ("BarbarianKicker", 5),
+        ("PumpkinBarbarian", 5),
         ("SQBarch", 5),
+        ("Barcher", 5),
         ("Arch", 5),
         ("SArch", 5),
         ("Wiza", 5),
         ("SWiza", 5),
         ("PWiza", 5),
+        ("PartyWizard", 5),
         ("IWiza", 5),
         ("IceWizard", 5),
+        ("FireCracker", 5),
         ("Furn", 5),
         ("Mini", 5),
         ("SMini", 5),
         ("SQMini", 5),
+        ("IceMinion", 5),
         ("Witc", 5),
         ("SWitc", 5),
         ("RuinWitch", 5),
         ("Gobl", 5),
         ("SGobl", 5),
+        ("DebtCollector", 5),
         ("Heal", 6),
         ("Druid", 6),
         ("Pekk", 6),
@@ -690,13 +717,42 @@ fn take_recent_battle_card_dismissal(max_age: Duration) -> Option<Instant> {
     None
 }
 
+fn battle_card_choice_calibrated(cfg: &crate::screen::CoCScreenConfig) -> bool {
+    cfg.battle_card_choice.iter().any(|p| p.is_calibrated())
+        || cfg
+            .battle_card_choice_victory
+            .iter()
+            .any(|p| p.is_calibrated())
+}
+
+async fn wait_battle_card_auto_timeout(bot: &mut Bot, max_wait: Duration) -> Result<bool> {
+    let analyzer = ColorAnalyzer::new();
+    let start = Instant::now();
+    tracing::info!(
+        "BattleCardChoice: menunggu auto-timeout CoC (maks {}s)...",
+        max_wait.as_secs()
+    );
+    while start.elapsed() < max_wait {
+        check_control().await?;
+        sleep_control(Duration::from_millis(500)).await?;
+        let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if detect_screen(&analyzer, &img, &bot.screen_cfg) != ScreenStep::BattleCardChoice {
+            tracing::info!(
+                "BattleCardChoice selesai setelah menunggu {:.1}s",
+                start.elapsed().as_secs_f32()
+            );
+            return Ok(true);
+        }
+    }
+    tracing::warn!(
+        "BattleCardChoice masih tampil setelah timeout {}s; lanjut monitor",
+        max_wait.as_secs()
+    );
+    Ok(false)
+}
+
 async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bool> {
-    if !bot
-        .screen_cfg
-        .battle_card_choice
-        .iter()
-        .any(|p| p.is_calibrated())
-    {
+    if !battle_card_choice_calibrated(&bot.screen_cfg) {
         return Ok(false);
     }
     let analyzer = ColorAnalyzer::new();
@@ -709,10 +765,23 @@ async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bo
     );
     sleep_control(Duration::from_millis(2400)).await?;
 
-    let mut acted =
-        dismiss_screen_step(&*bot.emulator, ScreenStep::BattleCardChoice, &bot.screen_cfg).await?;
+    let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
+        .await
+        .unwrap_or_else(|_| img.clone());
+    if detect_screen(&analyzer, &settled, &bot.screen_cfg) != ScreenStep::BattleCardChoice {
+        return Ok(true);
+    }
+
+    let mut acted = dismiss_screen_step_with_image(
+        &*bot.emulator,
+        ScreenStep::BattleCardChoice,
+        Some(&settled),
+        &bot.screen_cfg,
+    )
+    .await?;
     if !acted {
-        return Ok(false);
+        wait_battle_card_auto_timeout(bot, Duration::from_secs(12)).await?;
+        return Ok(true);
     }
 
     for attempt in 1u8..=3u8 {
@@ -728,24 +797,27 @@ async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bo
             attempt
         );
         sleep_control(Duration::from_millis(900)).await?;
-        acted = dismiss_screen_step(&*bot.emulator, ScreenStep::BattleCardChoice, &bot.screen_cfg)
-            .await?;
+        acted = dismiss_screen_step_with_image(
+            &*bot.emulator,
+            ScreenStep::BattleCardChoice,
+            Some(&verify_img),
+            &bot.screen_cfg,
+        )
+        .await?;
         if !acted {
-            break;
+            wait_battle_card_auto_timeout(bot, Duration::from_secs(12)).await?;
+            return Ok(true);
         }
     }
 
+    // Jika setelah 3x tap masih tampil (misal ke-3 kartu tak bisa diklik / animasi), tunggu auto-timeout CoC
+    wait_battle_card_auto_timeout(bot, Duration::from_secs(12)).await?;
     record_battle_card_dismissed();
     Ok(true)
 }
 
 async fn dismiss_battle_card_if_present(bot: &mut Bot) -> Result<bool> {
-    if !bot
-        .screen_cfg
-        .battle_card_choice
-        .iter()
-        .any(|p| p.is_calibrated())
-    {
+    if !battle_card_choice_calibrated(&bot.screen_cfg) {
         return Ok(false);
     }
     let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
@@ -859,6 +931,7 @@ async fn scan_and_deploy_event_grants(
                     4,
                     None,
                     &mut dummy_card_check,
+                    None,
                 )
                 .await?;
                 bar.slots[idx].amount = bar.slots[idx].amount.saturating_sub(n);
@@ -992,7 +1065,9 @@ async fn deploy_slot_along_diamond(
     max_points_per_edge: usize,
     funnel_avoid: Option<(Side4, (i32, i32))>,
     last_card_check: &mut Instant,
+    mut dropped_heroes: Option<&mut [DroppedHero]>,
 ) -> Result<u32> {
+    let mut last_hero_check = Instant::now();
     if amount == 0 || sides.is_empty() {
         return Ok(0);
     }
@@ -1057,6 +1132,16 @@ async fn deploy_slot_along_diamond(
                         sleep_control(Duration::from_millis(180)).await?;
                     }
                     *last_card_check = Instant::now();
+                }
+                if let Some(heroes) = dropped_heroes.as_deref_mut() {
+                    if last_hero_check.elapsed() >= Duration::from_millis(600) {
+                        last_hero_check = Instant::now();
+                        if activate_due_hero_abilities(bot, heroes, "SmartFarm Deploy").await {
+                            check_control().await?;
+                            bot.emulator.tap(slot_tap.0, slot_tap.1).await?;
+                            sleep_control(Duration::from_millis(160)).await?;
+                        }
+                    }
                 }
                 bot.emulator.tap(jx, jy).await?;
                 remaining -= 1;
@@ -1141,6 +1226,7 @@ pub(crate) async fn sweep_leftover_troops(
                     4,
                     funnel_avoid,
                     last_card_check,
+                    None,
                 )
                 .await?;
                 total += n;
@@ -1787,7 +1873,8 @@ fn is_air_siege(name: &str) -> bool {
     matches!(canonical_unit_stem(name).to_ascii_lowercase().as_str(), "battleb" | "stones" | "skyw")
 }
 
-async fn activate_due_hero_abilities(bot: &Bot, dropped_heroes: &mut [DroppedHero], phase: &str) {
+async fn activate_due_hero_abilities(bot: &Bot, dropped_heroes: &mut [DroppedHero], phase: &str) -> bool {
+    let mut any = false;
     for hero in dropped_heroes {
         let hero_delay = Duration::from_secs(
             bot.config.attack.hero_delays.delay_for(&hero.name, bot.config.attack.hero_ability_delay_secs),
@@ -1796,8 +1883,10 @@ async fn activate_due_hero_abilities(bot: &Bot, dropped_heroes: &mut [DroppedHer
             tracing::info!("{}: aktivasi ability Hero {} ({}s sejak turun)", phase, hero.name, hero.dropped_at.elapsed().as_secs());
             let _ = tap(&*bot.emulator, hero.tap_x, hero.tap_y).await;
             hero.activated = true;
+            any = true;
         }
     }
+    any
 }
 
 /// Right-hand outer corner point on `side` edge for King/Queen funneling (6% inset from vertex).
@@ -2065,12 +2154,14 @@ pub async fn run_smart_farm(
             pts_per_edge,
             funnel_avoid,
             &mut last_card_check,
+            Some(&mut dropped_heroes),
         )
         .await?;
         if n > 0 {
             let now = Instant::now();
             started.get_or_insert(now);
             deploy_started.get_or_insert(now);
+            bar.slots[idx].amount = bar.slots[idx].amount.saturating_sub(n);
         }
         units_deployed += n;
         activate_due_hero_abilities(bot, &mut dropped_heroes, "SmartFarm Deploy").await;
@@ -2120,6 +2211,7 @@ pub async fn run_smart_farm(
             1,
             funnel_avoid,
             &mut last_card_check,
+            Some(&mut dropped_heroes),
         )
         .await?;
         if n > 0 {
@@ -2150,6 +2242,7 @@ pub async fn run_smart_farm(
             1,
             funnel_avoid,
             &mut last_card_check,
+            Some(&mut dropped_heroes),
         )
         .await?;
         if n > 0 {
@@ -2414,5 +2507,14 @@ mod tests {
         let (ts, te) = trim_edge_away_from_point(s, e, corner, 0.35);
         assert_eq!(ts, s);
         assert!(te.0 < e.0 - 100 && te.1 > e.1 + 80, "expected trimmed end away from funnel corner, got {:?}", te);
+    }
+
+    #[test]
+    fn modern_attack_bar_templates_have_expected_tiers() {
+        assert!(troop_deploy_priority("IceYeti") < troop_deploy_priority("ElectroTitan"));
+        assert!(troop_deploy_priority("RootRider") < troop_deploy_priority("Barcher"));
+        assert!(troop_deploy_priority("GiantSkeleton") < troop_deploy_priority("IceMinion"));
+        assert!(troop_deploy_priority("LavaLoon").0 == 3);
+        assert!(troop_deploy_priority("Throwel").0 == 3);
     }
 }

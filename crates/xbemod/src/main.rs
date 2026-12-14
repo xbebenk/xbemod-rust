@@ -1,4 +1,4 @@
-//! xbeMod - Clash of Clans bot main binary.
+﻿//! xbeMod - CoC main binary.
 //!
 //! Usage:
 //!   xbemod list-instances
@@ -906,7 +906,7 @@ fn run_gui(profile_name: String, profiles_dir: PathBuf) -> Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "xbeMod Config",
+        "xbeMod - CoC",
         native_options,
         Box::new(|cc| {
             Ok(Box::new(xbemod_gui::ConfigApp::new(cc, Some(profile)))

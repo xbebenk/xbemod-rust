@@ -148,7 +148,7 @@ impl Default for AutoUpgradeRoiConfig {
         Self {
             builder_btn_pixel: (1046, 646),
             builder_btn_orange: (0xF9, 0xCD, 0x0D, 255),
-            builder_btn: (1055, 685),
+            builder_btn: (1046, 660),
             builder_close_pixel: (1054, 42),
             builder_close_red: (0xCF, 0x1B, 0x24, 255),
             corner_search: (1030, 40, 1080, 665),
@@ -193,7 +193,7 @@ impl Default for AutoUpgradeRoiConfig {
             tab_active_check_y: 678,
             drawer_header_title: (715, 14, 320, 42),
             drawer_list_bounds: (668, 66, 1072, 664),
-            top_progress_bar_region: (680, 80, 60, 18),
+            top_progress_bar_region: (668, 74, 24, 8),
             drawer_gold_hud: (442, 24, 180, 19),
             drawer_elixir_hud: (442, 67, 180, 19),
             drawer_dark_hud: (510, 110, 112, 19),

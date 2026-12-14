@@ -48,6 +48,35 @@ pub fn adjust_click_coordinates(x: i32, y: i32) -> (i32, i32) {
 
 /// Bangun script drag single-finger (device-space) dari `(sx, sy)` ke `(ex, ey)`.
 /// Timing MyBot: start 250, move 10, end `stop_delay_ms`; pressure 100; loops = max(dist/15, 1).
+pub fn build_drag_script_for_swipe(
+    sx: i32,
+    sy: i32,
+    ex: i32,
+    ey: i32,
+    loops: i32,
+    stop_delay_ms: u32,
+    pressure: i32,
+    end_wait_ms: u32,
+) -> String {
+    let steps = loops.max(1);
+    let p = pressure.clamp(1, 100);
+    let mut s = String::new();
+    s.push_str("r\n");
+    s.push_str(&format!("d 0 {} {} {}\nc\nw 80\n", sx, sy, p));
+    for i in 1..=steps {
+        let (x, y, wait) = if i == steps {
+            (ex, ey, stop_delay_ms)
+        } else {
+            let x = sx + (ex - sx) * i / steps;
+            let y = sy + (ey - sy) * i / steps;
+            (x, y, 10)
+        };
+        s.push_str(&format!("m 0 {} {} {}\nc\nw {}\n", x, y, p, wait));
+    }
+    s.push_str(&format!("u 0\nc\nw {}\n", end_wait_ms));
+    s
+}
+
 pub fn build_drag_script_with_delay(
     sx: i32,
     sy: i32,
@@ -56,23 +85,8 @@ pub fn build_drag_script_with_delay(
     stop_delay_ms: u32,
 ) -> String {
     let dist = (((ex - sx) * (ex - sx) + (ey - sy) * (ey - sy)) as f32).sqrt();
-    let loops = (dist / 15.0).max(1.0) as i32;
-
-    let mut s = String::new();
-    s.push_str("r\n");
-    s.push_str(&format!("d 0 {} {} 100\nc\nw 250\n", sx, sy));
-    for i in 1..=loops {
-        let (x, y, wait) = if i == loops {
-            (ex, ey, stop_delay_ms)
-        } else {
-            let x = sx + (ex - sx) * i / loops;
-            let y = sy + (ey - sy) * i / loops;
-            (x, y, 10)
-        };
-        s.push_str(&format!("m 0 {} {} 100\nc\nw {}\n", x, y, wait));
-    }
-    s.push_str("u 0\nc\nw 1000\n");
-    s
+    let loops = (dist / 15.0).round().clamp(1.0, 45.0) as i32;
+    build_drag_script_for_swipe(sx, sy, ex, ey, loops, stop_delay_ms, 100, 120)
 }
 
 /// Bangun script drag single-finger dengan stop delay standar MyBot (1000 ms).
@@ -268,7 +282,10 @@ impl MinitouchDaemon {
         let caps = self.ensure_connected(&mut guard).await?;
         let (sx, sy) = Self::map_game_to_device(x1, y1, self.rotate_90, caps);
         let (ex, ey) = Self::map_game_to_device(x2, y2, self.rotate_90, caps);
-        let script = build_drag_script_with_delay(sx, sy, ex, ey, stop_delay_ms);
+        let game_dist = (((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)) as f32).sqrt();
+        let loops = (game_dist / 15.0).round().clamp(4.0, 45.0) as i32;
+        let p = caps.max_pressure.min(100).max(1);
+        let script = build_drag_script_for_swipe(sx, sy, ex, ey, loops, stop_delay_ms, p, 120);
         let wait_ms = estimate_script_duration_ms(&script);
         self.write_and_wait(&mut guard, &script, wait_ms).await
     }
@@ -632,5 +649,18 @@ mod tests {
         assert_eq!(MinitouchDaemon::map_game_to_device(540, 380, false, bs5_caps), (16384, 16384));
         assert_eq!(MinitouchDaemon::map_game_to_device(1080, 760, false, bs5_caps), (32767, 32767));
         assert_eq!(MinitouchDaemon::map_game_to_device(42, 707, false, bs5_caps), (1274, 30482));
+    }
+
+    #[test]
+    fn drag_script_steps_scale_from_game_dist_not_bs5_caps() {
+        let bs5_caps = MinitouchCaps { max_contacts: 10, max_x: 32767, max_y: 32767, max_pressure: 0 };
+        let (sx, sy) = MinitouchDaemon::map_game_to_device(850, 580, false, bs5_caps);
+        let (ex, ey) = MinitouchDaemon::map_game_to_device(850, 250, false, bs5_caps);
+        let game_dist = 330.0_f32;
+        let loops = (game_dist / 15.0).round().clamp(4.0, 45.0) as i32;
+        let script = build_drag_script_for_swipe(sx, sy, ex, ey, loops, 220, 1, 120);
+        let total_ms = estimate_script_duration_ms(&script);
+        assert_eq!(loops, 22);
+        assert!(total_ms < 700, "expected fast <700ms swipe, got {}ms", total_ms);
     }
 }

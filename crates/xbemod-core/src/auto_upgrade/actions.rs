@@ -46,9 +46,15 @@ pub async fn open_main_builder(
         }
     }
 
-    // 1. Cek tombol builder oranye, lalu tap untuk buka BuilderMenu
-    if check_pixel(&screen, roi.builder_btn_pixel, roi.builder_btn_orange, 10) {
-        tracing::info!("Opening Builder menu");
+    // 1. Cek tombol builder oranye (toleransi 35 untuk dim/scenery/0-builder), atau fallback tap jika sudah MainScreen
+    let orange_ok = check_pixel(&screen, roi.builder_btn_pixel, roi.builder_btn_orange, 35);
+    if orange_ok || step == ScreenStep::MainScreen {
+        if !orange_ok {
+            let px = screen.get_pixel(roi.builder_btn_pixel.0 as u32, roi.builder_btn_pixel.1 as u32).0;
+            tracing::info!("Opening Builder menu (fallback MainScreen; pixel {:?}=#{:02X}{:02X}{:02X})", roi.builder_btn_pixel, px[0], px[1], px[2]);
+        } else {
+            tracing::info!("Opening Builder menu");
+        }
         let (bx, by) = roi.builder_btn;
         tap(emulator, bx, by).await?;
     }

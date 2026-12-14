@@ -39,6 +39,21 @@ fn crop_ocr(img: &Image, r: OcrRegion, invert: bool) -> ImageBuf {
 /// Keep only white or bright event-yellow CoC loot digits on pure black background,
 /// and remove tiny isolated scenery speckles (< 8 connected pixels).
 fn isolate_loot_digits(img: &ImageBuf) -> ImageBuf {
+    isolate_loot_digits_impl(img, 8, 1, false)
+}
+
+/// Scenery-proof enemy loot isolation: keeps white/cream-gold/event-yellow digits
+/// that match digit size (>= 20px, height >= 8px) AND have CoC's dark outline (>= 35% of 2px ring).
+fn isolate_enemy_loot_digits(img: &ImageBuf) -> ImageBuf {
+    isolate_loot_digits_impl(img, 20, 8, true)
+}
+
+fn isolate_loot_digits_impl(
+    img: &ImageBuf,
+    min_area: usize,
+    min_height: u32,
+    require_dark_outline: bool,
+) -> ImageBuf {
     let (w, h) = img.dimensions();
     let mut out = ImageBuf::from_pixel(w, h, Rgba([0, 0, 0, 255]));
     if w == 0 || h == 0 {
@@ -49,13 +64,16 @@ fn isolate_loot_digits(img: &ImageBuf) -> ImageBuf {
         let (r, g, b) = (p[0], p[1], p[2]);
         let rg_close = (r as i16 - g as i16).abs() <= 28;
         let is_white = r >= 205 && g >= 205 && b >= 200;
-        let is_yellow = r >= 212 && g >= 212 && rg_close && g.saturating_sub(b) >= 55;
+        // Keep bright yellow AND pale-gold/cream digits (e.g. R=239 G=235 B=191 where G-B=44 < 55)
+        let is_yellow = r >= 208 && g >= 208 && rg_close;
         if is_white || is_yellow {
             mask[(y * w + x) as usize] = true;
         }
     }
 
     let mut visited = vec![false; mask.len()];
+    let mut border_stamp = vec![0u32; mask.len()];
+    let mut comp_id = 0u32;
     let mut stack = Vec::new();
     let mut comp = Vec::new();
     for sy in 0..h {
@@ -68,8 +86,11 @@ fn isolate_loot_digits(img: &ImageBuf) -> ImageBuf {
             stack.clear();
             comp.clear();
             stack.push((sx, sy));
+            let (mut min_y, mut max_y) = (sy, sy);
             while let Some((cx, cy)) = stack.pop() {
                 comp.push((cx, cy));
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
                 let x0 = cx.saturating_sub(1);
                 let x1 = (cx + 1).min(w - 1);
                 let y0 = cy.saturating_sub(1);
@@ -84,10 +105,40 @@ fn isolate_loot_digits(img: &ImageBuf) -> ImageBuf {
                     }
                 }
             }
-            if comp.len() >= 8 {
+            let ch = max_y - min_y + 1;
+            if comp.len() < min_area || ch < min_height {
+                continue;
+            }
+            if require_dark_outline {
+                comp_id += 1;
+                let mut border_total = 0usize;
+                let mut dark_border = 0usize;
                 for &(px, py) in &comp {
-                    out.put_pixel(px, py, Rgba([255, 255, 255, 255]));
+                    let x0 = px.saturating_sub(2);
+                    let x1 = (px + 2).min(w - 1);
+                    let y0 = py.saturating_sub(2);
+                    let y1 = (py + 2).min(h - 1);
+                    for ny in y0..=y1 {
+                        for nx in x0..=x1 {
+                            let nidx = (ny * w + nx) as usize;
+                            if !mask[nidx] && border_stamp[nidx] != comp_id {
+                                border_stamp[nidx] = comp_id;
+                                border_total += 1;
+                                let p = img.get_pixel(nx, ny);
+                                let mx = p[0].max(p[1]).max(p[2]);
+                                if mx < 120 {
+                                    dark_border += 1;
+                                }
+                            }
+                        }
+                    }
                 }
+                if border_total == 0 || dark_border * 100 < border_total * 35 {
+                    continue;
+                }
+            }
+            for &(px, py) in &comp {
+                out.put_pixel(px, py, Rgba([255, 255, 255, 255]));
             }
         }
     }
@@ -130,9 +181,16 @@ fn read_loot_field(
     invert: bool,
     label: &str,
     debug_name: Option<&str>,
+    require_outline: bool,
 ) -> u64 {
     let cropped = crop_ocr(img, region, invert);
-    let processed = if invert { cropped.clone() } else { isolate_loot_digits(&cropped) };
+    let processed = if invert {
+        cropped.clone()
+    } else if require_outline {
+        isolate_enemy_loot_digits(&cropped)
+    } else {
+        isolate_loot_digits(&cropped)
+    };
     if let Some(fname) = debug_name {
         let dir = Path::new("Logs").join("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
@@ -218,6 +276,7 @@ pub fn read_enemy_loot(
         roi.loot_invert,
         "enemy_gold",
         save_debug.then_some("enemy_gold.png"),
+        true,
     );
     let elixir = read_loot_field(
         ocr,
@@ -227,6 +286,7 @@ pub fn read_enemy_loot(
         roi.loot_invert,
         "enemy_elixir",
         save_debug.then_some("enemy_elixir.png"),
+        true,
     );
     let dark = if has_dark {
         read_loot_field(
@@ -237,6 +297,7 @@ pub fn read_enemy_loot(
             roi.loot_invert,
             "enemy_dark",
             save_debug.then_some("enemy_dark.png"),
+            true,
         )
     } else {
         0
@@ -302,7 +363,7 @@ pub fn read_return_home_loot(
         if r.2 == 0 || r.3 == 0 {
             return 0;
         }
-        read_loot_field(ocr, img, r, font, invert, label, dbg)
+        read_loot_field(ocr, img, r, font, invert, label, dbg, false)
     };
 
     let gg = read_opt(roi.gain_gold, &roi.gain_font, roi.gain_invert, "gain_gold", save_debug.then_some("gain_gold.png"));
@@ -650,12 +711,13 @@ mod tests {
 
     #[test]
     fn isolate_loot_keeps_white_and_yellow_rejects_wood() {
-        let mut img = ImageBuf::from_pixel(12, 5, Rgba([238, 192, 138, 255])); // sandy wood bg
-        // 3x3 event-yellow + 3x3 white stroke (>= 8px connected component)
+        let mut img = ImageBuf::from_pixel(16, 5, Rgba([238, 192, 138, 255])); // sandy wood bg
+        // 3x3 event-yellow + 3x3 white + 3x3 cream-gold stroke (>= 8px connected component)
         for y in 1..=3 {
             for x in 1..=3 {
                 img.put_pixel(x, y, Rgba([255, 250, 95, 255]));
                 img.put_pixel(x + 3, y, Rgba([255, 255, 255, 255]));
+                img.put_pixel(x + 11, y, Rgba([239, 235, 191, 255]));
             }
         }
         img.put_pixel(8, 2, Rgba([230, 195, 75, 255]));  // anti-aliased yellow halo
@@ -664,6 +726,7 @@ mod tests {
         assert_eq!(iso.get_pixel(0, 0).0[0], 0);
         assert_eq!(iso.get_pixel(2, 2).0[0], 255);
         assert_eq!(iso.get_pixel(5, 2).0[0], 255);
+        assert_eq!(iso.get_pixel(13, 2).0[0], 255);
         assert_eq!(iso.get_pixel(8, 2).0[0], 0);
         assert_eq!(iso.get_pixel(10, 1).0[0], 0);
     }
@@ -681,5 +744,43 @@ mod tests {
             ],
         };
         assert_eq!(parse_loot_from_ocr(&res), 3_091_846);
+    }
+
+    #[test]
+    fn isolate_enemy_loot_requires_dark_outline_and_digit_height() {
+        // Bright snowy scenery background
+        let mut img = ImageBuf::from_pixel(28, 16, Rgba([185, 192, 198, 255]));
+        // Real digit stroke (3x10) wrapped in CoC dark outline (< 55)
+        for y in 2..=13 {
+            for x in 2..=6 {
+                img.put_pixel(x, y, Rgba([20, 20, 20, 255]));
+            }
+        }
+        for y in 3..=12 {
+            for x in 3..=5 {
+                img.put_pixel(x, y, Rgba([239, 235, 191, 255]));
+            }
+        }
+        // Large un-outlined white snow patch (5x10 = 50px) on bright scenery -> must be rejected
+        for y in 3..=12 {
+            for x in 12..=16 {
+                img.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        // Short 2px-tall outlined noise -> must be rejected (< min_height 8)
+        for y in 1..=4 {
+            for x in 20..=25 {
+                img.put_pixel(x, y, Rgba([20, 20, 20, 255]));
+            }
+        }
+        for y in 2..=3 {
+            for x in 21..=24 {
+                img.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let iso = isolate_enemy_loot_digits(&img);
+        assert_eq!(iso.get_pixel(4, 7).0[0], 255);
+        assert_eq!(iso.get_pixel(14, 7).0[0], 0);
+        assert_eq!(iso.get_pixel(22, 2).0[0], 0);
     }
 }

@@ -364,6 +364,12 @@ const NAV: &[NavItem] = &[
         title: "Notify & Advanced",
         subtitle: "Notification webhooks, vision thresholds, and runtime flags",
     },
+    NavItem {
+        section: None,
+        icon: icons::INFO,
+        title: "About",
+        subtitle: "Features, roadmap, known issues, and support",
+    },
 ];
 
 const PROFILES_DIR: &str = "Profiles";
@@ -1130,6 +1136,7 @@ impl eframe::App for ConfigApp {
                         },
                     ),
                     10 => self.notify_advanced_tab(ui),
+                    11 => self.about_tab(ui),
                     _ => {}
                 }
             });
@@ -4726,3 +4733,158 @@ mod tests {
     }
 }
 
+const SAWERIA_URL: &str = "https://saweria.co/xbebenk";
+const PAYPAL_URL: &str = "https://www.paypal.com/ncp/payment/Z774L28DTKM5E";
+const GITHUB_REPO_URL: &str = "https://github.com/xbebenk/xbemod-rust";
+const GITHUB_ISSUES_URL: &str = "https://github.com/xbebenk/xbemod-rust/issues";
+
+impl ConfigApp {
+    fn about_tab(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            widgets::responsive_columns_2_or_1(
+                ui,
+                self,
+                400.0,
+                |s, ui| {
+                    s.card_with_icon(
+                        ui,
+                        icons::ROBOT,
+                        "xbeMod Automation Studio",
+                        Some(concat!("Version ", env!("CARGO_PKG_VERSION"), "  |  License: GPL-3.0-or-later")),
+                        |_s, ui| {
+                            ui.label(
+                                RichText::new(
+                                    "Fast Rust-based Clash of Clans automation for BlueStacks 5 & MuMu 12 (1080x760), built with minitouch injection, shared-folder capture, RegionCache template matching, and symbol OCR."
+                                )
+                                .size(12.5)
+                                .color(TEXT_SECONDARY),
+                            );
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("What Works Now").size(13.5).strong().color(SUCCESS));
+                            ui.add_space(4.0);
+                            for (title, desc) in [
+                                ("SmartFarm & Spells", "Collector/Storage/TH side scoring, tank-first waves, tactical heroes (King/Queen funnel, Duke solo, Champion cleanup), EQ/AD zap, mid-battle Freeze (TH12+/Eagle/Monolith/Inferno), Rage/Heal/Jump/Poison, and 46-49% rescue zap."),
+                                ("CSV Attack Scripts", "Custom scripted deployments with battle EBO monitoring."),
+                                ("Auto-Upgrade", "Buildings, Heroes, Walls, Laboratory, Blacksmith (Ore-aware), Pet House, Builder Potion, Builder Apprentice, and Goblin Guard."),
+                                ("Village & Clan", "Auto zoom-out & center across 58 sceneries, collector harvest, Clan Chat Request & Donate, and 1-16 account rotation with per-account TH tracking."),
+                                ("Vision Tester & Reports", "Live capture/OCR/SmartFarm diagnostics, session loot report, system tray, and Discord/webhook alerts."),
+                            ] {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(icons::CHECK_CIRCLE).size(13.0).color(SUCCESS));
+                                    ui.label(RichText::new(title).size(12.5).strong().color(TEXT_PRIMARY));
+                                    ui.label(RichText::new(format!("— {}", desc)).size(12.0).color(TEXT_SECONDARY));
+                                });
+                                ui.add_space(3.0);
+                            }
+                        },
+                    );
+
+                    s.card_with_icon(
+                        ui,
+                        icons::ROCKET_LAUNCH,
+                        "Coming Next (Roadmap)",
+                        Some("Planned improvements for upcoming updates"),
+                        |_s, ui| {
+                            for item in [
+                                "Broader SmartFarm collector/storage & heavy-defense templates (Scattershot, Spell Tower, mid-TH levels).",
+                                "Expanded Builder Base & Clan Capital automation routines.",
+                                "Pre-built Windows release binaries & optional in-app update notice.",
+                            ] {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("•").size(13.0).strong().color(ACCENT_HOVER));
+                                    ui.label(RichText::new(item).size(12.5).color(TEXT_SECONDARY));
+                                });
+                                ui.add_space(3.0);
+                            }
+                        },
+                    );
+                },
+                |s, ui| {
+                    s.card_with_icon(
+                        ui,
+                        icons::HEART,
+                        "Support & Donate",
+                        Some("If xbeMod helps your grind, your support keeps updates coming!"),
+                        |_s, ui| {
+                            ui.label(
+                                RichText::new(
+                                    "xbeMod is free and open-source. Donations are completely optional and hugely appreciated."
+                                )
+                                .size(12.5)
+                                .color(TEXT_SECONDARY),
+                            );
+                            ui.add_space(10.0);
+                            ui.horizontal_wrapped(|ui| {
+                                let pay_btn = egui::Button::new(
+                                    RichText::new(format!("{}  Donate via PayPal (International)", icons::GLOBE))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(ACCENT)
+                                .rounding(Rounding::same(8.0))
+                                .min_size(egui::vec2(0.0, 34.0));
+                                if ui.add(pay_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(PAYPAL_URL));
+                                }
+                                if ui.button(format!("{} Copy", icons::COPY)).clicked() {
+                                    ui.ctx().copy_text(PAYPAL_URL.to_string());
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                let saw_btn = egui::Button::new(
+                                    RichText::new(format!("{}  Dukung via Saweria (Indonesia)", icons::COFFEE))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(egui::Color32::WHITE),
+                                )
+                                .fill(SUCCESS_SOLID)
+                                .rounding(Rounding::same(8.0))
+                                .min_size(egui::vec2(0.0, 34.0));
+                                if ui.add(saw_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(SAWERIA_URL));
+                                }
+                                if ui.button(format!("{} Copy", icons::COPY)).clicked() {
+                                    ui.ctx().copy_text(SAWERIA_URL.to_string());
+                                }
+                            });
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button(format!("{}  GitHub Repository", icons::GLOBE)).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(GITHUB_REPO_URL));
+                                }
+                                if ui.button(format!("{}  Report Issue / Changelog", icons::WARNING)).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(GITHUB_ISSUES_URL));
+                                }
+                            });
+                        },
+                    );
+
+                    s.card_with_icon(
+                        ui,
+                        icons::WARNING,
+                        "Known Issues & Quick Fixes",
+                        Some("Check GitHub README/Issues for the latest workarounds"),
+                        |_s, ui| {
+                            for (issue, fix) in [
+                                ("Display mismatch", "Emulator must run at 1080x760 @ 160 dpi (use the Emulator tab)."),
+                                ("Minitouch / touch stall", "Auto-configured for MuMu 12 & BlueStacks 5. If gestures fail on a specific build, switch Input Mode to LegacyAdb in General & Accounts."),
+                                ("Missing building templates", "Some mid-level mines/storages/defenses are still being added; enable Debug Images to inspect Logs/attack_crops/."),
+                                ("Live bug reports", "Enable Debug Log, reproduce via Vision Tester, and attach Logs/xbemod.log on GitHub Issues."),
+                            ] {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(issue).size(12.5).strong().color(WARNING));
+                                    ui.label(RichText::new(format!("— {}", fix)).size(12.0).color(TEXT_SECONDARY));
+                                });
+                                ui.add_space(4.0);
+                            }
+                        },
+                    );
+                },
+            );
+        });
+    }
+}

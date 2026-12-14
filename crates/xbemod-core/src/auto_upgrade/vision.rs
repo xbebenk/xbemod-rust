@@ -557,6 +557,27 @@ pub fn detect_active_drawer_tab(
 
 /// Guard Anti-Goblin untuk Lab & Pet House: cek apakah baris teratas punya progress bar hijau aktif.
 pub fn has_active_top_progress_bar(screen: &Image, roi: &AutoUpgradeRoiConfig) -> bool {
+    let is_bar_green = |p: &Rgba<u8>| -> bool {
+        let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+        let near_84cd3d = (r - 0x84).abs() <= 32 && (g - 0xCD).abs() <= 32 && (b - 0x3D).abs() <= 35;
+        let bright_green = g >= 160 && g >= r + 35 && g >= b + 80;
+        near_84cd3d || bright_green
+    };
+    // 1. Cek tepat di ujung kiri progress bar atas (669, 76 = #84CD3D), aman walau baru 1%
+    if rect_in_bounds(screen, 668, 75, 5, 3) {
+        let mut tip_hits = 0u32;
+        for y in 75u32..=77u32 {
+            for x in 668u32..=672u32 {
+                if is_bar_green(screen.get_pixel(x, y)) {
+                    tip_hits += 1;
+                }
+            }
+        }
+        if tip_hits >= 4 {
+            return true;
+        }
+    }
+    // 2. Fallback scan area region bar atas
     let (rx, ry, rw, rh) = roi.top_progress_bar_region;
     if !rect_in_bounds(screen, rx, ry, rw, rh) || rw == 0 || rh == 0 {
         return false;
@@ -565,13 +586,12 @@ pub fn has_active_top_progress_bar(screen: &Image, roi: &AutoUpgradeRoiConfig) -
     let total = rw * rh;
     for dy in 0..rh {
         for dx in 0..rw {
-            let p = screen.get_pixel((rx as u32) + dx, (ry as u32) + dy);
-            if p[1] >= 135 && (p[1] as i32) > (p[0] as i32 + 20) && (p[1] as i32) > (p[2] as i32 + 40) {
+            if is_bar_green(screen.get_pixel((rx as u32) + dx, (ry as u32) + dy)) {
                 green += 1;
             }
         }
     }
-    green * 4 >= total
+    green * 8 >= total
 }
 
 #[derive(Debug, Clone)]

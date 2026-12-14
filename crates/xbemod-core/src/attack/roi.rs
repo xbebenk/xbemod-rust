@@ -148,9 +148,9 @@ impl Default for AttackRoiConfig {
             surrender_ok_btn: (580, 450, 170, 70),
 
             // TODO: calibrate loot OCR regions (x, y, w, h) on AttackPage 1080x760
-            enemy_gold: (54, 79, 166, 22),
-            enemy_elixir: (54, 114, 166, 22),
-            enemy_dark: (54, 152, 105, 22),
+            enemy_gold: (54, 81, 166, 16),
+            enemy_elixir: (54, 117, 166, 16),
+            enemy_dark: (54, 155, 105, 16),
             enemy_has_dark: PixelPoint::rgb(39, 166, 0x31, 0x24, 0x2E), //31242E
 
             loot_font: "coc-loot".to_string(),

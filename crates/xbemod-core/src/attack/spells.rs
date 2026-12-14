@@ -79,6 +79,7 @@ pub struct SpellBattleContext {
     pub freeze_history: Vec<(i32, i32, Instant)>,
     pub heavy_defenses: Vec<StaticDefenseTarget>,
     pub last_cast: Option<Instant>,
+    pub group_last_cast: Vec<(SpellGroup, Instant)>,
 }
 
 impl SpellBattleContext {
@@ -94,7 +95,15 @@ impl SpellBattleContext {
             freeze_history: Vec::new(),
             heavy_defenses: Vec::new(),
             last_cast: None,
+            group_last_cast: Vec::new(),
         }
+    }
+
+    pub fn group_ready(&self, group: SpellGroup, cooldown: Duration) -> bool {
+        !self
+            .group_last_cast
+            .iter()
+            .any(|&(g, t)| g == group && t.elapsed() < cooldown)
     }
 
     pub fn with_enemy_th(mut self, enemy_th: Option<(u8, i32, i32)>) -> Self {
@@ -155,23 +164,32 @@ fn is_air_troop(name: &str) -> bool {
         "ball"
             | "balloon"
             | "rball"
+            | "rocketballoon"
             | "babyd"
             | "babydragon"
             | "drag"
             | "dragon"
             | "sdrag"
+            | "superdragon"
+            | "azuredragon"
             | "edrag"
             | "electrodragon"
             | "rdrag"
             | "infernod"
+            | "infernodragon"
             | "lava"
             | "lavahound"
+            | "lavaloon"
             | "iceh"
             | "mini"
             | "minion"
             | "smini"
             | "sqmini"
+            | "iceminion"
+            | "broomwitch"
+            | "skeletonbarrel"
             | "dragr"
+            | "dragonrider"
     )
 }
 
@@ -876,9 +894,15 @@ async fn cast_spell_at(
     sleep_control(Duration::from_millis(100)).await?;
 
     bar.slots[slot_idx].amount = bar.slots[slot_idx].amount.saturating_sub(1);
-    ctx.used_points
-        .push((target.0, target.1, spell_group(kind)));
-    ctx.last_cast = Some(Instant::now());
+    let grp = spell_group(kind);
+    let now = Instant::now();
+    ctx.used_points.push((target.0, target.1, grp));
+    ctx.last_cast = Some(now);
+    if let Some(entry) = ctx.group_last_cast.iter_mut().find(|(g, _)| *g == grp) {
+        entry.1 = now;
+    } else {
+        ctx.group_last_cast.push((grp, now));
+    }
 
     if save_debug {
         let mut ov = img.clone();
@@ -1024,7 +1048,8 @@ fn eval_threat_near_point(tx: i32, ty: i32, hits: &[HealthBarHit], max_r2: i32) 
     if near_damaged >= 1 || near_troops >= 2 { Some((near_troops, near_damaged, min_d2)) } else { None }
 }
 
-/// Evaluate & cast 1 mid-battle spell per tick (Freeze / Heal / Jump / Rage / Haste / Poison / 46-49% Zap).
+/// Evaluate & cast up to 2 complementary mid-battle spells across different groups
+/// (Freeze + Rage/Heal, etc.) while conserving spells when no troops remain on the field.
 pub async fn step_mid_battle_spells(
     bot: &Bot,
     bar: &mut AttackBar,
@@ -1040,27 +1065,69 @@ pub async fn step_mid_battle_spells(
     }
     if ctx
         .last_cast
-        .map_or(false, |t| t.elapsed() < Duration::from_millis(1600))
+        .map_or(false, |t| t.elapsed() < Duration::from_millis(250))
     {
         return Ok(false);
     }
 
     let bounds = bot.attack_roi.deploy_bounds;
-    let center = diamond_center(ctx.diamond);
-    let save_debug = bot.config.advanced.debug_images;
     let hits = detect_troop_health_bars(img, ctx.diamond, bounds);
     tracing::debug!("SmartFarm Spell ({}s): detected {} troop HP bars", elapsed.as_secs(), hits.len());
+
+    let mut cast_groups: Vec<SpellGroup> = Vec::with_capacity(2);
+    for pass in 0..2 {
+        if pass > 0 {
+            sleep_control(Duration::from_millis(80)).await?;
+        }
+        match try_cast_one_mid_battle_spell(
+            bot,
+            bar,
+            img,
+            ctx,
+            &hits,
+            &cast_groups,
+            elapsed,
+            stars,
+            cur_pct,
+            no_loot_change_elapsed,
+        )
+        .await?
+        {
+            Some(grp) => cast_groups.push(grp),
+            None => break,
+        }
+    }
+    Ok(!cast_groups.is_empty())
+}
+
+async fn try_cast_one_mid_battle_spell(
+    bot: &Bot,
+    bar: &mut AttackBar,
+    img: &Image,
+    ctx: &mut SpellBattleContext,
+    hits: &[HealthBarHit],
+    blocked_groups: &[SpellGroup],
+    elapsed: Duration,
+    stars: u8,
+    cur_pct: Option<u8>,
+    no_loot_change_elapsed: Duration,
+) -> Result<Option<SpellGroup>> {
+    let bounds = bot.attack_roi.deploy_bounds;
+    let center = diamond_center(ctx.diamond);
+    let save_debug = bot.config.advanced.debug_images;
     let min_bars = if ctx.initial_troops <= 12 { 1 } else { 2 };
+    let same_group_cd = Duration::from_millis(1800);
+    let group_ok = |grp: SpellGroup| !blocked_groups.contains(&grp) && ctx.group_ready(grp, same_group_cd);
 
     let tile_px = bot.attack_roi.tile_px.max(14) as f32;
     let boost_sides: Vec<Side4> = if ctx.sides.is_empty() { vec![ctx.primary_side] } else { ctx.sides.clone() };
     let boost_max_perp = if boost_sides.len() >= 2 { 135.0 } else { 185.0 };
 
     // 1. Freeze active threats FIRST (Weaponized TH12+ & pre-scanned Heavy Defenses, max 2x/target)
-    //    with smart fallback ahead of damaged troop clusters when no static threat applies.
-    if elapsed >= Duration::from_secs(5) && !hits.is_empty() {
+    if group_ok(SpellGroup::Control) && elapsed >= Duration::from_secs(5) && !hits.is_empty() {
         if let Some(f_idx) = find_spell_slot_idx(bar, SpellKind::Freeze) {
-            const FREEZE_R2: i32 = 150 * 150;
+            const TH_FREEZE_R2: i32 = 120 * 120;
+            const HD_FREEZE_R2: i32 = 145 * 145;
             const MAX_FREEZES_PER_STATIC: usize = 2;
             let mut candidates: Vec<(i32, i32, usize, i32, String)> = Vec::new();
             if let Some((th_lvl, tx, ty)) = ctx.enemy_th {
@@ -1070,7 +1137,7 @@ pub async fn step_mid_battle_spells(
                         (ux - tx).abs() < 65 && (uy - ty).abs() < 65 && t.elapsed() < Duration::from_secs(7)
                     });
                     if count_near < MAX_FREEZES_PER_STATIC && !recently_frozen {
-                        if let Some((near_troops, _, min_d2)) = eval_threat_near_point(tx, ty, &hits, FREEZE_R2) {
+                        if let Some((near_troops, _, min_d2)) = eval_threat_near_point(tx, ty, hits, TH_FREEZE_R2) {
                             candidates.push((tx, ty, near_troops + 1, min_d2, format!("WeaponizedTH{}", th_lvl)));
                         }
                     }
@@ -1082,7 +1149,7 @@ pub async fn step_mid_battle_spells(
                     (ux - hd.x).abs() < 65 && (uy - hd.y).abs() < 65 && t.elapsed() < Duration::from_secs(7)
                 });
                 if count_near < MAX_FREEZES_PER_STATIC && !recently_frozen {
-                    if let Some((near_troops, _, min_d2)) = eval_threat_near_point(hd.x, hd.y, &hits, FREEZE_R2) {
+                    if let Some((near_troops, _, min_d2)) = eval_threat_near_point(hd.x, hd.y, hits, HD_FREEZE_R2) {
                         let fire_bonus = if hd.label.to_ascii_lowercase().contains("inferno")
                             && has_active_inferno_fire_near(img, hd.x, hd.y)
                         {
@@ -1097,22 +1164,22 @@ pub async fn step_mid_battle_spells(
             if let Some((fx, fy, _, _, label)) = candidates.into_iter().max_by(|a, b| a.2.cmp(&b.2).then_with(|| b.3.cmp(&a.3))) {
                 let target = clamp_bounds((fx, fy), bounds);
                 tracing::info!("SmartFarm Spell: Freeze {} di ({},{})", label, target.0, target.1);
-                cast_spell_at(bot, bar, f_idx, SpellKind::Freeze, target, ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
+                cast_spell_at(bot, bar, f_idx, SpellKind::Freeze, target, ctx, hits, elapsed.as_secs(), save_debug, img).await?;
                 ctx.freeze_history.push((target.0, target.1, Instant::now()));
-                return Ok(true);
+                return Ok(Some(SpellGroup::Control));
             }
             if let Some((fx, fy, _, _)) = detect_active_inferno_fire_target(
                 img,
                 ctx.diamond,
                 bounds,
-                &hits,
+                hits,
                 &ctx.freeze_history,
             ) {
                 let target = clamp_bounds((fx, fy), bounds);
                 tracing::info!("SmartFarm Spell: Freeze Inferno aktif (api/beam) di ({},{})", target.0, target.1);
-                cast_spell_at(bot, bar, f_idx, SpellKind::Freeze, target, ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
+                cast_spell_at(bot, bar, f_idx, SpellKind::Freeze, target, ctx, hits, elapsed.as_secs(), save_debug, img).await?;
                 ctx.freeze_history.push((target.0, target.1, Instant::now()));
-                return Ok(true);
+                return Ok(Some(SpellGroup::Control));
             }
             if elapsed >= Duration::from_secs(9) {
                 let corridor_hits: Vec<HealthBarHit> = hits.iter().copied().filter(|h| {
@@ -1126,9 +1193,9 @@ pub async fn step_mid_battle_spells(
                         });
                         if !recently_frozen {
                             tracing::info!("SmartFarm Spell: Freeze fallback di depan cluster terluka ({},{})", target.0, target.1);
-                            cast_spell_at(bot, bar, f_idx, SpellKind::Freeze, target, ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
+                            cast_spell_at(bot, bar, f_idx, SpellKind::Freeze, target, ctx, hits, elapsed.as_secs(), save_debug, img).await?;
                             ctx.freeze_history.push((target.0, target.1, Instant::now()));
-                            return Ok(true);
+                            return Ok(Some(SpellGroup::Control));
                         }
                     }
                 }
@@ -1136,12 +1203,24 @@ pub async fn step_mid_battle_spells(
         }
     }
 
-    // 2. Heal when cluster has damaged troops
-    if let Some(h_idx) = find_spell_slot_idx(bar, SpellKind::Heal) {
-        if let Some(cl) = find_best_troop_cluster(&hits, &ctx.used_points, SpellGroup::Heal, min_bars, bounds) {
-            if cl.damaged_count >= 1 {
-                cast_spell_at(bot, bar, h_idx, SpellKind::Heal, (cl.x, cl.y), ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
-                return Ok(true);
+    // 2. Heal when corridor cluster (or fallback >=10s) has damaged troops, led slightly toward center
+    if group_ok(SpellGroup::Heal) && !hits.is_empty() {
+        if let Some(h_idx) = find_spell_slot_idx(bar, SpellKind::Heal) {
+            let heal_hits: Vec<HealthBarHit> = hits.iter().copied().filter(|h| {
+                is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.12, 0.90, boost_max_perp)
+            }).collect();
+            let cl_opt = find_best_troop_cluster(&heal_hits, &ctx.used_points, SpellGroup::Heal, min_bars, bounds)
+                .filter(|cl| cl.damaged_count >= 1)
+                .or_else(|| {
+                    (elapsed >= Duration::from_secs(10))
+                        .then(|| find_best_troop_cluster(hits, &ctx.used_points, SpellGroup::Heal, min_bars, bounds))
+                        .flatten()
+                        .filter(|cl| cl.damaged_count >= 1)
+                });
+            if let Some(cl) = cl_opt {
+                let target = push_toward_center((cl.x, cl.y), center, tile_px * 0.8, bounds);
+                cast_spell_at(bot, bar, h_idx, SpellKind::Heal, target, ctx, hits, elapsed.as_secs(), save_debug, img).await?;
+                return Ok(Some(SpellGroup::Heal));
             }
         }
     }
@@ -1152,8 +1231,8 @@ pub async fn step_mid_battle_spells(
         is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.18, boost_max_t, boost_max_perp)
     }).collect();
 
-    // 3. Jump spell for Ground / Mixed armies advancing into walls
-    if ctx.army_style != ArmyStyle::Air && elapsed >= Duration::from_secs(6) {
+    // 3. Jump spell for Ground / Mixed armies advancing into walls (only while troops are alive)
+    if group_ok(SpellGroup::Jump) && !hits.is_empty() && ctx.army_style != ArmyStyle::Air && elapsed >= Duration::from_secs(6) {
         if let Some(j_idx) = find_spell_slot_idx(bar, SpellKind::Jump) {
             const JUMP_SPACE2: i32 = 110 * 110;
             let jump_hits: Vec<HealthBarHit> = hits.iter().copied().filter(|h| {
@@ -1170,41 +1249,43 @@ pub async fn step_mid_battle_spells(
                     ug == SpellGroup::Jump && (ux - target.0) * (ux - target.0) + (uy - target.1) * (uy - target.1) < JUMP_SPACE2
                 });
                 if !too_close {
-                    cast_spell_at(bot, bar, j_idx, SpellKind::Jump, target, ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
-                    return Ok(true);
+                    cast_spell_at(bot, bar, j_idx, SpellKind::Jump, target, ctx, hits, elapsed.as_secs(), save_debug, img).await?;
+                    return Ok(Some(SpellGroup::Jump));
                 }
             }
         }
     }
 
-    // 4. Rage or Haste: inner-biased cluster (~1.5 tiles lead) -> single bar (>=12s) -> geometric path (>=14s)
-    for kind in [SpellKind::Rage, SpellKind::Haste] {
-        if let Some(s_idx) = find_spell_slot_idx(bar, kind) {
-            let target_opt = if let Some(cl) = find_best_troop_cluster_with_center(&boost_hits, &ctx.used_points, SpellGroup::Boost, min_bars, bounds, Some(center)) {
-                Some(push_toward_center((cl.x, cl.y), center, boost_lead_px, bounds))
-            } else if elapsed >= Duration::from_secs(12) {
-                let inner_hits: Vec<HealthBarHit> = boost_hits.iter().copied().filter(|h| {
-                    is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.24, boost_max_t, boost_max_perp)
-                }).collect();
-                if let Some(cl) = find_best_troop_cluster_with_center(&inner_hits, &ctx.used_points, SpellGroup::Boost, 1, bounds, Some(center)) {
+    // 4. Rage or Haste: inner-biased cluster -> single bar (>=12s) -> geometric path (>=14s, only if troops alive)
+    if group_ok(SpellGroup::Boost) && !hits.is_empty() {
+        for kind in [SpellKind::Rage, SpellKind::Haste] {
+            if let Some(s_idx) = find_spell_slot_idx(bar, kind) {
+                let target_opt = if let Some(cl) = find_best_troop_cluster_with_center(&boost_hits, &ctx.used_points, SpellGroup::Boost, min_bars, bounds, Some(center)) {
                     Some(push_toward_center((cl.x, cl.y), center, boost_lead_px, bounds))
-                } else if (bar.total_troops() == 0 && elapsed >= Duration::from_secs(14)) || elapsed >= Duration::from_secs(16) {
-                    let fb = fallback_boost_target(ctx, bounds);
-                    if let Some(pt) = fb {
-                        tracing::info!("SmartFarm Spell ({}s): fallback {} ke ({},{}) (HP bar hits={})", elapsed.as_secs(), bar.slots[s_idx].name, pt.0, pt.1, hits.len());
-                    }
-                    fb
-                } else { None }
-            } else { None };
-            if let Some(target) = target_opt {
-                cast_spell_at(bot, bar, s_idx, kind, target, ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
-                return Ok(true);
+                } else if elapsed >= Duration::from_secs(12) {
+                    let inner_hits: Vec<HealthBarHit> = boost_hits.iter().copied().filter(|h| {
+                        is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.24, boost_max_t, boost_max_perp)
+                    }).collect();
+                    if let Some(cl) = find_best_troop_cluster_with_center(&inner_hits, &ctx.used_points, SpellGroup::Boost, 1, bounds, Some(center)) {
+                        Some(push_toward_center((cl.x, cl.y), center, boost_lead_px, bounds))
+                    } else if (bar.total_troops() == 0 && elapsed >= Duration::from_secs(14)) || elapsed >= Duration::from_secs(16) {
+                        let fb = fallback_boost_target(ctx, bounds);
+                        if let Some(pt) = fb {
+                            tracing::info!("SmartFarm Spell ({}s): fallback {} ke ({},{}) (HP bar hits={})", elapsed.as_secs(), bar.slots[s_idx].name, pt.0, pt.1, hits.len());
+                        }
+                        fb
+                    } else { None }
+                } else { None };
+                if let Some(target) = target_opt {
+                    cast_spell_at(bot, bar, s_idx, kind, target, ctx, hits, elapsed.as_secs(), save_debug, img).await?;
+                    return Ok(Some(SpellGroup::Boost));
+                }
             }
         }
     }
 
-    // 5. Poison: prefer detected enemy red HP bars (Hero / defending CC) near our troops, or fallback >=12s
-    if elapsed >= Duration::from_secs(6) && !hits.is_empty() {
+    // 5. Poison: prefer detected enemy red HP bars (Hero / defending CC) near our troops, or heavy-damage fallback >=12s
+    if group_ok(SpellGroup::Poison) && elapsed >= Duration::from_secs(6) && !hits.is_empty() {
         if let Some(p_idx) = find_spell_slot_idx(bar, SpellKind::Poison) {
             const POISON_SPACE2: i32 = 85 * 85;
             let enemy_bars = detect_enemy_health_bars(img, ctx.diamond, bounds);
@@ -1219,20 +1300,20 @@ pub async fn step_mid_battle_spells(
             }
             if poison_target.is_none() && elapsed >= Duration::from_secs(12) {
                 if let Some(cl) = find_best_troop_cluster(&boost_hits, &ctx.used_points, SpellGroup::Poison, min_bars, bounds) {
-                    if cl.damaged_count >= 2 {
+                    if cl.damaged_count >= 3 {
                         poison_target = Some(push_toward_center((cl.x, cl.y), center, tile_px, bounds));
                     }
                 }
             }
             if let Some(target) = poison_target {
-                cast_spell_at(bot, bar, p_idx, SpellKind::Poison, target, ctx, &hits, elapsed.as_secs(), save_debug, img).await?;
-                return Ok(true);
+                cast_spell_at(bot, bar, p_idx, SpellKind::Poison, target, ctx, hits, elapsed.as_secs(), save_debug, img).await?;
+                return Ok(Some(SpellGroup::Poison));
             }
         }
     }
 
-    // 5. Emergency 46-49% Lightning rescue (if 0 stars & loot stagnant >= 6s or no troops left)
-    if bot.config.attack.smart_zap && stars == 0 {
+    // 6. Emergency 46-49% Lightning rescue (if 0 stars & loot stagnant >= 6s or no troops left)
+    if group_ok(SpellGroup::Zap) && bot.config.attack.smart_zap && stars == 0 {
         if let Some(pct) = cur_pct {
             if (46..=49).contains(&pct) {
                 if let Some(l_idx) = find_spell_slot_idx(bar, SpellKind::Lightning) {
@@ -1241,16 +1322,20 @@ pub async fn step_mid_battle_spells(
                         || (no_troops && elapsed >= Duration::from_secs(20))
                     {
                         let target = if let Some(cl) = find_best_troop_cluster(
-                            &hits,
+                            hits,
                             &ctx.used_points,
                             SpellGroup::Zap,
                             1,
                             bounds,
                         ) {
                             push_toward_center((cl.x, cl.y), center, 25.0, bounds)
+                        } else if let Some((_, tx, ty)) = ctx.enemy_th {
+                            clamp_bounds((tx, ty), bounds)
+                        } else if let Some(hd) = ctx.heavy_defenses.first() {
+                            clamp_bounds((hd.x, hd.y), bounds)
                         } else {
                             let (es, ee) = edge_from_diamond(ctx.diamond, ctx.primary_side, 0, bounds);
-                            clamp_bounds(lerp_point(lerp_point(es, ee, 0.5), center, 0.25), bounds)
+                            clamp_bounds(lerp_point(lerp_point(es, ee, 0.5), center, 0.55), bounds)
                         };
                         tracing::info!(
                             "SmartFarm Spell: Emergency Zap di {}% (0 star) ke ({},{})",
@@ -1265,20 +1350,20 @@ pub async fn step_mid_battle_spells(
                             SpellKind::Lightning,
                             target,
                             ctx,
-                            &hits,
+                            hits,
                             elapsed.as_secs(),
                             save_debug,
                             img,
                         )
                         .await?;
-                        return Ok(true);
+                        return Ok(Some(SpellGroup::Zap));
                     }
                 }
             }
         }
     }
 
-    Ok(false)
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -1513,5 +1598,19 @@ mod tests {
 
         let history = vec![(found.0, found.1, Instant::now())];
         assert!(detect_active_inferno_fire_target(&img, diamond, bounds, &hits, &history).is_none());
+    }
+
+    #[test]
+    fn modern_air_troops_and_group_cooldown_work() {
+        assert!(is_air_troop("AzureDragon"));
+        assert!(is_air_troop("LavaLoon"));
+        assert!(is_air_troop("IceMinion"));
+        assert!(is_air_troop("BroomWitch"));
+        assert!(is_air_troop("SkeletonBarrel"));
+        let mut ctx = SpellBattleContext::new((100, 900, 60, 660), &[Side4::TopLeft], 20);
+        assert!(ctx.group_ready(SpellGroup::Control, Duration::from_secs(2)));
+        ctx.group_last_cast.push((SpellGroup::Control, Instant::now()));
+        assert!(!ctx.group_ready(SpellGroup::Control, Duration::from_secs(2)));
+        assert!(ctx.group_ready(SpellGroup::Boost, Duration::from_secs(2)));
     }
 }

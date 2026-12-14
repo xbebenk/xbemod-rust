@@ -306,8 +306,8 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                 if scroll_idx == 1 && skip_1st {
                     tracing::info!("Skip 1st scroll (drag up)");
                     let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
-                    let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
-                    crate::control::sleep_control(Duration::from_millis(500)).await?;
+                    let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 500).await;
+                    crate::control::sleep_control(Duration::from_millis(1000)).await?;
                 }
 
                 let (candidates, bottom_cost) = find_upgrade_rows(
@@ -460,7 +460,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                 if scroll_idx < 15 {
                     let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
                     let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 1000).await;
-                    crate::control::sleep_control(Duration::from_millis(800)).await?;
+                    crate::control::sleep_control(Duration::from_millis(1000)).await?;
                 }
             }
         }
@@ -607,9 +607,10 @@ async fn scroll_drawer_to_top(bot: &Bot, scrolls_down: usize) -> Result<()> {
     let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
     for _ in 0..(scrolls_down + 1) {
         crate::control::check_control_or(&bot.control).await?;
-        let _ = bot.emulator.swipe(sx, sy_end, sx, sy_start, 700).await;
-        crate::control::sleep_control(Duration::from_millis(450)).await?;
+        let _ = bot.emulator.swipe(sx, sy_end, sx, sy_start, 250).await;
+        crate::control::sleep_control(Duration::from_millis(200)).await?;
     }
+    crate::control::sleep_control(Duration::from_millis(800)).await?;
     Ok(())
 }
 
@@ -722,9 +723,9 @@ async fn run_drawer_single_tab(
 
         if scroll_idx < 7 {
             let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
-            let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 900).await;
+            let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 500).await;
             current_scroll = scroll_idx + 1;
-            crate::control::sleep_control(Duration::from_millis(700)).await?;
+            crate::control::sleep_control(Duration::from_millis(1000)).await?;
         }
     }
 
@@ -755,8 +756,8 @@ async fn run_drawer_single_tab(
             }
             if s_idx <= target_scroll {
                 let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
-                let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 900).await;
-                crate::control::sleep_control(Duration::from_millis(700)).await?;
+                let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 500).await;
+                crate::control::sleep_control(Duration::from_millis(1000)).await?;
             }
         }
         match refound {
@@ -905,9 +906,9 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
 
             if scroll_idx < 7 {
                 let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
-                let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 900).await;
+                let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 500).await;
                 current_scroll = scroll_idx + 1;
-                crate::control::sleep_control(Duration::from_millis(700)).await?;
+                crate::control::sleep_control(Duration::from_millis(1000)).await?;
             }
         }
 
@@ -939,8 +940,8 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
                 }
                 if s_idx <= target_scroll {
                     let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
-                    let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 900).await;
-                    crate::control::sleep_control(Duration::from_millis(700)).await?;
+                    let _ = bot.emulator.swipe(sx, sy_start, sx, sy_end, 500).await;
+                    crate::control::sleep_control(Duration::from_millis(1000)).await?;
                 }
             }
             match refound {
