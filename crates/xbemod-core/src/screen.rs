@@ -70,6 +70,8 @@ pub struct CoCScreenConfig {
     pub main_village_attack: [PixelPoint; 2],
     /// Positive pixel checks for Builder Base bottom-left Attack button.
     pub builder_base_attack: [PixelPoint; 2],
+    /// Boat rect on Main Village to sail to Builder Base (`(0,0,0,0)` = uncalibrated).
+    pub main_boat_to_builder: Rect,
     /// Boat rect on Builder Base to return to Main Village (`(0,0,0,0)` = uncalibrated).
     pub builder_boat_to_main: Rect,
     /// Main-screen discriminator: optional pixel override for normal village.
@@ -87,8 +89,8 @@ pub struct CoCScreenConfig {
     /// Rect/coord of the "Okay" button on the Welcome Back window.
     pub welcome_ok: Rect,
 
-    /// Gold Pass popup: two pixel checks.
-    pub goldpass: [PixelPoint; 2],
+    /// Gold Pass popup: pixel checks (3rd slot optional anti-collision).
+    pub goldpass: [PixelPoint; 3],
     /// Rect/coord of the button to dismiss the Gold Pass popup.
     pub goldpass_ok: Rect,
 
@@ -129,8 +131,8 @@ pub struct CoCScreenConfig {
 
     /// Profile button on main screen to open Profile/Settings modal.
     pub profile_btn: (u32, u32),
-    /// Profile/Settings modal checks (red X at 975,118 + 2nd anchor).
-    pub settings_modal: [PixelPoint; 2],
+    /// Profile/Settings modal checks (red X at 975,118 + left top/bottom borders).
+    pub settings_modal: [PixelPoint; 3],
     /// Close button (red X) rect/coord on Profile/Settings modal.
     pub settings_close: Rect,
     /// My Profile tab inside the Profile/Settings modal.
@@ -303,6 +305,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(45, 680, 0x7C, 0x89, 0x9B), // blue-grey BB Attack button
                 PixelPoint::rgb(70, 685, 0x4E, 0x3C, 0x28), // brown sword hilt
             ],
+            main_boat_to_builder: (0, 0, 0, 0),
             builder_boat_to_main: (0, 0, 0, 0),
             main_mode: PixelPoint::todo(1060, 60),
             builder_mode: PixelPoint::todo(1060, 60),
@@ -318,6 +321,7 @@ impl Default for CoCScreenConfig {
             goldpass: [
                 PixelPoint::rgb(935, 155, 0xF4, 0x15, 0x1D), // check red button
                 PixelPoint::rgb(952, 136, 0x5D, 0x55, 0x52), // check grey border
+                PixelPoint::todo(0, 0),                      // optional 3rd GoldPass anchor
             ],
             goldpass_ok: (920, 150, 0, 0),
 
@@ -362,7 +366,8 @@ impl Default for CoCScreenConfig {
             profile_btn: (50, 50),
             settings_modal: [
                 PixelPoint::rgb(975, 118, 0xDE, 0x21, 0x25), // red X button on Settings modal
-                PixelPoint::rgb(77, 140, 0x5D, 0x55, 0x52),  // left border settings 5D5552
+                PixelPoint::rgb(77, 140, 0x5D, 0x55, 0x52),  // left top border settings 5D5552
+                PixelPoint::rgb(77, 600, 0x5D, 0x55, 0x52),  // left bottom border settings 5D5552
             ],
             settings_close: (975, 118, 0, 0),
             profile_tab: PixelPoint::rgb(150, 85, 0xE8, 0xE8, 0xE0),
@@ -1301,6 +1306,10 @@ pub fn check_obstacles(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCon
         ScreenStep::ReturnHomeLose
     } else if is_update_available(analyzer, img, cfg) {
         ScreenStep::UpdateAvailable
+    } else if is_supercell_drawer(analyzer, img, cfg) {
+        ScreenStep::SupercellIdDrawer
+    } else if is_settings_modal(analyzer, img, cfg) {
+        ScreenStep::SettingsModal
     } else if is_welcome_page(analyzer, img, cfg) {
         ScreenStep::Welcome
     } else if is_goldpass_page(analyzer, img, cfg) {
@@ -1313,10 +1322,6 @@ pub fn check_obstacles(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCon
         ScreenStep::ChestPageCollect
     } else if is_chest_page(analyzer, img, cfg) {
         ScreenStep::ChestPage
-    } else if is_supercell_drawer(analyzer, img, cfg) {
-        ScreenStep::SupercellIdDrawer
-    } else if is_settings_modal(analyzer, img, cfg) {
-        ScreenStep::SettingsModal
     } else if is_magic_item_window(analyzer, img, cfg) {
         ScreenStep::MagicItemWindow
     } else if is_upgrade_window(analyzer, img, cfg) {
@@ -1613,6 +1618,8 @@ pub fn is_welcome_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCon
 /// Gold Pass popup.
 pub fn is_goldpass_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.goldpass, cfg.tolerance)
+        && !is_settings_modal(analyzer, img, cfg)
+        && !is_supercell_drawer(analyzer, img, cfg)
 }
 
 /// Snack Pack popup.
@@ -1673,6 +1680,8 @@ pub fn is_request_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenC
 /// Clan Castle Donate popup window open.
 pub fn is_donate_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     all_match(analyzer, img, &cfg.donate_window, cfg.tolerance)
+        && !is_settings_modal(analyzer, img, cfg)
+        && !is_supercell_drawer(analyzer, img, cfg)
 }
 
 /// Check whether the unread red badge is visible on the chat tab (MainScreen).
@@ -2168,6 +2177,67 @@ pub async fn wait_for_screen_step(
     }
 }
 
+/// Outcome of [`wait_for_main_kind`] responsive polling.
+#[derive(Debug, Clone)]
+pub struct WaitMainKindOutcome {
+    /// Captured image once `target` `MainKind` appeared; `None` if `timeout` elapsed.
+    pub matched_image: Option<Image>,
+    /// Last `ScreenStep` observed (useful to decide whether to retry tapping the boat).
+    pub last_step: ScreenStep,
+    /// Last `MainKind` observed when `last_step == ScreenStep::MainScreen`.
+    pub last_kind: MainKind,
+    /// Last captured frame.
+    pub last_image: Image,
+}
+
+/// Poll responsively every ~200ms until `check_main_screen` detects `target`
+/// (`MainKind::Normal` or `MainKind::Builder`), or until `timeout` elapses.
+pub async fn wait_for_main_kind(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &CoCScreenConfig,
+    target: MainKind,
+    timeout: Duration,
+) -> Result<WaitMainKindOutcome> {
+    let analyzer = ColorAnalyzer::new();
+    let mut deadline = tokio::time::Instant::now() + timeout;
+    let interval = Duration::from_millis(200);
+
+    loop {
+        deadline += crate::control::check_control().await?;
+        let img = capture_screen(emulator, capture, screenshot_path).await?;
+        deadline += crate::control::check_control().await?;
+
+        let last_kind = check_main_screen(&analyzer, &img, cfg).unwrap_or(MainKind::Unknown);
+        let last_step = if last_kind != MainKind::Unknown {
+            ScreenStep::MainScreen
+        } else {
+            detect_screen(&analyzer, &img, cfg)
+        };
+
+        if last_kind == target {
+            return Ok(WaitMainKindOutcome {
+                matched_image: Some(img.clone()),
+                last_step,
+                last_kind,
+                last_image: img,
+            });
+        }
+
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(WaitMainKindOutcome {
+                matched_image: None,
+                last_step,
+                last_kind,
+                last_image: img,
+            });
+        }
+
+        deadline += crate::control::sleep_control(interval).await?;
+    }
+}
+
 async fn wait_for_pixel_point(
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
@@ -2600,6 +2670,23 @@ mod tests {
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.update_available), &cfg), ScreenStep::UpdateAvailable);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.welcome), &cfg), ScreenStep::Welcome);
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.goldpass), &cfg), ScreenStep::GoldPass);
+        assert_eq!(detect_screen(&analyzer, &img_with(&cfg.settings_modal), &cfg), ScreenStep::SettingsModal);
+
+        // Regression: SettingsModal with red [1] badge on Supercell ID Open button (935,155)
+        // must detect SettingsModal without colliding with GoldPass or DonateWindow.
+        let mut settings_with_badge = img_with(&cfg.settings_modal);
+        settings_with_badge.put_pixel(935, 155, Rgba([0xFF, 0x10, 0x10, 255]));
+        settings_with_badge.put_pixel(952, 136, Rgba([0x5D, 0x55, 0x52, 255]));
+        settings_with_badge.put_pixel(421, 60, Rgba([0x14, 0x19, 0x0A, 255]));
+        settings_with_badge.put_pixel(421, 695, Rgba([0x18, 0x1E, 0x0B, 255]));
+        assert_eq!(
+            detect_screen(&analyzer, &settings_with_badge, &cfg),
+            ScreenStep::SettingsModal
+        );
+        assert_eq!(
+            matching_screens(&analyzer, &settings_with_badge, &cfg),
+            vec![ScreenStep::SettingsModal]
+        );
         assert_eq!(detect_screen(&analyzer, &img_with(&cfg.snackpack), &cfg), ScreenStep::SnackPack);
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.snackpack_collect), &cfg),

@@ -182,6 +182,7 @@ impl Default for EmulatorTabState {
 enum VisionTarget {
     Screen,
     Village,
+    BuilderBase,
     Attack,
     Upgrade,
     Donate,
@@ -282,6 +283,9 @@ pub struct ConfigApp {
     last_log_max_offset: f32,
     hovered_log_row: Option<usize>,
     pub vision_status: String,
+    pub vision_builderbase_status: String,
+    pub vision_builderbase_collect_tap: bool,
+    pub vision_builderbase_upgrade_dry_run: bool,
     pub vision_screen_status: String,
     pub vision_attack_status: String,
     pub vision_upgrade_status: String,
@@ -474,6 +478,9 @@ impl ConfigApp {
             last_log_max_offset: 0.0,
             hovered_log_row: None,
             vision_status: String::new(),
+            vision_builderbase_status: String::new(),
+            vision_builderbase_collect_tap: false,
+            vision_builderbase_upgrade_dry_run: true,
             vision_screen_status: String::new(),
             vision_attack_status: String::new(),
             vision_upgrade_status: String::new(),
@@ -664,6 +671,7 @@ impl ConfigApp {
         match target {
             VisionTarget::Screen => self.vision_screen_status = status,
             VisionTarget::Village => self.vision_status = status,
+            VisionTarget::BuilderBase => self.vision_builderbase_status = status,
             VisionTarget::Attack => self.vision_attack_status = status,
             VisionTarget::Upgrade => self.vision_upgrade_status = status,
             VisionTarget::Donate => self.vision_donate_status = status,
@@ -720,7 +728,7 @@ impl ConfigApp {
                 if load_ocr {
                     init_bot_ocr_only(&mut bot)?;
                 }
-                if target == VisionTarget::Upgrade {
+                if matches!(target, VisionTarget::Upgrade | VisionTarget::BuilderBase) {
                     let dir = std::path::Path::new("assets").join("templates").join("auto_upgrade");
                     bot.auto_upgrade_assets =
                         xbemod_core::auto_upgrade::assets::AutoUpgradeAssets::load(&dir);
@@ -2144,6 +2152,7 @@ impl ConfigApp {
     }
 
     fn village_tab(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
         self.card_with_icon(
             ui,
             icons::COINS,
@@ -2291,6 +2300,89 @@ impl ConfigApp {
                 });
             },
         );
+
+        ui.add_space(10.0);
+        self.card_with_icon(
+            ui,
+            icons::COMPASS,
+            "Builder Base",
+            Some("Switch via Boat, collect resources/Gems/Elixir Cart, Clock Tower, and Master Builder / Star Lab upgrade"),
+            |s, ui| {
+                ui.add_enabled_ui(!s.running, |ui| {
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.builder_base_enabled,
+                        "Enable Builder Base Routine (switch via Boat -> BB -> return to Main Village)",
+                    );
+                    ui.add_space(6.0);
+
+                    ui.add_enabled_ui(s.config.village.builder_base_enabled, |ui| {
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.village.builder_base_collect,
+                            "Collect Builder Gold / Elixir / Gems & Elixir Cart (gentong dekat perahu)",
+                        );
+                        ui.add_space(4.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.village.builder_base_upgrade,
+                            "Auto-Upgrade Builder Base (Master Builder & Star Laboratory)",
+                        );
+                        ui.add_space(4.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.scheduler.clock_tower,
+                            "Clock Tower Boost (auto-tap jika tersedia)",
+                        );
+                        ui.add_space(4.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.village.builder_base_attack,
+                            "Builder Base Attack (stub — belum aktif, skip aman)",
+                        );
+                        ui.add_space(10.0);
+
+                        egui::Grid::new("builder_base_intervals_grid")
+                            .num_columns(2)
+                            .spacing([14.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("BB Visit Interval (single-account)")
+                                        .color(TEXT_SECONDARY),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut s.config.village.builder_base_interval_secs,
+                                        )
+                                        .range(60..=86400)
+                                        .suffix(" s"),
+                                    );
+                                    ui.label(
+                                        RichText::new("(Multi-account: otomatis 1x per cycle)")
+                                            .size(11.5)
+                                            .color(TEXT_MUTED),
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label(
+                                    RichText::new("Clock Tower Interval").color(TEXT_SECONDARY),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(
+                                        &mut s.config.scheduler.clock_tower_interval_hours,
+                                    )
+                                    .range(1..=24)
+                                    .suffix(" h"),
+                                );
+                                ui.end_row();
+                            });
+                    });
+                });
+            },
+        );
+        });
     }
 
     fn vision_tab(&mut self, ui: &mut egui::Ui) {
@@ -2861,6 +2953,122 @@ impl ConfigApp {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&s.vision_status)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    }
+                },
+            );
+
+            self.card_with_icon(
+                ui,
+                icons::COMPASS,
+                "Builder Base (builderbase)",
+                Some("Test boat switch (Main <-> Builder Base), BB collect/Elixir Cart/Clock Tower, dan Master Builder / Star Lab upgrade (overlay di Logs/builderbase_crops)"),
+                |s, ui| {
+                    let collect_tap = s.vision_builderbase_collect_tap;
+                    let bb_dry_run = s.vision_builderbase_upgrade_dry_run;
+                    ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(format!("{}  Test Boat & BB Status", icons::SCAN))
+                                .on_hover_text("Deteksi MainKind dan posisi Boat (boat_to_builder / boat_to_main)")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Boat & BB Status...");
+                                s.spawn_vision_task(
+                                    VisionTarget::BuilderBase,
+                                    false,
+                                    false,
+                                    "Running Test Boat & BB Status...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_builderbase_boat_detect(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test Switch Roundtrip", icons::COMPASS))
+                                .on_hover_text("Switch Main Village -> Builder Base (responsive wait 5s + retry) lalu balik ke Main Village")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Switch Roundtrip...");
+                                s.spawn_vision_task(
+                                    VisionTarget::BuilderBase,
+                                    false,
+                                    false,
+                                    "Running Builder Base Switch Roundtrip...",
+                                    |mut b| async move {
+                                        *b.control.lock().unwrap() = RunState::Running;
+                                        let msg = xbemod_core::vision_test::test_builderbase_switch_roundtrip(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test BB Collect Scan", icons::COINS))
+                                .on_hover_text("Scan diamond BB (BL/BH), bb_gold, bb_elixir, bb_gems, elixir_cart, & clock_tower")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test BB Collect Scan...");
+                                s.spawn_vision_task(
+                                    VisionTarget::BuilderBase,
+                                    false,
+                                    false,
+                                    "Running Test BB Collect Scan...",
+                                    move |mut b| async move {
+                                        *b.control.lock().unwrap() = RunState::Running;
+                                        let msg = xbemod_core::vision_test::test_builderbase_collect_scan(&mut b, collect_tap).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
+                                    },
+                                );
+                            }
+                            ui.checkbox(
+                                &mut s.vision_builderbase_collect_tap,
+                                "Execute collect taps",
+                            );
+
+                            if ui
+                                .button(format!("{}  Test BB Upgrade", icons::HAMMER))
+                                .on_hover_text("Baca HUD BB & scan/uji Master Builder + Star Lab")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test BB Upgrade...");
+                                s.spawn_vision_task(
+                                    VisionTarget::BuilderBase,
+                                    true,
+                                    false,
+                                    "Running Test BB Upgrade...",
+                                    move |mut b| async move {
+                                        *b.control.lock().unwrap() = RunState::Running;
+                                        let msg = xbemod_core::vision_test::test_builderbase_upgrade_scan(&mut b, bb_dry_run).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
+                                    },
+                                );
+                            }
+                            ui.checkbox(
+                                &mut s.vision_builderbase_upgrade_dry_run,
+                                "Dry-run BB upgrade",
+                            );
+                        });
+                    });
+                    if !s.vision_builderbase_status.is_empty() {
+                        ui.add_space(6.0);
+                        egui::Frame::none()
+                            .fill(BG_INPUT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&s.vision_builderbase_status)
                                             .monospace()
                                             .color(TEXT_PRIMARY),
                                     )
@@ -4861,6 +5069,9 @@ mod tests {
             last_log_max_offset: 0.0,
             hovered_log_row: None,
             vision_status: String::new(),
+            vision_builderbase_status: String::new(),
+            vision_builderbase_collect_tap: false,
+            vision_builderbase_upgrade_dry_run: true,
             vision_screen_status: String::new(),
             vision_attack_status: String::new(),
             vision_upgrade_status: String::new(),

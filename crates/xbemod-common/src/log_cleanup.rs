@@ -51,6 +51,7 @@ pub fn cleanup_logs_dir(logs_dir: &Path, cfg: &LogCleanupConfig) -> LogCleanupSu
     // 2. Prune ephemeral debug image folders.
     for sub in [
         "attack_crops",
+        "builderbase_crops",
         "screen_crops",
         "donate_crops",
         "upgrade_crops",

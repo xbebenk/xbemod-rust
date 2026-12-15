@@ -653,6 +653,15 @@ pub struct VillageTasksConfig {
     pub clan_games: bool,
     /// Enable Builder Base routine (switch via boat, collect, clock tower, etc.).
     pub builder_base_enabled: bool,
+    /// Collect Builder Gold, Builder Elixir, Gem Mine, and Elixir Cart in Builder Base.
+    pub builder_base_collect: bool,
+    /// Run Builder Base upgrade routine (Master Builder & Star Laboratory).
+    pub builder_base_upgrade: bool,
+    /// Run Builder Base attack routine (stub placeholder).
+    pub builder_base_attack: bool,
+    /// Minimum interval between Builder Base visits in single-account mode (seconds).
+    /// When multi-account switching is active, Builder Base runs once per account cycle.
+    pub builder_base_interval_secs: u64,
 }
 
 impl Default for VillageTasksConfig {
@@ -669,6 +678,10 @@ impl Default for VillageTasksConfig {
             clear_obstacles: false,
             clan_games: false,
             builder_base_enabled: false,
+            builder_base_collect: true,
+            builder_base_upgrade: true,
+            builder_base_attack: false,
+            builder_base_interval_secs: 1800,
         }
     }
 }

@@ -1,0 +1,59 @@
+Mantap, `cargo test --workspace` sudah hijau semua! 🎉
+
+---
+
+### Ringkasan yang Sudah Terpasang
+
+1. **Config & Cleanup (`crates/xbemod-common`)**
+   - `VillageTasksConfig` (`config.rs`): ditambah `builder_base_collect` (`true`), `builder_base_upgrade` (`true`), `builder_base_attack` (`false`, stub), dan `builder_base_interval_secs` (`1800`).
+   - `log_cleanup.rs`: folder `Logs/builderbase_crops/` ikut dibersihkan otomatis.
+
+2. **Responsive Boat Wait (`crates/xbemod-core/src/screen.rs`)**
+   - Tambah `main_boat_to_builder: Rect` (pasangan `builder_boat_to_main: Rect`).
+   - Tambah `wait_for_main_kind()` yang poll tiap `200ms` sampai `MainKind::Builder` / `MainKind::Normal` terdeteksi: langsung selesai begitu muncul (tidak nunggu penuh 5 detik), dan jika timeout 5 detik masih di pulau asal -> otomatis tap ulang perahunya (maks 3x percobaan).
+
+3. **Modul Builder Base (`crates/xbemod-core/src/builderbase/`)**
+   - `mod.rs`: `run_builderbase_routine`, `switch_to_builder_base`, `switch_to_main_village`, `should_run_builderbase` (**1x per rotasi akun** jika `switch_accounts` aktif; pakai cooldown `builder_base_interval_secs` jika single-account), serta selalu berusaha pulang ke `MainKind::Normal` di akhir routine.
+   - `roi.rs`: `BuilderBaseRoiConfig` & konstanta `asset_paths`.
+   - `collect.rs`: collect `bb_gold`, `bb_elixir`, `bb_gems` di dalam diamond BB (`BL`/`BH`), plus **Elixir Cart** (gentong dekat perahu beserta tombol Collect popup-nya) dan **Clock Tower** (opsional sesuai `config.scheduler.clock_tower`).
+   - `upgrade.rs`: baca HUD Builder Gold / Builder Elixir / Gems / Master Builders, buka Master Builder Menu, jalankan upgrade **Buildings** & **Star Laboratory** (support header/tab check khusus BB & dry-run).
+   - `attack.rs`: stub `run_builder_base_attack_stub()` (log & skip aman).
+   - Terintegrasi ke `bot.rs` (`builderbase_routine`, `ensure_main_village`, serta `last_builder_base` & `last_clock_tower` per akun di `AccountState`).
+
+4. **Vision Tests (`vision_test.rs` + GUI Vision Tester)**
+   - Card baru **"Builder Base (builderbase)"** di tab Vision Tester GUI dengan 4 tombol:
+     - **Test Boat & BB Status** -> simpan `Logs/builderbase_crops/boat_overlay.png`
+     - **Test Switch Roundtrip** -> uji pindah `Normal -> Builder -> Normal` + ukur durasi ms
+     - **Test BB Collect Scan** (+ checkbox *Execute collect taps*) -> simpan `Logs/builderbase_crops/collect_overlay.png`
+     - **Test BB Upgrade** (+ checkbox *Dry-run BB upgrade*) -> simpan `Logs/builderbase_crops/upgrade_hud_overlay.png`
+
+---
+
+### Daftar Path & Nama File Template Builder Base (untuk Di-crop 1080x760)
+
+Silakan taruh hasil crop PNG di path berikut (semua yang belum ada akan di-skip aman dengan log info, jadi bisa dilengkapi bertahap):
+
+- **Boat & Clock Tower (`assets/templates/builderbase/`)**:
+  - `assets/templates/builderbase/boat_to_builder.png` *(perahu di Main Village menuju BB)*
+  - `assets/templates/builderbase/boat_to_main.png` *(perahu di BB menuju Main Village)*
+  - `assets/templates/builderbase/clock_tower.png` *(opsional — bangunan/ikon Clock Tower)*
+  - `assets/templates/builderbase/clock_tower_boost_free.png` *(opsional — tombol Boost gratis hijau)*
+  - `assets/templates/builderbase/clock_tower_boost.png` *(opsional — tombol Boost alternatif)*
+
+- **Collect & Gentong Elixir (`assets/templates/builderbase/collect/`)**:
+  - `assets/templates/builderbase/collect/bb_gold.png` *(bubble koin Builder Gold)*
+  - `assets/templates/builderbase/collect/bb_elixir.png` *(bubble tetes Builder Elixir)*
+  - `assets/templates/builderbase/collect/bb_gems.png` *(bubble Gem Mine)*
+  - `assets/templates/builderbase/collect/elixir_cart.png` *(gentong Elixir dekat perahu)*
+  - `assets/templates/builderbase/collect/elixir_cart_collect.png` *(tombol Collect di dalam popup gentong Elixir)*
+
+- **Upgrade Menu BB (`assets/templates/builderbase/upgrade/`, opsional / override dari `auto_upgrade`)**:
+  - `assets/templates/builderbase/upgrade/tab_buildings.png` *(header tab Master Builder / Buildings jika berbeda dari Main Village)*
+  - `assets/templates/builderbase/upgrade/tab_lab.png` *(header tab Star Laboratory)*
+  - `assets/templates/builderbase/upgrade/res_gold.png` *(ikon Builder Gold di baris upgrade)*
+  - `assets/templates/builderbase/upgrade/res_elixir.png` *(ikon Builder Elixir di baris upgrade)*
+  - `assets/templates/builderbase/upgrade/upgrade_button.png` *(jika tombol Upgrade BB berbeda)*
+
+*(Tip: kalau ada posisi ROI seperti `bb_builders_hud`, `bb_tab_buildings`, `bb_tab_lab`, atau `main_boat_search_rect` yang sedikit meleset saat kamu jalankan Vision Tester nanti, tinggal kirim hasil screenshot overlay dari `Logs/builderbase_crops/` atau koordinatnya ke sini, nanti langsung kita rapikan!)*
+
+Untuk mengaktifkan saat bot run penuh nanti, di file profil TOML bagian `[village]` tinggal set `builder_base_enabled = true` (atau kalau sekalian mau dibuatkan toggle-nya di tab Village GUI, bilang aja ya kak!).

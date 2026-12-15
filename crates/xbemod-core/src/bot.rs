@@ -30,6 +30,8 @@ struct AccountState {
     last_request: Option<Instant>,
     last_donate: Option<Instant>,
     last_donate_empty: Option<Instant>,
+    last_builder_base: Option<Instant>,
+    last_clock_tower: Option<Instant>,
     upgrade_session: crate::auto_upgrade::models::UpgradeSession,
     village_report: Option<crate::village::report::VillageReport>,
     detected_th_level: Option<u8>,
@@ -110,6 +112,8 @@ pub struct Bot {
     pub last_request: Option<Instant>,
     pub last_donate: Option<Instant>,
     pub last_donate_empty: Option<Instant>,
+    pub last_builder_base: Option<Instant>,
+    pub last_clock_tower: Option<Instant>,
     pub cycle_interval: Duration,
     pub attack_interval: Duration,
     pub collect_interval: Duration,
@@ -178,7 +182,7 @@ impl Bot {
         Ok(None)
     }
 
-    fn set_telemetry_step(&self, label: &str) {
+    pub(crate) fn set_telemetry_step(&self, label: &str) {
         if let Ok(mut t) = self.telemetry.lock() {
             t.step_label = label.to_string();
         }
@@ -297,6 +301,8 @@ impl Bot {
             last_request: None,
             last_donate: None,
             last_donate_empty: None,
+            last_builder_base: None,
+            last_clock_tower: None,
             cycle_interval,
             attack_interval: Duration::ZERO,
             collect_interval,
@@ -458,17 +464,9 @@ impl Bot {
         let kind = self.recover_main_screen_kind(timeout).await?;
         if kind == MainKind::Builder {
             tracing::warn!("Bot berada di Builder Base padahal butuh Main Village!");
-            if self.screen_cfg.builder_boat_to_main != (0, 0, 0, 0) {
-                tracing::info!("Mengetuk Boat untuk kembali ke Main Village...");
-                crate::helpers::click::tap_rect_random(
-                    &*self.emulator,
-                    self.screen_cfg.builder_boat_to_main,
-                )
-                .await?;
-                crate::control::sleep_control(Duration::from_secs(2)).await?;
+            if !crate::builderbase::switch_to_main_village(self, timeout).await? {
+                tracing::warn!("ensure_main_village: gagal kembali via boat, coba recover ulang");
                 let _ = self.recover_main_screen_kind(timeout).await?;
-                self.needs_converge = true;
-                self.village_diamond = None;
             }
         }
         Ok(())
@@ -846,11 +844,7 @@ impl Bot {
     }
 
     async fn builderbase_routine(&mut self) -> Result<()> {
-        if !self.config.village.builder_base_enabled {
-            return Ok(());
-        }
-        tracing::debug!("builderbase_routine: belum diimplementasikan (skip)");
-        Ok(())
+        crate::builderbase::run_builderbase_routine(self).await
     }
 
     async fn switch_or_halt_at_end(&mut self, halted: bool) -> Result<Option<bool>> {
@@ -962,6 +956,8 @@ impl Bot {
                     last_request: self.last_request,
                     last_donate: self.last_donate,
                     last_donate_empty: self.last_donate_empty,
+                    last_builder_base: self.last_builder_base,
+                    last_clock_tower: self.last_clock_tower,
                     upgrade_session: self.auto_upgrade_session.borrow().clone(),
                     village_report: self.last_village_report.clone(),
                     detected_th_level: cur_th,
@@ -987,6 +983,8 @@ impl Bot {
         self.last_request = next_state.last_request;
         self.last_donate = next_state.last_donate;
         self.last_donate_empty = next_state.last_donate_empty;
+        self.last_builder_base = next_state.last_builder_base;
+        self.last_clock_tower = next_state.last_clock_tower;
         *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
         self.last_village_report = next_state.village_report;
         if let Ok(mut t) = self.telemetry.lock() {

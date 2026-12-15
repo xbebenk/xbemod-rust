@@ -1278,3 +1278,357 @@ pub async fn test_detect_own_th_with_probe(
     converge_before_own_th_test(bot).await?;
     crate::village::townhall::detect_own_th_level_with_probe(bot, true).await
 }
+
+fn draw_rect_bounds(
+    img: &mut xbemod_vision::Image,
+    bounds: (i32, i32, i32, i32),
+    color: (u8, u8, u8, u8),
+    thickness: i32,
+) {
+    let w = (bounds.2 - bounds.0).max(0) as u32;
+    let h = (bounds.3 - bounds.1).max(0) as u32;
+    if w > 0 && h > 0 {
+        crate::helpers::pixels::draw_rect(img, bounds.0, bounds.1, w, h, color, thickness);
+    }
+}
+
+fn draw_boat_probe(
+    screen: &xbemod_vision::Image,
+    overlay: &mut xbemod_vision::Image,
+    det: &crate::builderbase::BoatDetection,
+    roi_color: (u8, u8, u8, u8),
+) -> String {
+    draw_rect_bounds(overlay, det.search_rect, roi_color, 2);
+    if det.fallback_rect.2 > 0 && det.fallback_rect.3 > 0 {
+        crate::helpers::pixels::draw_rect(
+            overlay,
+            det.fallback_rect.0,
+            det.fallback_rect.1,
+            det.fallback_rect.2,
+            det.fallback_rect.3,
+            (0, 220, 255, 255),
+            2,
+        );
+    }
+    if let Some(m) = &det.template_match {
+        let (cx, cy) = m.center();
+        crate::helpers::pixels::draw_rect(overlay, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 2);
+        return format!(
+            "{}:TEMPLATE@({},{},conf={:.2})",
+            det.direction, cx, cy, m.confidence
+        );
+    }
+
+    let near_miss = if det.template_exists {
+        Template::load(Path::new(det.template_path))
+            .ok()
+            .and_then(|t| {
+                let probe = TemplateMatcher {
+                    min_confidence: 0.0,
+                    scales: vec![0.95, 1.0, 1.05],
+                    ..Default::default()
+                };
+                probe.find_best_region(screen, &t, det.search_rect)
+            })
+    } else {
+        None
+    };
+
+    if let Some(nm) = near_miss {
+        let (cx, cy) = nm.center();
+        crate::helpers::pixels::draw_rect(overlay, nm.x, nm.y, nm.w, nm.h, (255, 70, 70, 255), 2);
+        format!(
+            "{}:{}(target={:?}, near_miss={:.2}@({},{}))",
+            det.direction, det.source, det.target, nm.confidence, cx, cy
+        )
+    } else {
+        format!(
+            "{}:{}(target={:?}, tmpl_exists={})",
+            det.direction, det.source, det.target, det.template_exists
+        )
+    }
+}
+
+/// Vision Tester: inspect MainKind & Boat detection (`boat_to_builder.png` / `boat_to_main.png` + fallback rects),
+/// saving raw + overlay to `Logs/builderbase_crops/boat_overlay.png`.
+pub async fn test_builderbase_boat_detect(bot: &mut crate::Bot) -> Result<String> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("builderbase_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("boat_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    let kind = if step == crate::screen::ScreenStep::MainScreen {
+        crate::screen::detect_main_kind(&analyzer, &screen, &bot.screen_cfg)
+    } else {
+        crate::screen::MainKind::Unknown
+    };
+
+    let roi = crate::builderbase::roi::BuilderBaseRoiConfig::default();
+    let mut overlay = screen.clone();
+
+    let boat_desc = match kind {
+        crate::screen::MainKind::Normal => {
+            let det = crate::builderbase::detect_boat_to_builder(
+                &screen,
+                &roi,
+                bot.screen_cfg.main_boat_to_builder,
+            );
+            draw_boat_probe(&screen, &mut overlay, &det, (255, 220, 0, 255))
+        }
+        crate::screen::MainKind::Builder => {
+            let det = crate::builderbase::detect_boat_to_main(
+                &screen,
+                &roi,
+                bot.screen_cfg.builder_boat_to_main,
+            );
+            draw_boat_probe(&screen, &mut overlay, &det, (255, 220, 0, 255))
+        }
+        crate::screen::MainKind::Unknown => {
+            let d1 = crate::builderbase::detect_boat_to_builder(
+                &screen,
+                &roi,
+                bot.screen_cfg.main_boat_to_builder,
+            );
+            let d2 = crate::builderbase::detect_boat_to_main(
+                &screen,
+                &roi,
+                bot.screen_cfg.builder_boat_to_main,
+            );
+            format!(
+                "{} | {}",
+                draw_boat_probe(&screen, &mut overlay, &d1, (255, 220, 0, 255)),
+                draw_boat_probe(&screen, &mut overlay, &d2, (255, 120, 0, 255))
+            )
+        }
+    };
+
+    let _ = overlay.save(dbg_dir.join("boat_overlay.png"));
+    Ok(format!(
+        "Screen={:?}({:?}) | {} | saved Logs/builderbase_crops/boat_overlay.png",
+        step, kind, boat_desc
+    ))
+}
+
+/// Vision Tester: live roundtrip Boat switch (`MainKind::Normal` -> `MainKind::Builder` -> `MainKind::Normal`)
+/// using responsive 5s polling + retry.
+pub async fn test_builderbase_switch_roundtrip(bot: &mut crate::Bot) -> Result<String> {
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        let t0 = std::time::Instant::now();
+        let to_bb = crate::builderbase::switch_to_builder_base(bot, std::time::Duration::from_secs(30)).await?;
+        let bb_ms = t0.elapsed().as_millis();
+        if !to_bb {
+            return Ok(format!(
+                "Switch Roundtrip gagal pada Normal->Builder ({}ms). Cek Logs/builderbase_crops/boat_overlay.png atau template boat_to_builder.png",
+                bb_ms
+            ));
+        }
+
+        crate::control::sleep_control(std::time::Duration::from_millis(600)).await?;
+
+        let t1 = std::time::Instant::now();
+        let to_main = crate::builderbase::switch_to_main_village(bot, std::time::Duration::from_secs(30)).await?;
+        let main_ms = t1.elapsed().as_millis();
+        if !to_main {
+            return Ok(format!(
+                "Normal->Builder OK ({}ms), tapi Builder->Normal GAGAL ({}ms). Cek template boat_to_main.png / builder_boat_to_main",
+                bb_ms, main_ms
+            ));
+        }
+
+        Ok(format!(
+            "Switch Roundtrip OK | Normal->Builder={}ms | Builder->Normal={}ms",
+            bb_ms, main_ms
+        ))
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(msg) => Ok(msg),
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Builder Base switch roundtrip dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Vision Tester: scan Builder Base diamond (`BL`/`BH`), `bb_gold`, `bb_elixir`, `bb_gems`, `elixir_cart`,
+/// and `clock_tower`, saving overlay to `Logs/builderbase_crops/collect_overlay.png`.
+/// Set `execute_taps = true` to actually tap the detected targets on Builder Base.
+pub async fn test_builderbase_collect_scan(
+    bot: &mut crate::Bot,
+    execute_taps: bool,
+) -> Result<String> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("builderbase_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("collect_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    let kind = if step == crate::screen::ScreenStep::MainScreen {
+        crate::screen::detect_main_kind(&analyzer, &screen, &bot.screen_cfg)
+    } else {
+        crate::screen::MainKind::Unknown
+    };
+
+    let roi = crate::builderbase::roi::BuilderBaseRoiConfig::default();
+    let vs = crate::village::size::get_village_size(&screen);
+    let (hits, missing) =
+        crate::builderbase::collect::scan_builder_base_collect_targets(&screen, vs.diamond, &roi);
+
+    let mut overlay = screen.clone();
+    if let Some((l, r, t, b)) = vs.diamond {
+        let mid_x = (l + r) / 2;
+        let mid_y = (t + b) / 2;
+        crate::helpers::pixels::draw_line(&mut overlay, (mid_x, t), (r, mid_y), (0, 220, 255, 255), 2);
+        crate::helpers::pixels::draw_line(&mut overlay, (r, mid_y), (mid_x, b), (0, 220, 255, 255), 2);
+        crate::helpers::pixels::draw_line(&mut overlay, (mid_x, b), (l, mid_y), (0, 220, 255, 255), 2);
+        crate::helpers::pixels::draw_line(&mut overlay, (l, mid_y), (mid_x, t), (0, 220, 255, 255), 2);
+    }
+    draw_rect_bounds(&mut overlay, roi.elixir_cart_search_rect, (255, 165, 0, 255), 2);
+    draw_rect_bounds(&mut overlay, roi.clock_tower_search_rect, (255, 80, 220, 255), 1);
+
+    let mut hit_desc = Vec::new();
+    for h in &hits {
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            h.bbox.0,
+            h.bbox.1,
+            h.bbox.2,
+            h.bbox.3,
+            (0, 255, 0, 255),
+            2,
+        );
+        hit_desc.push(format!("{}@({},{},{:.2})", h.label, h.tap_x, h.tap_y, h.confidence));
+    }
+
+    let ct_path = Path::new(crate::builderbase::roi::asset_paths::CLOCK_TOWER);
+    let ct_desc = if xbemod_vision::assets::exists(ct_path) {
+        if let Ok(tmpl) = Template::load(ct_path) {
+            if let Some(m) = crate::helpers::image_search::match_in_rect(
+                &screen,
+                &tmpl,
+                roi.clock_tower_search_rect,
+                0.78,
+            ) {
+                let (cx, cy) = m.center();
+                crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, (255, 80, 220, 255), 2);
+                format!("ClockTower@({},{},{:.2})", cx, cy, m.confidence)
+            } else {
+                "ClockTower:MISS".to_string()
+            }
+        } else {
+            "ClockTower:LOAD_ERR".to_string()
+        }
+    } else {
+        "ClockTower:NO_TMPL".to_string()
+    };
+
+    let _ = overlay.save(dbg_dir.join("collect_overlay.png"));
+
+    let mut live_note = String::new();
+    if execute_taps && kind == crate::screen::MainKind::Builder {
+        let ctrl = std::sync::Arc::clone(&bot.control);
+        let res = crate::control::scope_control(ctrl, async {
+            crate::builderbase::collect::collect_builder_base(bot, &roi, false).await
+        })
+        .await?;
+        live_note = format!(
+            " | LIVE tapped={} cart={} ct={}",
+            res.hits.len(),
+            res.elixir_cart_collected,
+            res.clock_tower_boosted
+        );
+    }
+
+    Ok(format!(
+        "Screen={:?}({:?}) scenery={} | hits={:?} | {} | missing={:?}{} | saved Logs/builderbase_crops/collect_overlay.png",
+        step, kind, vs.scenery, hit_desc, ct_desc, missing, live_note
+    ))
+}
+
+/// Vision Tester: inspect Builder Base HUD (`BG`/`BE`/`GEM`/`MasterBuilders`) and run BB upgrade scan
+/// (`dry_run = true` scans without tapping Upgrade), saving HUD overlay to `Logs/builderbase_crops/upgrade_hud_overlay.png`.
+pub async fn test_builderbase_upgrade_scan(
+    bot: &mut crate::Bot,
+    dry_run: bool,
+) -> Result<String> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("builderbase_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("upgrade_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    let kind = if step == crate::screen::ScreenStep::MainScreen {
+        crate::screen::detect_main_kind(&analyzer, &screen, &bot.screen_cfg)
+    } else {
+        crate::screen::MainKind::Unknown
+    };
+
+    let roi = crate::builderbase::roi::BuilderBaseRoiConfig::default();
+    let mut overlay = screen.clone();
+    for (r, col) in [
+        (roi.bb_gold_hud, (255, 220, 0, 255)),
+        (roi.bb_elixir_hud, (255, 80, 220, 255)),
+        (roi.bb_gems_hud, (0, 255, 140, 255)),
+        (roi.bb_builders_hud, (0, 220, 255, 255)),
+    ] {
+        crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, col, 2);
+    }
+    crate::helpers::pixels::draw_rect(
+        &mut overlay,
+        roi.bb_builder_btn.0 - 8,
+        roi.bb_builder_btn.1 - 8,
+        17,
+        17,
+        (255, 140, 0, 255),
+        2,
+    );
+    let _ = overlay.save(dbg_dir.join("upgrade_hud_overlay.png"));
+
+    let hud_rep = {
+        let ocr = bot.auto_upgrade_ocr.borrow();
+        crate::builderbase::upgrade::read_bb_report_from_image(&screen, &ocr, &roi, &bot.screen_cfg)
+    };
+
+    if kind != crate::screen::MainKind::Builder && step != crate::screen::ScreenStep::BuilderMenu {
+        return Ok(format!(
+            "Screen={:?}({:?}) | bukan Builder Base (pindah ke BB dulu untuk scan BuilderMenu) | saved Logs/builderbase_crops/upgrade_hud_overlay.png",
+            step, kind
+        ));
+    }
+
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let res = crate::control::scope_control(ctrl, async {
+        crate::builderbase::upgrade::run_builder_base_upgrade(bot, &roi, dry_run).await
+    })
+    .await?;
+
+    Ok(format!(
+        "BB Upgrade ({}) | BG={} BE={} GEM={} Builders={}/{} | tab={:?} hdr={:?} | bld_cand={} lab_cand={} | upgraded(bld={}, lab={}) | saved Logs/builderbase_crops/upgrade_hud_overlay.png",
+        if dry_run { "DRY-RUN" } else { "LIVE" },
+        hud_rep.gold.max(res.report.gold),
+        hud_rep.elixir.max(res.report.elixir),
+        hud_rep.gems.max(res.report.gems),
+        res.report.free_builders,
+        res.report.total_builders,
+        res.active_tab,
+        res.drawer_header,
+        res.buildings_candidates,
+        res.lab_candidates,
+        res.buildings_upgraded,
+        res.lab_upgraded
+    ))
+}
