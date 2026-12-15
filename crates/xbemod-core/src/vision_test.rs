@@ -1632,3 +1632,218 @@ pub async fn test_builderbase_upgrade_scan(
         res.lab_upgraded
     ))
 }
+
+/// Vision Tester: detect Builder Base MainScreen + VillageReportBB (BG/BE/GEM/Builders)
+/// + Star Bonus availability (`bb_star_bonus_rect`), saving overlay to
+/// `Logs/builderbase_crops/bb_main_status_overlay.png`.
+pub async fn test_builderbase_main_status_and_stars(bot: &mut crate::Bot) -> Result<String> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = Path::new("Logs").join("builderbase_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("bb_main_status_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    let kind = if step == crate::screen::ScreenStep::MainScreen {
+        crate::screen::detect_main_kind(&analyzer, &screen, &bot.screen_cfg)
+    } else {
+        crate::screen::MainKind::Unknown
+    };
+
+    let roi = crate::builderbase::roi::BuilderBaseRoiConfig::default();
+    let rep = {
+        let ocr = bot.auto_upgrade_ocr.borrow();
+        crate::builderbase::upgrade::read_bb_report_from_image(&screen, &ocr, &roi, &bot.screen_cfg)
+    };
+    let (star_avail, white_star_px, green_tick_px) =
+        crate::builderbase::attack::inspect_bb_star_bonus(&screen, &roi);
+
+    let mut overlay = screen.clone();
+    for (r, col) in [
+        (roi.bb_gold_hud, (255, 220, 0, 255)),
+        (roi.bb_elixir_hud, (255, 80, 220, 255)),
+        (roi.bb_gems_hud, (0, 255, 140, 255)),
+        (roi.bb_builders_hud, (0, 220, 255, 255)),
+    ] {
+        crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, col, 2);
+    }
+    let star_col = if star_avail { (0, 255, 90, 255) } else { (255, 70, 70, 255) };
+    crate::helpers::pixels::draw_rect(
+        &mut overlay,
+        roi.bb_star_bonus_rect.0,
+        roi.bb_star_bonus_rect.1,
+        roi.bb_star_bonus_rect.2,
+        roi.bb_star_bonus_rect.3,
+        star_col,
+        2,
+    );
+    crate::helpers::pixels::draw_rect(
+        &mut overlay,
+        roi.bb_attack_btn.0,
+        roi.bb_attack_btn.1,
+        roi.bb_attack_btn.2,
+        roi.bb_attack_btn.3,
+        (80, 180, 255, 255),
+        2,
+    );
+    for (idx, p) in bot.screen_cfg.builder_base_attack.iter().enumerate() {
+        if p.is_calibrated() {
+            let ok = analyzer.color_at(&screen, p.x, p.y, p.color, bot.screen_cfg.tolerance);
+            let c = if ok { (0, 255, 90, 255) } else { (255, 65, 65, 255) };
+            crate::helpers::pixels::draw_rect(&mut overlay, p.x as i32 - 5, p.y as i32 - 5, 11, 11, c, 2);
+            crate::helpers::pixels::draw_text_5x7(
+                &mut overlay,
+                p.x as i32 - 5,
+                (p.y as i32 - 14).max(2),
+                &format!("BB{}", idx),
+                1,
+                c,
+            );
+        }
+    }
+    let _ = overlay.save(dbg_dir.join("bb_main_status_overlay.png"));
+
+    Ok(format!(
+        "Screen={:?}({:?}) | VillageReportBB: BG={} BE={} GEM={} Builders={}/{} ok={} | StarBonus={} (white_star_px={}, green_tick_px={}) | saved Logs/builderbase_crops/bb_main_status_overlay.png",
+        step,
+        kind,
+        rep.gold,
+        rep.elixir,
+        rep.gems,
+        rep.free_builders,
+        rep.total_builders,
+        rep.ok,
+        if star_avail { "AVAIL" } else { "DONE/NONE" },
+        white_star_px,
+        green_tick_px
+    ))
+}
+
+/// Vision Tester: click the Builder Base Attack button and verify `StartAttackWindow` (`Find Now!` page),
+/// without tapping `Find Now!`. Saves overlay to `Logs/builderbase_crops/bb_find_now_overlay.png`.
+pub async fn test_builderbase_attack_open_find_now(bot: &mut crate::Bot) -> Result<String> {
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        let roi = crate::builderbase::roi::BuilderBaseRoiConfig::default();
+        let analyzer = xbemod_vision::ColorAnalyzer::new();
+        let dbg_dir = Path::new("Logs").join("builderbase_crops");
+        let _ = std::fs::create_dir_all(&dbg_dir);
+
+        let initial = crate::helpers::pixels::grab_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+        )
+        .await?;
+        let mut step = crate::screen::detect_screen(&analyzer, &initial, &bot.screen_cfg);
+        let mut kind = if step == crate::screen::ScreenStep::MainScreen {
+            crate::screen::detect_main_kind(&analyzer, &initial, &bot.screen_cfg)
+        } else {
+            crate::screen::MainKind::Unknown
+        };
+
+        let mut tapped_attack = false;
+        let t0 = std::time::Instant::now();
+        let mut screen = initial;
+
+        if step == crate::screen::ScreenStep::MainScreen && kind == crate::screen::MainKind::Builder
+        {
+            crate::helpers::click::tap_rect_random(&*bot.emulator, roi.bb_attack_btn).await?;
+            tapped_attack = true;
+            for _ in 0..16 {
+                crate::control::sleep_control(std::time::Duration::from_millis(450)).await?;
+                screen = crate::helpers::pixels::grab_screen(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                )
+                .await?;
+                step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+                if step == crate::screen::ScreenStep::StartAttackWindow {
+                    break;
+                }
+            }
+        } else if step != crate::screen::ScreenStep::StartAttackWindow {
+            return Ok(format!(
+                "Screen={:?}({:?}) | harus di MainScreen(Builder) atau StartAttackWindow untuk test ini",
+                step, kind
+            ));
+        }
+
+        let elapsed_ms = t0.elapsed().as_millis();
+        kind = if step == crate::screen::ScreenStep::MainScreen {
+            crate::screen::detect_main_kind(&analyzer, &screen, &bot.screen_cfg)
+        } else {
+            crate::screen::MainKind::Unknown
+        };
+
+        let (rx, ry, rw, rh) = roi.bb_find_now_btn;
+        let x0 = rx.max(0) as u32;
+        let y0 = ry.max(0) as u32;
+        let x1 = (rx + rw as i32).min(screen.width() as i32).max(0) as u32;
+        let y1 = (ry + rh as i32).min(screen.height() as i32).max(0) as u32;
+        let mut green_px = 0usize;
+        for y in (y0..y1).step_by(2) {
+            for x in (x0..x1).step_by(2) {
+                let p = screen.get_pixel(x, y).0;
+                if p[1] >= 165 && p[1] >= p[0].saturating_add(30) && p[1] >= p[2].saturating_add(65) {
+                    green_px += 1;
+                }
+            }
+        }
+        let find_now_ready =
+            step == crate::screen::ScreenStep::StartAttackWindow && green_px >= 60;
+
+        let mut overlay = screen.clone();
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            roi.bb_attack_btn.0,
+            roi.bb_attack_btn.1,
+            roi.bb_attack_btn.2,
+            roi.bb_attack_btn.3,
+            (80, 180, 255, 255),
+            2,
+        );
+        let fn_col = if find_now_ready { (0, 255, 90, 255) } else { (255, 70, 70, 255) };
+        crate::helpers::pixels::draw_rect(&mut overlay, rx, ry, rw, rh, fn_col, 2);
+        for (idx, p) in bot.screen_cfg.start_attack_window.iter().enumerate() {
+            if p.is_calibrated() {
+                let ok = analyzer.color_at(&screen, p.x, p.y, p.color, bot.screen_cfg.tolerance);
+                let c = if ok { (0, 255, 90, 255) } else { (255, 65, 65, 255) };
+                crate::helpers::pixels::draw_rect(&mut overlay, p.x as i32 - 5, p.y as i32 - 5, 11, 11, c, 2);
+                crate::helpers::pixels::draw_text_5x7(
+                    &mut overlay,
+                    p.x as i32 - 5,
+                    (p.y as i32 - 14).max(2),
+                    &format!("SA{}", idx),
+                    1,
+                    c,
+                );
+            }
+        }
+        let _ = overlay.save(dbg_dir.join("bb_find_now_overlay.png"));
+
+        Ok(format!(
+            "Screen={:?}({:?}) | tapped_attack={} ({}ms) | StartAttackWindow={} | FindNow_btn={:?} green_px={} ready={} | saved Logs/builderbase_crops/bb_find_now_overlay.png",
+            step,
+            kind,
+            tapped_attack,
+            elapsed_ms,
+            step == crate::screen::ScreenStep::StartAttackWindow,
+            roi.bb_find_now_btn,
+            green_px,
+            find_now_ready
+        ))
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(msg) => Ok(msg),
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Test BB Attack -> Find Now dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}

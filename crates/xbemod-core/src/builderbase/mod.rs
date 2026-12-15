@@ -499,8 +499,15 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
         }
 
         if bot.config.village.builder_base_attack {
-            bot.set_telemetry_step("Builder Base: attack (stub)");
-            let _ = attack::run_builder_base_attack_stub(bot).await?;
+            bot.set_telemetry_step("Builder Base: attacking");
+            let results = attack::run_builder_base_attack_loop(bot, &roi).await?;
+            let total_runs = results.iter().filter(|r| r.executed).count();
+            let total_stars: u32 = results.iter().map(|r| r.stars as u32).sum();
+            tracing::info!(
+                "BB Attack selesai: {} battle dijalankan, total {} stars",
+                total_runs,
+                total_stars
+            );
         }
 
         Ok(())

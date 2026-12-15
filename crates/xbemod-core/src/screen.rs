@@ -190,8 +190,10 @@ pub struct CoCScreenConfig {
     /// Rect to close the global chat drawer.
     pub globalchat_drawer_close: Rect,
 
-    /// Shop window open (e.g. accidental click on Shop).
+    /// Shop window open (Normal Village).
     pub shop_window: [PixelPoint; 2],
+    /// Shop window open in Builder Base (indigo/purple border `#8D8DE8`).
+    pub shop_window_bb: [PixelPoint; 2],
     /// Rect/coord to close the Shop window.
     pub shop_window_close: Rect,
 
@@ -432,7 +434,11 @@ impl Default for CoCScreenConfig {
 
             shop_window: [
                 PixelPoint::rgb(1035, 65, 0xD0, 0x18, 0x1D), // red close button
-                PixelPoint::rgb(15, 101, 0xE9, 0xE9, 0xE8),  // left border under menu
+                PixelPoint::rgb(15, 101, 0xE9, 0xE9, 0xE8),  // left border under menu (Normal)
+            ],
+            shop_window_bb: [
+                PixelPoint::rgb(1035, 65, 0xD0, 0x18, 0x1D), // red close button
+                PixelPoint::rgb(15, 101, 0x8D, 0x8D, 0xE8),  // left border under menu (Builder Base)
             ],
             shop_window_close: (1035, 45, 0, 0),
 
@@ -588,12 +594,12 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "chat_drawer", roi: (430, 345, 60, 60) },
     ScreenTemplateSpec { stage_key: "globalchat_drawer", roi: (620, 420, 80, 70) }, //done
     ScreenTemplateSpec { stage_key: "request_window", roi: (645, 505, 60, 60) },
-    ScreenTemplateSpec { stage_key: "donate_window", roi: (390, 35, 60, 60) },
+    ScreenTemplateSpec { stage_key: "donate_window", roi: (420, 20, 130, 280) }, //done
     ScreenTemplateSpec { stage_key: "left_chat_popup", roi: (370, 410, 60, 60) },
     ScreenTemplateSpec { stage_key: "left_chat_popup_gatcha", roi: (260, 470, 60, 60) },
-    ScreenTemplateSpec { stage_key: "shop_window", roi: (1005, 35, 60, 60) },
+    ScreenTemplateSpec { stage_key: "shop_window", roi: (995, 15, 80, 70) }, //done
     ScreenTemplateSpec { stage_key: "battle_card_choice", roi: (280, 90, 60, 60) },
-    ScreenTemplateSpec { stage_key: "battle_card_choice_victory", roi: (615, 175, 60, 60) },
+    ScreenTemplateSpec { stage_key: "battle_card_choice_victory", roi: (615, 175, 60, 60) }, 
     ScreenTemplateSpec { stage_key: "attack_page", roi: (0, 580, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "return_home", roi: (450, 600, 200, 100) }, //done
     ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
@@ -604,7 +610,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "event_window", roi: (950, 44, 60, 60) },
     ScreenTemplateSpec { stage_key: "dailychallenge_window", roi: (1008, 32, 60, 60) },
     ScreenTemplateSpec { stage_key: "multiplayer_window", roi: (245, 525, 60, 60) },
-    ScreenTemplateSpec { stage_key: "start_attack_window", roi: (910, 162, 60, 60) },
+    ScreenTemplateSpec { stage_key: "start_attack_window", roi: (720, 450, 190, 60) }, //done
     ScreenTemplateSpec { stage_key: "army_overview_window", roi: (965, 138, 60, 60) },
     ScreenTemplateSpec { stage_key: "confirm_attack_window", roi: (630, 465, 60, 60) },
     ScreenTemplateSpec { stage_key: "confirm_surrender_window", roi: (630, 465, 60, 60) },
@@ -1326,6 +1332,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "event_window", &cfg.event_window, cfg.tolerance);
     log_stage(analyzer, img, "dailychallenge_window", &cfg.dailychallenge_window, cfg.tolerance);
     log_stage(analyzer, img, "shop_window", &cfg.shop_window, cfg.tolerance);
+    log_stage(analyzer, img, "shop_window_bb", &cfg.shop_window_bb, cfg.tolerance);
     log_stage(analyzer, img, "left_chat_popup", &cfg.left_chat_popup, cfg.tolerance);
     log_stage(analyzer, img, "left_chat_popup_gatcha", &cfg.left_chat_popup_gatcha, cfg.tolerance);
     log_stage(analyzer, img, "request_window", &cfg.request_window, cfg.tolerance);
@@ -2124,9 +2131,11 @@ pub fn is_globalchat_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScre
     stage_match(analyzer, img, cfg, &cfg.globalchat_drawer, "globalchat_drawer")
 }
 
-/// Shop window open.
+/// Shop window open (Normal Village or Builder Base theme).
 pub fn is_shop_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    stage_match(analyzer, img, cfg, &cfg.shop_window, "shop_window")
+    (all_match(analyzer, img, &cfg.shop_window, cfg.tolerance)
+        || all_match(analyzer, img, &cfg.shop_window_bb, cfg.tolerance))
+        && verify_optional_stage_template(img, cfg, "shop_window")
 }
 
 /// In-battle / Victory event 3-card choice popup open.
@@ -3233,6 +3242,10 @@ mod tests {
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.shop_window), &cfg),
+            ScreenStep::ShopWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.shop_window_bb), &cfg),
             ScreenStep::ShopWindow
         );
         assert_eq!(

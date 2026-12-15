@@ -657,8 +657,10 @@ pub struct VillageTasksConfig {
     pub builder_base_collect: bool,
     /// Run Builder Base upgrade routine (Master Builder & Star Laboratory).
     pub builder_base_upgrade: bool,
-    /// Run Builder Base attack routine (stub placeholder).
+    /// Run Builder Base attack routine (2-star then surrender).
     pub builder_base_attack: bool,
+    /// Only run Builder Base attack when daily Star Bonus is still available.
+    pub builder_base_attack_only_star_bonus: bool,
     /// Minimum interval between Builder Base visits in single-account mode (seconds).
     /// When multi-account switching is active, Builder Base runs once per account cycle.
     pub builder_base_interval_secs: u64,
@@ -681,6 +683,7 @@ impl Default for VillageTasksConfig {
             builder_base_collect: true,
             builder_base_upgrade: true,
             builder_base_attack: false,
+            builder_base_attack_only_star_bonus: true,
             builder_base_interval_secs: 1800,
         }
     }

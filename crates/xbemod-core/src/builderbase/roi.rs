@@ -1,7 +1,7 @@
 //! ROI (Region of Interest) configuration for Builder Base (1080x760).
 
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
-use crate::helpers::image_search::{rect_center, Rect};
+use crate::helpers::image_search::{rect_center, Rect, RectBounds};
 use serde::{Deserialize, Serialize};
 
 /// Standardized template asset paths for Builder Base.
@@ -48,6 +48,8 @@ pub mod asset_paths {
     pub const UPGRADE_BUTTON_ELIX: &str =
         "assets/templates/builderbase/upgrade/upgrade_button_elix.png";
     pub const UPGRADE_BUTTON: &str = "assets/templates/builderbase/upgrade/upgrade_button.png";
+
+    pub const ATTACK_BAR_BB_DIR: &str = "assets/templates/attack_bar_bb";
 }
 
 /// Search ROI & HUD coordinates `(x, y, w, h)` for Builder Base (1080x760).
@@ -99,6 +101,32 @@ pub struct BuilderBaseRoiConfig {
     pub bb_tab_lab: (i32, i32),
     /// Y coordinate to check active tab brightness inside BB BuilderMenu.
     pub bb_tab_active_check_y: i32,
+
+    // --- Builder Base Attack (1080x760) ---
+    /// Bottom-left Battle button on BB MainScreen.
+    pub bb_attack_btn: Rect,
+    /// Star Bonus pill region `(x, y, w, h)` above the Battle button on BB MainScreen.
+    pub bb_star_bonus_rect: Rect,
+    /// Green "Find Now!" button inside StartAttackWindow.
+    pub bb_find_now_btn: Rect,
+    /// Attack bar scan bounds `(x0, y0, x1, y1)` on BB AttackPage.
+    pub bb_bar_region: RectBounds,
+    /// Fixed Y coordinate for tapping/activating BB attack bar cards.
+    pub bb_slot_tap_y: i32,
+    /// Minimum template confidence for BB attack bar unit matching.
+    pub bb_bar_min_confidence: f32,
+    /// Red "End Battle" button on BB AttackPage.
+    pub bb_end_battle_btn: Rect,
+    /// Green "Okay" button inside Confirm Surrender popup.
+    pub bb_surrender_ok_btn: Rect,
+    /// Green "Return Home" button on BB ReturnHome screen.
+    pub bb_return_home_btn: Rect,
+    /// 3 battle star center points `(x, y)` inside Overall Damage box on BB AttackPage.
+    pub bb_stars: [(u32, u32); 3],
+    /// Safe deploy bounds `(min_x, max_x, min_y, max_y)` on BB AttackPage.
+    pub bb_deploy_bounds: (i32, i32, i32, i32),
+    /// Maximum seconds to run a single BB attack before surrendering.
+    pub bb_max_battle_secs: u64,
 }
 
 impl Default for BuilderBaseRoiConfig {
@@ -125,6 +153,19 @@ impl Default for BuilderBaseRoiConfig {
             bb_tab_buildings: (770, 715),
             bb_tab_lab: (965, 715),
             bb_tab_active_check_y: 678,
+
+            bb_attack_btn: (20, 640, 100, 100),
+            bb_star_bonus_rect: (15, 608, 105, 30),
+            bb_find_now_btn: (720, 450, 190, 60),
+            bb_bar_region: (0, 625, 1080, 755),
+            bb_slot_tap_y: 690,
+            bb_bar_min_confidence: 0.74,
+            bb_end_battle_btn: (18, 554, 120, 34),
+            bb_surrender_ok_btn: (580, 450, 170, 70),
+            bb_return_home_btn: (425, 644, 160, 54),
+            bb_stars: [(907, 605), (939, 605), (971, 605)],
+            bb_deploy_bounds: (24, 1056, 52, 620),
+            bb_max_battle_secs: 120,
         }
     }
 }

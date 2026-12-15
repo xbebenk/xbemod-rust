@@ -2338,8 +2338,18 @@ impl ConfigApp {
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.village.builder_base_attack,
-                            "Builder Base Attack (stub — belum aktif, skip aman)",
+                            "Builder Base Attack (2-Star + Surrender)",
                         );
+                        ui.add_space(4.0);
+                        ui.add_enabled_ui(s.config.village.builder_base_attack, |ui| {
+                            ui.indent("bb_atk_opts", |ui| {
+                                widgets::toggle_switch(
+                                    ui,
+                                    &mut s.config.village.builder_base_attack_only_star_bonus,
+                                    "Only attack if Star Bonus is available",
+                                );
+                            });
+                        });
                         ui.add_space(10.0);
 
                         egui::Grid::new("builder_base_intervals_grid")
@@ -3055,6 +3065,45 @@ impl ConfigApp {
                                 &mut s.vision_builderbase_upgrade_dry_run,
                                 "Dry-run BB upgrade",
                             );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(format!("{}  Test BB Main & Stars", icons::SCAN))
+                                .on_hover_text("Deteksi MainScreen(Builder), VillageReportBB (BG/BE/GEM/Builders), & Star Bonus")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test BB Main & Stars...");
+                                s.spawn_vision_task(
+                                    VisionTarget::BuilderBase,
+                                    true,
+                                    false,
+                                    "Running Test BB Main & Stars...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_builderbase_main_status_and_stars(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test BB Attack -> Find Now", icons::SWORD))
+                                .on_hover_text("Klik tombol Battle BB lalu verifikasi halaman StartAttackWindow (Find Now!) tanpa memulai search")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test BB Attack -> Find Now...");
+                                s.spawn_vision_task(
+                                    VisionTarget::BuilderBase,
+                                    false,
+                                    false,
+                                    "Running Test BB Attack -> Find Now...",
+                                    |mut b| async move {
+                                        *b.control.lock().unwrap() = RunState::Running;
+                                        let msg = xbemod_core::vision_test::test_builderbase_attack_open_find_now(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
+                                    },
+                                );
+                            }
                         });
                     });
                     if !s.vision_builderbase_status.is_empty() {

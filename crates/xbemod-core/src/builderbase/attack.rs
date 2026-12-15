@@ -1,10 +1,997 @@
-//! Builder Base attack routine (stub).
+//! Builder Base 2.0 Attack routine:
+//! - Optional Star Bonus availability check (`only_if_star_bonus`).
+//! - Opens `StartAttackWindow` -> `Find Now!` -> waits for BB `AttackPage`.
+//! - Forces `zoom_out` first (BB opponent always starts zoomed-in), resolves `BL`/`BH` diamond.
+//! - Scans `assets/templates/attack_bar_bb/` (all BB troops/heroes act as special single-slot cards
+//!   with repeatable/timed ability activation, no `AmountX` needed).
+//! - Deploys tanks first, then wall-breakers / DPS / air, then Hero, activates abilities
+//!   periodically while cards remain active, and surrenders immediately at 2 stars (skipping Stage 2).
 
+use super::roi::{asset_paths, BuilderBaseRoiConfig};
+use crate::attack::bar::AttackBarAssets;
+use crate::attack::smart_farm::{edge_from_diamond, interpolate_deploy_points, Side4};
 use crate::bot::Bot;
+use crate::control::{check_control, sleep_control};
+use crate::helpers::click::{rand_range, tap, tap_rect_random};
+use crate::helpers::image_search::Rect;
+use crate::helpers::pixels::grab_screen;
+use crate::screen::{
+    check_main_screen, detect_screen, dismiss_screen_step_with_image, wait_main_screen_kind,
+    MainKind, ScreenStep,
+};
+use crate::village::scenery::{expand_diamond_tiles, get_scenery_ref, resolve_ref_1080, ScanScope};
+use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
 
-/// Stub for Builder Base attack routine (to be implemented later).
-pub async fn run_builder_base_attack_stub(_bot: &mut Bot) -> Result<bool> {
-    tracing::info!("Builder Base attack: stub (belum diimplementasikan, skip)");
-    Ok(false)
+/// Outcome of a single Builder Base attack attempt.
+#[derive(Debug, Clone, Default)]
+pub struct BbAttackOutcome {
+    pub executed: bool,
+    pub skipped_reason: String,
+    pub stars: u8,
+    pub slots_deployed: usize,
+    pub duration_secs: u64,
+}
+
+#[derive(Debug, Clone)]
+struct BbSlot {
+    name: String,
+    tap_x: i32,
+    tap_y: i32,
+    w: u32,
+    h: u32,
+    is_hero: bool,
+    deployed: bool,
+}
+
+/// Inspect the Star Bonus pill (`X/7`) above the BB Battle button.
+/// Returns `(available, white_star_px, green_tick_px)`.
+pub fn inspect_bb_star_bonus(img: &Image, roi: &BuilderBaseRoiConfig) -> (bool, usize, usize) {
+    let (rx, ry, rw, rh) = roi.bb_star_bonus_rect;
+    let (iw, ih) = img.dimensions();
+    let x0 = rx.max(0) as u32;
+    let y0 = ry.max(0) as u32;
+    let x1 = (rx + rw as i32).min(iw as i32).max(0) as u32;
+    let y1 = (ry + rh as i32).min(ih as i32).max(0) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return (true, 0, 0);
+    }
+
+    // Star icon sits on the left side of the pill (first ~26px width).
+    let star_x1 = (x0 + 26).min(x1);
+    let mut white_star_px = 0usize;
+    let mut green_tick_px = 0usize;
+
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = img.get_pixel(x, y).0;
+            let (r, g, b) = (p[0], p[1], p[2]);
+            if g >= 150 && g >= r.saturating_add(35) && g >= b.saturating_add(35) {
+                green_tick_px += 1;
+            }
+            if x < star_x1 {
+                let min_c = r.min(g).min(b);
+                let max_c = r.max(g).max(b);
+                if min_c >= 180 && max_c.saturating_sub(min_c) <= 50 {
+                    white_star_px += 1;
+                }
+            }
+        }
+    }
+
+    let available = green_tick_px < 15 && white_star_px >= 18;
+    (available, white_star_px, green_tick_px)
+}
+
+/// Check whether the Star Bonus pill (`X/7`) above the BB Battle button indicates
+/// that Star Bonus is still available.
+pub fn has_bb_star_bonus_available(img: &Image, roi: &BuilderBaseRoiConfig) -> bool {
+    let (available, white_star_px, green_tick_px) = inspect_bb_star_bonus(img, roi);
+    tracing::info!(
+        "BB Star Bonus check {:?}: white_star_px={} green_tick_px={} -> available={}",
+        roi.bb_star_bonus_rect,
+        white_star_px,
+        green_tick_px,
+        available
+    );
+    available
+}
+
+/// Detect the red `End Battle` button on BB `AttackPage` (`(18, 554, 120, 34)`).
+pub fn is_bb_end_battle_visible(img: &Image, roi: &BuilderBaseRoiConfig) -> bool {
+    let (rx, ry, rw, rh) = roi.bb_end_battle_btn;
+    let (iw, ih) = img.dimensions();
+    let x0 = rx.max(0) as u32;
+    let y0 = ry.max(0) as u32;
+    let x1 = (rx + rw as i32).min(iw as i32).max(0) as u32;
+    let y1 = (ry + rh as i32).min(ih as i32).max(0) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return false;
+    }
+    let mut red_px = 0usize;
+    for y in (y0..y1).step_by(2) {
+        for x in (x0..x1).step_by(2) {
+            let p = img.get_pixel(x, y).0;
+            if p[0] >= 175 && p[1] <= 55 && p[2] <= 55 {
+                red_px += 1;
+                if red_px >= 35 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Detect the top-center scout/battle timer text (`Battle starts in: XXs` / `Battle ends in:`)
+/// at `(475, 12, 135, 46)` so we only zoom out after clouds/fade-in finish completely.
+pub fn is_bb_scout_timer_visible(img: &Image) -> bool {
+    let (iw, ih) = img.dimensions();
+    let x0 = 475u32.min(iw);
+    let y0 = 12u32.min(ih);
+    let x1 = 610u32.min(iw);
+    let y1 = 58u32.min(ih);
+    if x1 <= x0 || y1 <= y0 {
+        return false;
+    }
+    let mut white_px = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = img.get_pixel(x, y).0;
+            let min_c = p[0].min(p[1]).min(p[2]);
+            let max_c = p[0].max(p[1]).max(p[2]);
+            if min_c >= 225 && max_c.saturating_sub(min_c) <= 30 {
+                white_px += 1;
+                if white_px >= 60 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Detect BB `Return Home` screen (green `Return Home` button at `(425, 644, 160, 54)`).
+pub fn is_bb_return_home(img: &Image, roi: &BuilderBaseRoiConfig) -> bool {
+    let (rx, ry, rw, rh) = roi.bb_return_home_btn;
+    let (iw, ih) = img.dimensions();
+    let x0 = rx.max(0) as u32;
+    let y0 = ry.max(0) as u32;
+    let x1 = (rx + rw as i32).min(iw as i32).max(0) as u32;
+    let y1 = (ry + rh as i32).min(ih as i32).max(0) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return false;
+    }
+    let mut green_px = 0usize;
+    for y in (y0..y1).step_by(2) {
+        for x in (x0..x1).step_by(2) {
+            let p = img.get_pixel(x, y).0;
+            if p[1] >= 155 && p[1] >= p[0].saturating_add(40) && p[1] >= p[2].saturating_add(70) {
+                green_px += 1;
+            }
+        }
+    }
+    green_px >= 60
+}
+
+/// Count lit stars (`0..=3`) inside the BB `Overall Damage` box.
+pub fn detect_bb_stars(img: &Image, roi: &BuilderBaseRoiConfig) -> u8 {
+    let (iw, ih) = img.dimensions();
+    let mut stars = 0u8;
+    for (idx, &(sx, sy)) in roi.bb_stars.iter().enumerate() {
+        let mut lit = false;
+        for dy in -3i32..=3 {
+            for dx in -3i32..=3 {
+                let px = sx as i32 + dx;
+                let py = sy as i32 + dy;
+                if px < 0 || py < 0 || px >= iw as i32 || py >= ih as i32 {
+                    continue;
+                }
+                let p = img.get_pixel(px as u32, py as u32).0;
+                let warm_gold = p[0] >= 180 && p[1] >= 95 && p[2] <= 95;
+                let bright_star = p[0] >= 220 && p[1] >= 205 && p[2] >= 165;
+                if warm_gold || bright_star {
+                    lit = true;
+                    break;
+                }
+            }
+            if lit {
+                break;
+            }
+        }
+        if lit {
+            stars = (idx + 1) as u8;
+        }
+    }
+    stars
+}
+
+fn region_luma_chroma(
+    img: &Image,
+    x0: i32,
+    y0: i32,
+    w: u32,
+    h: u32,
+    ignore_transparent: bool,
+) -> (f32, f32) {
+    let iw = img.width() as i32;
+    let ih = img.height() as i32;
+    let rx0 = x0.max(0);
+    let ry0 = y0.max(0);
+    let rx1 = (x0 + w as i32).min(iw);
+    let ry1 = (y0 + h as i32).min(ih);
+    let mut sum_luma = 0.0f64;
+    let mut sum_chroma = 0.0f64;
+    let mut count = 0u64;
+    for y in ry0..ry1 {
+        for x in rx0..rx1 {
+            let p = img.get_pixel(x as u32, y as u32).0;
+            if ignore_transparent && p[3] < 128 {
+                continue;
+            }
+            let r = p[0] as f64;
+            let g = p[1] as f64;
+            let b = p[2] as f64;
+            sum_luma += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            sum_chroma += r.max(g).max(b) - r.min(g).min(b);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return (0.0, 0.0);
+    }
+    (
+        (sum_luma / count as f64) as f32,
+        (sum_chroma / count as f64) as f32,
+    )
+}
+
+fn bb_patch_is_colorful(img: &Image, cx: i32, cy: i32, w: u32, h: u32) -> bool {
+    let x0 = cx - (w as i32) / 2;
+    let y0 = cy - (h as i32) / 2;
+    let (luma, chroma) = region_luma_chroma(img, x0, y0, w, h, false);
+    luma >= 65.0 && chroma >= 14.0
+}
+
+fn bb_slot_chroma_active(img: &Image, cx: i32, cy: i32, mw: u32, mh: u32, tmpl: &Template) -> bool {
+    let (tl, tc) = region_luma_chroma(
+        &tmpl.image,
+        0,
+        0,
+        tmpl.image.width(),
+        tmpl.image.height(),
+        true,
+    );
+    let x0 = cx - (mw as i32) / 2;
+    let y0 = cy - (mh as i32) / 2;
+    let (pl, pc) = region_luma_chroma(img, x0, y0, mw, mh, false);
+    if pl < tl * 0.60 {
+        return false;
+    }
+    if tc >= 10.0 && pc < (tc * 0.40).max(6.0) {
+        return false;
+    }
+    true
+}
+
+fn is_bb_hero_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("battlemachine")
+        || lower.contains("battlecopter")
+        || lower.contains("builderhero")
+}
+
+/// Deploy order priority (lower = deployed first):
+/// Tanks -> Wall-breakers -> DPS/Air -> Heroes.
+fn bb_troop_deploy_priority(name: &str) -> (u8, &'static str) {
+    let base = name
+        .split('_')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches('+')
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "boxergiant" | "dropship" => (1, "Tank"),
+        "powerpekka" => (2, "Heavy"),
+        "bomber" => (3, "Breaker"),
+        "cannoncart" | "hogglider" | "electrofirewizard" | "nightwitch" | "babydragon" => {
+            (4, "Core")
+        }
+        "ragedbarbarian" | "sneakyarcher" | "betaminion" => (5, "Light"),
+        "battlemachine" | "battlecopter" | "builderhero" => (6, "Hero"),
+        _ => (4, "Other"),
+    }
+}
+
+/// Scan the BB bottom attack bar using `assets/templates/attack_bar_bb/` (no `AmountX` needed).
+fn scan_bb_attack_bar(
+    screen: &Image,
+    roi: &BuilderBaseRoiConfig,
+    assets: &AttackBarAssets,
+) -> Vec<BbSlot> {
+    let Some(bar_cache) = TemplateMatcher::prepare_region_cache(screen, roi.bb_bar_region) else {
+        return Vec::new();
+    };
+    let matcher = TemplateMatcher {
+        min_confidence: roi.bb_bar_min_confidence,
+        scales: vec![0.95, 1.0, 1.05],
+        ..Default::default()
+    };
+
+    let mut raw: Vec<(String, i32, i32, u32, u32, f32)> = Vec::new();
+    for (stem, tmpl) in &assets.units {
+        for m in matcher.find_all_region_cached(&bar_cache, tmpl) {
+            let (cx, cy) = m.center();
+            if !bb_slot_chroma_active(screen, cx, cy, m.w, m.h, tmpl) {
+                continue;
+            }
+            let name = stem.split('_').next().unwrap_or(stem).trim_end_matches('+').to_string();
+            raw.push((name, cx, cy, m.w, m.h, m.confidence));
+        }
+    }
+
+    raw.sort_by(|a, b| b.5.total_cmp(&a.5));
+    let mut deduped: Vec<(String, i32, u32, u32, f32)> = Vec::new();
+    for (name, cx, _cy, mw, mh, conf) in raw {
+        if deduped.iter().any(|k| (k.1 - cx).abs() < 55) {
+            continue;
+        }
+        deduped.push((name, cx, mw, mh, conf));
+    }
+    deduped.sort_by_key(|d| d.1);
+
+    let mut slots: Vec<BbSlot> = deduped
+        .into_iter()
+        .map(|(name, cx, w, h, conf)| {
+            tracing::info!(
+                "BB AttackBar: {} di ({},{}) conf={:.2}",
+                name,
+                cx,
+                roi.bb_slot_tap_y,
+                conf
+            );
+            let is_hero = is_bb_hero_name(&name);
+            BbSlot {
+                name,
+                tap_x: cx,
+                tap_y: roi.bb_slot_tap_y,
+                w,
+                h,
+                is_hero,
+                deployed: false,
+            }
+        })
+        .collect();
+
+    // Fallback: if slot #0 (x=36..126) has a colorful Hero card (Battle Machine / Battle Copter)
+    // and no hero PNG exists yet in `attack_bar_bb/`, still treat slot #0 as BuilderHero!
+    let has_slot0 = slots.iter().any(|s| s.tap_x < 130);
+    if !has_slot0 && bb_patch_is_colorful(screen, 81, 690, 56, 56) {
+        tracing::info!(
+            "BB AttackBar: slot #0 (81,690) terdeteksi kartu berwarna tanpa template -> fallback BuilderHero"
+        );
+        slots.insert(
+            0,
+            BbSlot {
+                name: "BuilderHero".to_string(),
+                tap_x: 81,
+                tap_y: roi.bb_slot_tap_y,
+                w: 76,
+                h: 92,
+                is_hero: true,
+                deployed: false,
+            },
+        );
+    }
+
+    slots
+}
+
+fn is_bb_attack_page(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &crate::screen::CoCScreenConfig,
+    roi: &BuilderBaseRoiConfig,
+    assets: &AttackBarAssets,
+) -> bool {
+    if check_main_screen(analyzer, img, cfg).is_some() {
+        return false;
+    }
+    if is_bb_return_home(img, roi) {
+        return false;
+    }
+    let step = detect_screen(analyzer, img, cfg);
+    if matches!(
+        step,
+        ScreenStep::StartAttackWindow
+            | ScreenStep::ConfirmSurrenderWindow
+            | ScreenStep::ConfirmAttackWindow
+            | ScreenStep::ReturnHome
+            | ScreenStep::ReturnHomeLose
+            | ScreenStep::Problem
+            | ScreenStep::Loading
+            | ScreenStep::Logo
+    ) {
+        return false;
+    }
+    if is_bb_end_battle_visible(img, roi) {
+        return true;
+    }
+    is_bb_scout_timer_visible(img) && !scan_bb_attack_bar(img, roi, assets).is_empty()
+}
+
+fn safe_bb_point(pt: (i32, i32), bounds: (i32, i32, i32, i32)) -> (i32, i32) {
+    let mut x = pt.0.clamp(bounds.0, bounds.1);
+    let mut y = pt.1.clamp(bounds.2, bounds.3);
+    // Avoid the purple Boost Heroes button around (155..335, 535..595) during scouting.
+    if (155..=335).contains(&x) && (535..=595).contains(&y) {
+        y = 528;
+    }
+    (x, y)
+}
+
+async fn resolve_bb_enemy_diamond(bot: &mut Bot) -> Result<(i32, i32, i32, i32)> {
+    // BB opponent always starts zoomed-in -> force zoom-out before measuring BL/BH diamond.
+    for z_attempt in 1..=2 {
+        check_control().await?;
+        tracing::info!("BB Attack: zoom_out enemy base ({}/2)...", z_attempt);
+        if let Err(e) = bot.emulator.zoom_out(false).await {
+            tracing::warn!("BB Attack: zoom_out gagal: {}", e);
+        }
+        sleep_control(Duration::from_millis(650)).await?;
+
+        let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let vs = get_village_size_with_scope(&img, ScanScope::HomeVillage);
+        if vs.is_measured() {
+            if let Some(d) = vs.diamond {
+                tracing::info!(
+                    "BB Attack: scenery={} terukur zoom={:.3} diamond={:?}",
+                    vs.scenery,
+                    vs.zoom,
+                    d
+                );
+                return Ok(d);
+            }
+        }
+    }
+
+    let fallback = get_scenery_ref("BL")
+        .map(|r| resolve_ref_1080(r).1)
+        .unwrap_or((154, 917, 69, 638));
+    tracing::warn!(
+        "BB Attack: gagal ukur scenery setelah zoom_out -> fallback BL diamond {:?}",
+        fallback
+    );
+    Ok(fallback)
+}
+
+async fn surrender_and_return_home_bb(bot: &mut Bot, roi: &BuilderBaseRoiConfig) -> Result<()> {
+    let analyzer = ColorAnalyzer::new();
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    let mut tapped_end = false;
+
+    loop {
+        deadline += check_control().await?;
+        let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+
+        if let Some(kind) = check_main_screen(&analyzer, &img, &bot.screen_cfg) {
+            tracing::info!("BB Attack: kembali ke MainScreen({:?})", kind);
+            return Ok(());
+        }
+
+        if is_bb_return_home(&img, roi) {
+            tracing::info!("BB Attack: BB ReturnHome terdeteksi -> tap Return Home");
+            tap_rect_random(&*bot.emulator, roi.bb_return_home_btn).await?;
+            sleep_control(Duration::from_millis(1500)).await?;
+            continue;
+        }
+
+        let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+        match step {
+            ScreenStep::ReturnHome
+            | ScreenStep::ReturnHomeLose
+            | ScreenStep::StarBonusPage
+            | ScreenStep::PostDefense => {
+                dismiss_screen_step_with_image(&*bot.emulator, step, Some(&img), &bot.screen_cfg)
+                    .await?;
+                sleep_control(Duration::from_millis(1000)).await?;
+                continue;
+            }
+            ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow => {
+                tracing::info!("BB Attack: Confirm Surrender terdeteksi -> tap Okay");
+                tap_rect_random(&*bot.emulator, roi.bb_surrender_ok_btn).await?;
+                sleep_control(Duration::from_millis(900)).await?;
+                continue;
+            }
+            ScreenStep::Problem | ScreenStep::Loading | ScreenStep::Logo => {
+                dismiss_screen_step_with_image(&*bot.emulator, step, Some(&img), &bot.screen_cfg)
+                    .await?;
+            }
+            _ => {
+                if is_bb_end_battle_visible(&img, roi) && !tapped_end {
+                    tracing::info!("BB Attack: tap End Battle {:?}", roi.bb_end_battle_btn);
+                    tap_rect_random(&*bot.emulator, roi.bb_end_battle_btn).await?;
+                    tapped_end = true;
+                    sleep_control(Duration::from_millis(750)).await?;
+                    let after =
+                        grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
+                            .await?;
+                    let next = detect_screen(&analyzer, &after, &bot.screen_cfg);
+                    if matches!(
+                        next,
+                        ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow
+                    ) || is_bb_end_battle_visible(&after, roi)
+                    {
+                        tracing::info!("BB Attack: tap confirm Surrender Okay");
+                        tap_rect_random(&*bot.emulator, roi.bb_surrender_ok_btn).await?;
+                    }
+                    sleep_control(Duration::from_millis(900)).await?;
+                    continue;
+                }
+            }
+        }
+
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!("BB Attack: timeout menunggu Return Home -> fallback wait_main_screen_kind");
+            let _ = wait_main_screen_kind(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.screen_cfg,
+                Duration::from_secs(20),
+            )
+            .await;
+            return Ok(());
+        }
+        deadline += sleep_control(Duration::from_millis(600)).await?;
+    }
+}
+
+/// Run a full Builder Base attack cycle (assuming currently on `MainScreen(MainKind::Builder)`).
+pub async fn run_builder_base_attack(
+    bot: &mut Bot,
+    roi: &BuilderBaseRoiConfig,
+) -> Result<BbAttackOutcome> {
+    let analyzer = ColorAnalyzer::new();
+    let cfg = bot.screen_cfg.clone();
+
+    let mut main_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if check_main_screen(&analyzer, &main_img, &cfg) != Some(MainKind::Builder) {
+        let cur_step = detect_screen(&analyzer, &main_img, &cfg);
+        tracing::info!(
+            "BB Attack: layar belum di MainScreen(Builder) (current={:?}) -> tunggu/dismiss ke MainScreen dulu...",
+            cur_step
+        );
+        let kind = wait_main_screen_kind(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &cfg,
+            Duration::from_secs(20),
+        )
+        .await?;
+        if kind != MainKind::Builder {
+            return Ok(BbAttackOutcome {
+                executed: false,
+                skipped_reason: format!("not_on_builder_base({:?})", kind),
+                ..Default::default()
+            });
+        }
+        main_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    }
+
+    if bot.config.village.builder_base_attack_only_star_bonus
+        && !has_bb_star_bonus_available(&main_img, roi)
+    {
+        tracing::info!("BB Attack: Star Bonus sudah habis -> skip attack");
+        return Ok(BbAttackOutcome {
+            executed: false,
+            skipped_reason: "no_star_bonus".to_string(),
+            ..Default::default()
+        });
+    }
+
+    let assets = AttackBarAssets::load(Path::new(asset_paths::ATTACK_BAR_BB_DIR));
+    if assets.units.is_empty() {
+        tracing::warn!(
+            "BB Attack: tidak ada template di {} -> skip",
+            asset_paths::ATTACK_BAR_BB_DIR
+        );
+        return Ok(BbAttackOutcome {
+            executed: false,
+            skipped_reason: "no_bb_templates".to_string(),
+            ..Default::default()
+        });
+    }
+
+    // 1. Open StartAttackWindow
+    tracing::info!("BB Attack: tap tombol Battle {:?}", roi.bb_attack_btn);
+    tap_rect_random(&*bot.emulator, roi.bb_attack_btn).await?;
+
+    let mut opened = false;
+    for _ in 0..16 {
+        check_control().await?;
+        sleep_control(Duration::from_millis(450)).await?;
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if detect_screen(&analyzer, &s, &cfg) == ScreenStep::StartAttackWindow {
+            opened = true;
+            break;
+        }
+    }
+    if !opened {
+        tracing::warn!("BB Attack: StartAttackWindow tidak muncul, batal attack");
+        let _ = wait_main_screen_kind(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &cfg,
+            Duration::from_secs(10),
+        )
+        .await;
+        return Ok(BbAttackOutcome {
+            executed: false,
+            skipped_reason: "start_attack_window_timeout".to_string(),
+            ..Default::default()
+        });
+    }
+
+    // 2. Tap Find Now! and wait for BB AttackPage
+    tracing::info!("BB Attack: tap Find Now! {:?}", roi.bb_find_now_btn);
+    tap_rect_random(&*bot.emulator, roi.bb_find_now_btn).await?;
+    sleep_control(Duration::from_millis(900)).await?;
+
+    let mut search_deadline = tokio::time::Instant::now() + Duration::from_secs(50);
+    let mut retapped_find = false;
+    loop {
+        search_deadline += check_control().await?;
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if is_bb_attack_page(&analyzer, &s, &cfg, roi, &assets) {
+            break;
+        }
+        if !retapped_find && detect_screen(&analyzer, &s, &cfg) == ScreenStep::StartAttackWindow {
+            retapped_find = true;
+            tap_rect_random(&*bot.emulator, roi.bb_find_now_btn).await?;
+        }
+        if tokio::time::Instant::now() >= search_deadline {
+            tracing::warn!("BB Attack: timeout menunggu lawan di BB AttackPage -> tutup modal");
+            let _ = wait_main_screen_kind(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &cfg,
+                Duration::from_secs(15),
+            )
+            .await;
+            return Ok(BbAttackOutcome {
+                executed: false,
+                skipped_reason: "bb_search_timeout".to_string(),
+                ..Default::default()
+            });
+        }
+        search_deadline += sleep_control(Duration::from_millis(600)).await?;
+    }
+
+    sleep_control(Duration::from_millis(600)).await?;
+
+    // 3. Zoom-out & resolve diamond
+    let raw_diamond = resolve_bb_enemy_diamond(bot).await?;
+    let deploy_diamond = expand_diamond_tiles(raw_diamond, 1.5);
+
+    // 4. Scan BB AttackBar & sort in tactical order (Tank -> Heavy -> Breaker -> Core -> Light -> Hero)
+    let bar_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let mut slots = scan_bb_attack_bar(&bar_img, roi, &assets);
+    if slots.is_empty() {
+        tracing::warn!("BB Attack: tidak ada slot troop/hero aktif terbaca -> pulang");
+        surrender_and_return_home_bb(bot, roi).await?;
+        return Ok(BbAttackOutcome {
+            executed: false,
+            skipped_reason: "empty_bb_bar".to_string(),
+            ..Default::default()
+        });
+    }
+
+    let (tl_s, tl_e) = edge_from_diamond(deploy_diamond, Side4::TopLeft, 1, roi.bb_deploy_bounds);
+    let (tr_s, tr_e) = edge_from_diamond(deploy_diamond, Side4::TopRight, 1, roi.bb_deploy_bounds);
+    let mut drop_pts = interpolate_deploy_points(tl_s, tl_e, 5);
+    drop_pts.extend(interpolate_deploy_points(tr_s, tr_e, 5));
+
+    let mut deploy_order: Vec<usize> = (0..slots.len()).collect();
+    deploy_order.sort_by_key(|&i| (bb_troop_deploy_priority(&slots[i].name).0, i));
+
+    let started = Instant::now();
+    let mut deployed_count = 0usize;
+
+    for (wave_idx, slot_idx) in deploy_order.into_iter().enumerate() {
+        check_control().await?;
+        let (name, tap_x, tap_y, is_hero) = {
+            let s = &slots[slot_idx];
+            (s.name.clone(), s.tap_x, s.tap_y, s.is_hero)
+        };
+        let raw_pt = if is_hero {
+            // Hero drops near center-top behind tanks
+            let mid_idx = drop_pts.len() / 2;
+            drop_pts[mid_idx]
+        } else {
+            drop_pts[(wave_idx * 3) % drop_pts.len()]
+        };
+        let pt = safe_bb_point(
+            (raw_pt.0 + rand_range(-3, 3), raw_pt.1 + rand_range(-3, 3)),
+            roi.bb_deploy_bounds,
+        );
+        tracing::info!(
+            "BB Deploy [{}/{}]: {} ({},{}) -> map ({},{})",
+            wave_idx + 1,
+            slots.len(),
+            name,
+            tap_x,
+            tap_y,
+            pt.0,
+            pt.1
+        );
+        tap(&*bot.emulator, tap_x, tap_y).await?;
+        sleep_control(Duration::from_millis(160)).await?;
+        tap(&*bot.emulator, pt.0, pt.1).await?;
+        slots[slot_idx].deployed = true;
+        deployed_count += 1;
+        sleep_control(Duration::from_millis(if wave_idx == 0 { 350 } else { 180 })).await?;
+    }
+
+    // 5. Monitor Stars & trigger abilities periodically; surrender as soon as 2 Stars are reached!
+    let mut max_stars = 0u8;
+    let max_dur = Duration::from_secs(roi.bb_max_battle_secs);
+    let mut last_ability_tap = Instant::now();
+    let mut all_dead_streak = 0u8;
+
+    loop {
+        check_control().await?;
+        let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+
+        if check_main_screen(&analyzer, &img, &cfg).is_some() {
+            tracing::info!("BB Attack: sudah kembali di MainScreen");
+            break;
+        }
+        if is_bb_return_home(&img, roi)
+            || matches!(
+                detect_screen(&analyzer, &img, &cfg),
+                ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose
+            )
+        {
+            tracing::info!("BB Attack: battle selesai (ReturnHome)");
+            surrender_and_return_home_bb(bot, roi).await?;
+            break;
+        }
+
+        let stars = detect_bb_stars(&img, roi);
+        max_stars = max_stars.max(stars);
+        if max_stars >= 2 {
+            tracing::info!(
+                "BB Attack: {} Stars tercapai (>= 2) dalam {}s -> Surrender!",
+                max_stars,
+                started.elapsed().as_secs()
+            );
+            surrender_and_return_home_bb(bot, roi).await?;
+            break;
+        }
+
+        if started.elapsed() >= max_dur {
+            tracing::warn!(
+                "BB Attack: timeout {}s (stars={}) -> Surrender!",
+                roi.bb_max_battle_secs,
+                max_stars
+            );
+            surrender_and_return_home_bb(bot, roi).await?;
+            break;
+        }
+
+        let active_slots = slots
+            .iter()
+            .filter(|s| {
+                s.deployed
+                    && bb_patch_is_colorful(&img, s.tap_x, s.tap_y, s.w.min(64), s.h.min(64))
+            })
+            .count();
+
+        if started.elapsed() >= Duration::from_secs(12) && active_slots == 0 {
+            all_dead_streak = all_dead_streak.saturating_add(1);
+            if all_dead_streak >= 5 {
+                tracing::info!(
+                    "BB Attack: semua kartu sudah abu-abu ~7s (stars={}) -> Surrender!",
+                    max_stars
+                );
+                surrender_and_return_home_bb(bot, roi).await?;
+                break;
+            }
+        } else {
+            all_dead_streak = 0;
+        }
+
+        // Trigger active abilities every ~4s once units engage (~3.5s after deploy).
+        if started.elapsed() >= Duration::from_secs(3)
+            && last_ability_tap.elapsed() >= Duration::from_secs(4)
+            && active_slots > 0
+        {
+            last_ability_tap = Instant::now();
+            let mut active_taps = 0usize;
+            for slot in &slots {
+                if !slot.deployed {
+                    continue;
+                }
+                if bb_patch_is_colorful(&img, slot.tap_x, slot.tap_y, slot.w.min(64), slot.h.min(64))
+                {
+                    check_control().await?;
+                    tap(&*bot.emulator, slot.tap_x, slot.tap_y).await?;
+                    active_taps += 1;
+                    sleep_control(Duration::from_millis(120)).await?;
+                }
+            }
+            if active_taps > 0 {
+                tracing::debug!(
+                    "BB Attack: tap {} ability slot aktif (stars={})",
+                    active_taps,
+                    max_stars
+                );
+            }
+        }
+
+        sleep_control(Duration::from_millis(1400)).await?;
+    }
+
+    Ok(BbAttackOutcome {
+        executed: true,
+        skipped_reason: String::new(),
+        stars: max_stars,
+        slots_deployed: deployed_count,
+        duration_secs: started.elapsed().as_secs(),
+    })
+}
+
+/// Run Builder Base attacks in a loop while Star Bonus is available (when `only_star_bonus = true`,
+/// capped at 8 attacks per visit), or a single attack when `only_star_bonus = false`.
+pub async fn run_builder_base_attack_loop(
+    bot: &mut Bot,
+    roi: &BuilderBaseRoiConfig,
+) -> Result<Vec<BbAttackOutcome>> {
+    let max_attacks = if bot.config.village.builder_base_attack_only_star_bonus {
+        8usize
+    } else {
+        1usize
+    };
+    let mut outcomes = Vec::new();
+    let analyzer = ColorAnalyzer::new();
+
+    for idx in 1..=max_attacks {
+        check_control().await?;
+        let res = run_builder_base_attack(bot, roi).await?;
+        let executed = res.executed;
+        let skip = res.skipped_reason.clone();
+        tracing::info!(
+            "BB Attack #{}/{}: executed={} stars={} deployed={} dur={}s skip={:?}",
+            idx,
+            max_attacks,
+            res.executed,
+            res.stars,
+            res.slots_deployed,
+            res.duration_secs,
+            res.skipped_reason
+        );
+        outcomes.push(res);
+
+        if !executed {
+            if skip == "no_star_bonus" {
+                tracing::info!("BB Attack loop selesai: Star Bonus sudah habis.");
+            }
+            break;
+        }
+
+        if idx < max_attacks {
+            sleep_control(Duration::from_millis(1500)).await?;
+            let settled =
+                grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if detect_screen(&analyzer, &settled, &bot.screen_cfg) != ScreenStep::MainScreen {
+                let _ = wait_main_screen_kind(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                    &bot.screen_cfg,
+                    Duration::from_secs(15),
+                )
+                .await;
+            }
+        }
+    }
+
+    Ok(outcomes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+    use xbemod_vision::ImageBuf;
+
+    #[test]
+    fn bb_scout_timer_detects_white_text_in_top_center() {
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([30, 40, 50, 255]));
+        assert!(!is_bb_scout_timer_visible(&img));
+
+        for y in 36u32..46 {
+            for x in 520u32..535 {
+                img.put_pixel(x, y, Rgba([248, 250, 252, 255]));
+            }
+        }
+        assert!(is_bb_scout_timer_visible(&img));
+    }
+
+    #[test]
+    fn bb_star_bonus_check_detects_available_vs_completed() {
+        let roi = BuilderBaseRoiConfig::default();
+
+        // Available: white star pixels inside left side of bb_star_bonus_rect
+        let mut avail = ImageBuf::from_pixel(1080, 760, Rgba([25, 25, 25, 255]));
+        for y in 615u32..623 {
+            for x in 20u32..28 {
+                avail.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+            }
+        }
+        assert!(has_bb_star_bonus_available(&avail, &roi));
+
+        // Completed: green checkmark pixels inside pill
+        let mut done = ImageBuf::from_pixel(1080, 760, Rgba([25, 25, 25, 255]));
+        for y in 615u32..624 {
+            for x in 55u32..63 {
+                done.put_pixel(x, y, Rgba([60, 210, 60, 255]));
+            }
+        }
+        assert!(!has_bb_star_bonus_available(&done, &roi));
+    }
+
+    #[test]
+    fn bb_stars_detection_counts_gold_stars() {
+        let roi = BuilderBaseRoiConfig::default();
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([35, 45, 65, 255]));
+        assert_eq!(detect_bb_stars(&img, &roi), 0);
+
+        for idx in 0..2 {
+            let (sx, sy) = roi.bb_stars[idx];
+            img.put_pixel(sx, sy, Rgba([245, 165, 30, 255]));
+        }
+        assert_eq!(detect_bb_stars(&img, &roi), 2);
+    }
+
+    #[test]
+    fn bb_return_home_and_end_battle_detectors() {
+        let roi = BuilderBaseRoiConfig::default();
+        let mut rh = ImageBuf::from_pixel(1080, 760, Rgba([20, 20, 20, 255]));
+        for y in 655u32..685 {
+            for x in 440u32..560 {
+                rh.put_pixel(x, y, Rgba([110, 190, 35, 255]));
+            }
+        }
+        assert!(is_bb_return_home(&rh, &roi));
+        assert!(!is_bb_end_battle_visible(&rh, &roi));
+
+        let mut eb = ImageBuf::from_pixel(1080, 760, Rgba([20, 20, 20, 255]));
+        for y in 560u32..582 {
+            for x in 25u32..120 {
+                eb.put_pixel(x, y, Rgba([210, 20, 20, 255]));
+            }
+        }
+        assert!(is_bb_end_battle_visible(&eb, &roi));
+        assert!(!is_bb_return_home(&eb, &roi));
+    }
+
+    #[test]
+    fn bb_troop_priority_puts_tanks_before_core_and_hero() {
+        assert!(
+            bb_troop_deploy_priority("BoxerGiant").0
+                < bb_troop_deploy_priority("CannonCart").0
+        );
+        assert!(
+            bb_troop_deploy_priority("Bomber").0
+                < bb_troop_deploy_priority("BattleMachine").0
+        );
+    }
 }
