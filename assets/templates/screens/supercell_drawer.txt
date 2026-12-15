@@ -1,6 +1,0 @@
-Stage Key   : supercell_drawer
-Target PNG  : assets/templates/screens/supercell_drawer.png
-Scan ROI    : (855, 245, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (687,304) putih, (885,275) cyan SC ID
-Instruksi   : Potong ~30x30 elemen cyan/header drawer Supercell ID.
-              Simpan crop (~30x30 px) sebagai supercell_drawer.png di folder ini, lalu HAPUS file .txt ini.

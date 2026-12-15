@@ -18,7 +18,8 @@ use crate::control::{check_control, sleep_control};
 use crate::helpers::click::{rand_range, tap};
 use crate::helpers::pixels::{draw_line, draw_rect};
 use crate::screen::{
-    capture_screen, detect_screen, dismiss_screen_step, dismiss_screen_step_with_image, ScreenStep,
+    capture_screen, detect_screen_in_context, dismiss_screen_step, dismiss_screen_step_with_image,
+    ScreenContext, ScreenStep,
 };
 use crate::village::scenery::{expand_diamond_tiles, is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
@@ -788,7 +789,9 @@ async fn wait_battle_card_auto_timeout(bot: &mut Bot, max_wait: Duration) -> Res
         check_control().await?;
         sleep_control(Duration::from_millis(500)).await?;
         let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        if detect_screen(&analyzer, &img, &bot.screen_cfg) != ScreenStep::BattleCardChoice {
+        if detect_screen_in_context(&analyzer, &img, &bot.screen_cfg, ScreenContext::Attack)
+            != ScreenStep::BattleCardChoice
+        {
             tracing::info!(
                 "BattleCardChoice selesai setelah menunggu {:.1}s",
                 start.elapsed().as_secs_f32()
@@ -808,7 +811,9 @@ async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bo
         return Ok(false);
     }
     let analyzer = ColorAnalyzer::new();
-    if detect_screen(&analyzer, img, &bot.screen_cfg) != ScreenStep::BattleCardChoice {
+    if detect_screen_in_context(&analyzer, img, &bot.screen_cfg, ScreenContext::Attack)
+        != ScreenStep::BattleCardChoice
+    {
         return Ok(false);
     }
 
@@ -820,7 +825,9 @@ async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bo
     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
         .await
         .unwrap_or_else(|_| img.clone());
-    if detect_screen(&analyzer, &settled, &bot.screen_cfg) != ScreenStep::BattleCardChoice {
+    if detect_screen_in_context(&analyzer, &settled, &bot.screen_cfg, ScreenContext::Attack)
+        != ScreenStep::BattleCardChoice
+    {
         return Ok(true);
     }
 
@@ -840,7 +847,9 @@ async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bo
         sleep_control(Duration::from_millis(700)).await?;
         let verify_img =
             capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        if detect_screen(&analyzer, &verify_img, &bot.screen_cfg) != ScreenStep::BattleCardChoice {
+        if detect_screen_in_context(&analyzer, &verify_img, &bot.screen_cfg, ScreenContext::Attack)
+            != ScreenStep::BattleCardChoice
+        {
             record_battle_card_dismissed();
             return Ok(true);
         }
@@ -1640,7 +1649,7 @@ pub(crate) async fn monitor_battle_with_spells(
         let elapsed = started.elapsed();
 
         let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+        let step = detect_screen_in_context(&analyzer, &img, &bot.screen_cfg, ScreenContext::Attack);
 
         match step {
             ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {

@@ -16,7 +16,8 @@ use crate::helpers::click::{tap, tap_rect_center};
 use crate::helpers::image_search::{rect_bounds, Rect, RectBounds};
 use crate::helpers::pixels::grab_screen;
 use crate::screen::{
-    detect_screen, dismiss_screen_step, has_new_chat_badge, CoCScreenConfig, ScreenStep,
+    detect_screen_in_context, dismiss_screen_step, has_new_chat_badge, CoCScreenConfig,
+    ScreenContext, ScreenStep,
 };
 use anyhow::Result;
 use std::path::Path;
@@ -120,7 +121,7 @@ pub async fn open_clan_chat(bot: &mut Bot) -> Result<bool> {
     let analyzer = ColorAnalyzer::new();
 
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    match detect_screen(&analyzer, &screen, &cfg) {
+    match detect_screen_in_context(&analyzer, &screen, &cfg, ScreenContext::ClanChat) {
         ScreenStep::ChatDrawer => {
             dismiss_i_understand(bot, &roi).await?;
             return Ok(true);
@@ -139,7 +140,9 @@ pub async fn open_clan_chat(bot: &mut Bot) -> Result<bool> {
     for _ in 0..10 {
         crate::control::sleep_control(Duration::from_millis(300)).await?;
         let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        if detect_screen(&analyzer, &s, &cfg) == ScreenStep::ChatDrawer {
+        if detect_screen_in_context(&analyzer, &s, &cfg, ScreenContext::ClanChat)
+            == ScreenStep::ChatDrawer
+        {
             dismiss_i_understand(bot, &roi).await?;
             return Ok(true);
         }
@@ -155,7 +158,7 @@ pub async fn close_clan_chat(bot: &mut Bot) -> Result<()> {
     let analyzer = ColorAnalyzer::new();
     for _ in 0..4 {
         let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let step = detect_screen(&analyzer, &screen, &cfg);
+        let step = detect_screen_in_context(&analyzer, &screen, &cfg, ScreenContext::ClanChat);
         match step {
             ScreenStep::MainScreen => return Ok(()),
             ScreenStep::DonateWindow => {
@@ -651,7 +654,9 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
             }
 
             let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-            if detect_screen(&analyzer, &s, &cfg) != ScreenStep::ChatDrawer {
+            if detect_screen_in_context(&analyzer, &s, &cfg, ScreenContext::ClanChat)
+                != ScreenStep::ChatDrawer
+            {
                 tracing::info!("donate: ChatDrawer tertutup, hentikan scan");
                 return Ok(requests_served);
             }

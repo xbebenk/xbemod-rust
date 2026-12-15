@@ -1,6 +1,0 @@
-Stage Key   : main_builder
-Target PNG  : assets/templates/screens/main_builder.png
-Scan ROI    : (30, 645, 70, 70)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (45,680) & (70,685) tombol Attack BB biru-abu
-Instruksi   : Potong ~30x30 ikon pedang/tombol Attack biru-abu di pojok kiri-bawah Builder Base.
-              Simpan crop (~30x30 px) sebagai main_builder.png di folder ini, lalu HAPUS file .txt ini.

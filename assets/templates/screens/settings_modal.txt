@@ -1,6 +1,0 @@
-Stage Key   : settings_modal
-Target PNG  : assets/templates/screens/settings_modal.png
-Scan ROI    : (945, 90, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (975,118) X merah, (77,140)/(77,600) border
-Instruksi   : Potong ~30x30 tombol X merah kanan-atas modal Profile/Settings.
-              Simpan crop (~30x30 px) sebagai settings_modal.png di folder ini, lalu HAPUS file .txt ini.

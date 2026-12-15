@@ -593,6 +593,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "left_chat_popup_gatcha", roi: (260, 470, 60, 60) },
     ScreenTemplateSpec { stage_key: "shop_window", roi: (1005, 35, 60, 60) },
     ScreenTemplateSpec { stage_key: "battle_card_choice", roi: (280, 90, 60, 60) },
+    ScreenTemplateSpec { stage_key: "battle_card_choice_victory", roi: (615, 175, 60, 60) },
     ScreenTemplateSpec { stage_key: "attack_page", roi: (0, 580, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "return_home", roi: (450, 600, 200, 100) }, //done
     ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
@@ -2131,8 +2132,9 @@ pub fn is_shop_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
 /// In-battle / Victory event 3-card choice popup open.
 pub fn is_battle_card_choice(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     (all_match(analyzer, img, &cfg.battle_card_choice, cfg.tolerance)
-        || all_match(analyzer, img, &cfg.battle_card_choice_victory, cfg.tolerance))
-        && verify_optional_stage_template(img, cfg, "battle_card_choice")
+        && verify_optional_stage_template(img, cfg, "battle_card_choice"))
+        || (all_match(analyzer, img, &cfg.battle_card_choice_victory, cfg.tolerance)
+            && verify_optional_stage_template(img, cfg, "battle_card_choice_victory"))
 }
 
 /// Detect whether card `rect` shows a red `"Full!"` ribbon at its top-left corner.
@@ -3367,6 +3369,14 @@ mod tests {
             detect_screen_in_context(&analyzer, &atk, &cfg, ScreenContext::ClanChat),
             ScreenStep::Unknown
         );
+    }
+
+    #[test]
+    fn battle_card_choice_variants_have_separate_rois() {
+        let mid_roi = screen_template_roi("battle_card_choice").unwrap();
+        let vic_roi = screen_template_roi("battle_card_choice_victory").unwrap();
+        assert_ne!(mid_roi, vic_roi);
+        assert!(vic_roi.1 > mid_roi.1);
     }
 
     #[test]

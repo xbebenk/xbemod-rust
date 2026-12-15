@@ -493,7 +493,7 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
             &mut *bot.capture,
             &bot.screenshot_path,
             &bot.screen_cfg,
-            Duration::from_secs(15),
+            Duration::from_secs(30),
         )
         .await?;
         img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
@@ -520,6 +520,22 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
         }
         img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+        if step != ScreenStep::MainScreen {
+            tracing::info!(
+                "enter_search: layar setelah converge {:?}, tunggu/dismiss ke MainScreen dulu...",
+                step
+            );
+            crate::screen::wait_main_screen(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.screen_cfg,
+                Duration::from_secs(30),
+            )
+            .await?;
+            img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+        }
         if step != ScreenStep::MainScreen
             || detect_main_kind(&analyzer, &img, &bot.screen_cfg) != MainKind::Normal
         {
