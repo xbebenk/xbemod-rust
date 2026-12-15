@@ -1,28 +1,32 @@
 //! Builder Base auto-upgrade: Master Builder (Buildings) & Star Laboratory.
 
-use crate::auto_upgrade::actions::{
-    close_builder_menu, do_drawer_upgrade, do_upgrade, open_main_builder,
-};
+use crate::auto_upgrade::actions::{close_builder_menu, is_gem_open};
 use crate::auto_upgrade::assets::AutoUpgradeAssets;
 use crate::auto_upgrade::models::{
     AutoUpgradeConfig, ResourceType, UpgradeCandidate, UpgradeScore, UpgradeSession, UpgradeTab,
 };
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
-use crate::auto_upgrade::scoring::{check_lab_or_pet_resource, check_resource_for_upgrade, score_lab_candidates};
+use crate::auto_upgrade::scoring::{
+    check_lab_or_pet_resource, check_resource_for_upgrade, score_lab_candidates,
+};
 use crate::auto_upgrade::vision::{
     detect_active_drawer_tab, find_upgrade_rows, has_active_top_progress_bar,
     read_drawer_header_text, read_drawer_resources, scan_drawer_tab_rows,
 };
 use crate::bot::Bot;
 use crate::builderbase::roi::{asset_paths, BuilderBaseRoiConfig};
-use crate::helpers::click::tap;
-use crate::helpers::pixels::grab_screen;
-use crate::screen::{detect_main_kind, detect_screen, CoCScreenConfig, MainKind, ScreenStep};
+use crate::helpers::click::{click_away, tap, tap_rect_random, wait_ms};
+use crate::helpers::image_search::{match_in_rect, rect_bounds};
+use crate::helpers::pixels::{check_pixel, grab_screen};
+use crate::screen::{
+    detect_main_kind, detect_screen, dismiss_screen_step, wait_for_screen_step, CoCScreenConfig,
+    MainKind, ScreenStep,
+};
 use anyhow::Result;
 use std::path::Path;
 use std::time::Duration;
 use xbemod_common::LabConfig;
-use xbemod_vision::{ColorAnalyzer, Image, ImageBuf, SymbolOcr, Template, TemplateMatcher};
+use xbemod_vision::{ColorAnalyzer, Image, ImageBuf, Match, SymbolOcr, Template, TemplateMatcher};
 
 /// Builder Base resource & Master Builder HUD snapshot.
 #[derive(Debug, Clone, Default)]
@@ -186,6 +190,7 @@ pub fn classify_bb_drawer_header(header_text: &str) -> Option<UpgradeTab> {
         || norm.contains("builder")
         || norm.contains("building")
         || norm.contains("suggested")
+        || norm.contains("hero")
     {
         Some(UpgradeTab::Buildings)
     } else {
@@ -278,6 +283,223 @@ pub fn detect_bb_active_drawer_tab(
 
     // Final fallback to core detector
     detect_active_drawer_tab(screen, Some(assets), Some(ocr), roi)
+}
+
+async fn open_bb_builder_menu(bot: &mut Bot, bb_roi: &BuilderBaseRoiConfig) -> Result<bool> {
+    let analyzer = ColorAnalyzer::new();
+    let mut screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
+
+    if step == ScreenStep::BuilderMenu {
+        return Ok(true);
+    }
+
+    if step == ScreenStep::UpgradeWindow {
+        let _ = dismiss_screen_step(&*bot.emulator, ScreenStep::UpgradeWindow, &bot.screen_cfg).await?;
+        wait_ms(400).await;
+        screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::BuilderMenu {
+            return Ok(true);
+        }
+    }
+
+    let orange_ok = check_pixel(
+        &screen,
+        bb_roi.bb_builder_btn_pixel,
+        bb_roi.bb_builder_btn_orange,
+        35,
+    );
+    if orange_ok || step == ScreenStep::MainScreen {
+        if !orange_ok {
+            let px = screen
+                .get_pixel(
+                    bb_roi.bb_builder_btn_pixel.0 as u32,
+                    bb_roi.bb_builder_btn_pixel.1 as u32,
+                )
+                .0;
+            tracing::info!(
+                "BB: opening Master Builder menu (fallback MainScreen; pixel {:?}=#{:02X}{:02X}{:02X})",
+                bb_roi.bb_builder_btn_pixel,
+                px[0],
+                px[1],
+                px[2]
+            );
+        } else {
+            tracing::info!("BB: opening Master Builder menu");
+        }
+        tap_rect_random(&*bot.emulator, bb_roi.bb_builder_btn_rect).await?;
+    }
+
+    match wait_for_screen_step(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+        &bot.screen_cfg,
+        ScreenStep::BuilderMenu,
+        Duration::from_millis(2500),
+    )
+    .await
+    {
+        Ok(_) => Ok(true),
+        Err(_) => {
+            tracing::warn!("BB open_bb_builder_menu: BuilderMenu tidak muncul dalam 2500ms");
+            Ok(false)
+        }
+    }
+}
+
+async fn dismiss_upgrade_modal(bot: &mut Bot, roi: &AutoUpgradeRoiConfig) -> Result<()> {
+    let analyzer = ColorAnalyzer::new();
+    let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::UpgradeWindow {
+        let _ = dismiss_screen_step(&*bot.emulator, ScreenStep::UpgradeWindow, &bot.screen_cfg).await?;
+    } else {
+        click_away(&*bot.emulator, roi.cancel_btn).await?;
+    }
+    wait_ms(400).await;
+    Ok(())
+}
+
+/// Cari & tap tombol Upgrade di popup konfirmasi Builder Base (`upgrade_button_search_rect`):
+/// menggunakan `upgrade_button_gold.png` / `upgrade_button_elix.png` (dan fallback `upgrade_button.png`).
+async fn tap_bb_upgrade_button(
+    bot: &mut Bot,
+    candidate: &UpgradeCandidate,
+    assets: &AutoUpgradeAssets,
+    bb_roi: &BuilderBaseRoiConfig,
+) -> Result<bool> {
+    let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let bounds = rect_bounds(bb_roi.upgrade_button_search_rect);
+
+    let ordered_paths: [&str; 3] = match candidate.resource {
+        ResourceType::Gold => [
+            asset_paths::UPGRADE_BUTTON_GOLD,
+            asset_paths::UPGRADE_BUTTON,
+            asset_paths::UPGRADE_BUTTON_ELIX,
+        ],
+        _ => [
+            asset_paths::UPGRADE_BUTTON_ELIX,
+            asset_paths::UPGRADE_BUTTON,
+            asset_paths::UPGRADE_BUTTON_GOLD,
+        ],
+    };
+
+    let mut any_bb_tmpl = false;
+    let mut best: Option<(&str, Match)> = None;
+
+    for path_str in ordered_paths {
+        let p = Path::new(path_str);
+        if !xbemod_vision::assets::exists(p) {
+            continue;
+        }
+        any_bb_tmpl = true;
+        if let Ok(tmpl) = Template::load(p) {
+            if let Some(m) = match_in_rect(&screen, &tmpl, bounds, 0.78) {
+                if best
+                    .as_ref()
+                    .map_or(true, |(_, bm)| m.confidence > bm.confidence)
+                {
+                    best = Some((path_str, m));
+                }
+            }
+        }
+    }
+
+    if let Some((matched_path, m)) = best {
+        tracing::info!(
+            "BB upgrade button ditemukan ({}) di ({},{},{}x{}) conf={:.2}",
+            matched_path,
+            m.x,
+            m.y,
+            m.w,
+            m.h,
+            m.confidence
+        );
+        tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
+        return Ok(true);
+    }
+
+    if !any_bb_tmpl {
+        if let Some(fallback_tmpl) = &assets.upgrade_button {
+            if let Some(m) = match_in_rect(&screen, fallback_tmpl, bounds, 0.78) {
+                tracing::info!(
+                    "BB upgrade button fallback ditemukan di ({},{},{}x{}) conf={:.2}",
+                    m.x,
+                    m.y,
+                    m.w,
+                    m.h,
+                    m.confidence
+                );
+                tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
+                return Ok(true);
+            }
+        }
+    }
+
+    tracing::warn!(
+        "BB upgrade_button tidak ditemukan di {:?} untuk '{}' ({:?}); batal klik buta",
+        bb_roi.upgrade_button_search_rect,
+        candidate.name,
+        candidate.resource
+    );
+    Ok(false)
+}
+
+async fn do_bb_upgrade_candidate(
+    bot: &mut Bot,
+    candidate: &UpgradeCandidate,
+    assets: &AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+    bb_roi: &BuilderBaseRoiConfig,
+    dry_run: bool,
+    is_lab: bool,
+) -> Result<bool> {
+    tap(&*bot.emulator, candidate.click_x, candidate.click_y).await?;
+    wait_ms(if is_lab { 950 } else { 1000 }).await;
+
+    if dry_run {
+        tracing::info!(
+            "[BB TEST MODE] Popup {} terbuka untuk '{}' di ({}, {}), dismiss",
+            if is_lab { "Star Lab" } else { "Buildings" },
+            candidate.name,
+            candidate.click_x,
+            candidate.click_y
+        );
+        dismiss_upgrade_modal(bot, roi).await?;
+        return Ok(false);
+    }
+
+    if !tap_bb_upgrade_button(bot, candidate, assets, bb_roi).await? {
+        dismiss_upgrade_modal(bot, roi).await?;
+        return Ok(false);
+    }
+    wait_ms(550).await;
+
+    let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if is_gem_open(&screen, roi).await {
+        tracing::warn!(
+            "BB Gem window terbuka saat upgrade '{}', batal",
+            candidate.name
+        );
+        click_away(&*bot.emulator, roi.cancel_btn).await?;
+        wait_ms(400).await;
+        return Ok(false);
+    }
+
+    let analyzer = ColorAnalyzer::new();
+    if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::UpgradeWindow {
+        let _ = dismiss_screen_step(&*bot.emulator, ScreenStep::UpgradeWindow, &bot.screen_cfg).await?;
+        wait_ms(350).await;
+    }
+
+    tracing::info!(
+        "BB {} upgrade '{}' berhasil (res={:?}, cost={})",
+        if is_lab { "Star Lab" } else { "Buildings" },
+        candidate.name,
+        candidate.resource,
+        candidate.cost
+    );
+    Ok(true)
 }
 
 async fn switch_bb_tab(
@@ -375,20 +597,15 @@ pub async fn run_builder_base_upgrade(
     summary.report = report.clone();
 
     if report.ok && free_builders == 0 && !cfg.lab.enabled {
-        tracing::info!("BB Upgrade: Master Builder 0/{} & Star Lab nonaktif, skip", report.total_builders);
+        tracing::info!(
+            "BB Upgrade: Master Builder 0/{} & Star Lab nonaktif, skip",
+            report.total_builders
+        );
         return Ok(summary);
     }
 
     // 2. Open BB Builder Menu
-    if !open_main_builder(
-        &*bot.emulator,
-        &mut *bot.capture,
-        &bot.screenshot_path,
-        &roi,
-        &bot.screen_cfg,
-    )
-    .await?
-    {
+    if !open_bb_builder_menu(bot, bb_roi).await? {
         tracing::warn!("BB Upgrade: gagal membuka Master Builder Menu");
         return Ok(summary);
     }
@@ -475,19 +692,19 @@ pub async fn run_builder_base_upgrade(
                     break 'bb_scroll;
                 }
 
-                let ok = do_upgrade(
-                    &*bot.emulator,
-                    &mut *bot.capture,
-                    &bot.screenshot_path,
+                let ok = do_bb_upgrade_candidate(
+                    bot,
                     &candidate,
                     &assets,
                     &roi,
-                    &cfg,
-                    bot.auto_upgrade_session.borrow_mut(),
+                    bb_roi,
+                    false,
+                    false,
                 )
                 .await?;
                 if ok {
                     summary.buildings_upgraded += 1;
+                    session.found_new_upgrade = true;
                     match candidate.resource {
                         ResourceType::Gold => gold = gold.saturating_sub(candidate.cost as u64),
                         ResourceType::Elixir => elixir = elixir.saturating_sub(candidate.cost as u64),
@@ -498,15 +715,7 @@ pub async fn run_builder_base_upgrade(
                         break 'bb_scroll;
                     }
                     crate::control::sleep_control(Duration::from_millis(500)).await?;
-                    if !open_main_builder(
-                        &*bot.emulator,
-                        &mut *bot.capture,
-                        &bot.screenshot_path,
-                        &roi,
-                        &bot.screen_cfg,
-                    )
-                    .await?
-                    {
+                    if !open_bb_builder_menu(bot, bb_roi).await? {
                         break 'bb_scroll;
                     }
                     same_cost = 0;
@@ -525,14 +734,7 @@ pub async fn run_builder_base_upgrade(
 
     // 4. Tab Star Laboratory (jika aktif)
     if cfg.lab.enabled
-        && open_main_builder(
-            &*bot.emulator,
-            &mut *bot.capture,
-            &bot.screenshot_path,
-            &roi,
-            &bot.screen_cfg,
-        )
-        .await?
+        && open_bb_builder_menu(bot, bb_roi).await?
         && switch_bb_tab(bot, &assets, &roi, UpgradeTab::Laboratory).await?
     {
         let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
@@ -560,15 +762,14 @@ pub async fn run_builder_base_upgrade(
                         target.cost
                     );
                 } else {
-                    let ok = do_drawer_upgrade(
-                        &*bot.emulator,
-                        &mut *bot.capture,
-                        &bot.screenshot_path,
+                    let ok = do_bb_upgrade_candidate(
+                        bot,
                         &target,
                         &assets,
                         &roi,
-                        &cfg,
-                        &bot.screen_cfg,
+                        bb_roi,
+                        false,
+                        true,
                     )
                     .await?;
                     if ok {

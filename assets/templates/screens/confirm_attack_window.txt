@@ -1,0 +1,6 @@
+Stage Key   : confirm_attack_window
+Target PNG  : assets/templates/screens/confirm_attack_window.png
+Scan ROI    : (630, 465, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (660,495) hijau OK, (405,495) merah Cancel
+Instruksi   : Potong ~30x30 tombol hijau OK pada popup konfirmasi Break Shield/Attack.
+              Simpan crop (~30x30 px) sebagai confirm_attack_window.png di folder ini, lalu HAPUS file .txt ini.

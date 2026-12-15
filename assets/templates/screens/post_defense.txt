@@ -1,0 +1,6 @@
+Stage Key   : post_defense
+Target PNG  : assets/templates/screens/post_defense.png
+Scan ROI    : (20, 635, 80, 80)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (25,640) & (120,640) krem post-defense
+Instruksi   : Potong ~30x30 tombol/papan kiri-bawah layar Post-Defense.
+              Simpan crop (~30x30 px) sebagai post_defense.png di folder ini, lalu HAPUS file .txt ini.

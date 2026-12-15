@@ -1,0 +1,6 @@
+Stage Key   : battle_card_choice
+Target PNG  : assets/templates/screens/battle_card_choice.png
+Scan ROI    : (280, 90, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (310,120) pita merah, (645,122) kuning
+Instruksi   : Potong ~30x30 ujung pita merah "Pick a reward!" di atas kartu.
+              Simpan crop (~30x30 px) sebagai battle_card_choice.png di folder ini, lalu HAPUS file .txt ini.

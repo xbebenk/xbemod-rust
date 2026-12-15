@@ -1,0 +1,6 @@
+Stage Key   : star_bonus_page
+Target PNG  : assets/templates/screens/star_bonus_page.png
+Scan ROI    : (515, 585, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (545,615) tombol hijau, (543,223) putih
+Instruksi   : Potong ~30x30 tombol hijau Okay pada popup Star Bonus.
+              Simpan crop (~30x30 px) sebagai star_bonus_page.png di folder ini, lalu HAPUS file .txt ini.

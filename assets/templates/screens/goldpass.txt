@@ -1,0 +1,6 @@
+Stage Key   : goldpass
+Target PNG  : assets/templates/screens/goldpass.png
+Scan ROI    : (905, 125, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (935,155) X merah, (952,136) border abu
+Instruksi   : Potong ~30x30 tombol X merah kanan-atas popup Gold Pass.
+              Simpan crop (~30x30 px) sebagai goldpass.png di folder ini, lalu HAPUS file .txt ini.

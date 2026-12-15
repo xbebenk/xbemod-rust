@@ -1,0 +1,6 @@
+Stage Key   : globalchat_drawer
+Target PNG  : assets/templates/screens/globalchat_drawer.png
+Scan ROI    : (630, 345, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (660,375) tombol tutup oranye, (300,30) top
+Instruksi   : PRIORITAS! Potong ~30x30 tombol panah/tutup oranye di sisi kanan Channel/Global Chat Drawer.
+              Simpan crop (~30x30 px) sebagai globalchat_drawer.png di folder ini, lalu HAPUS file .txt ini.

@@ -3,7 +3,7 @@
 use crate::bot::Bot;
 use crate::builderbase::roi::{asset_paths, BuilderBaseRoiConfig};
 use crate::helpers::click::{tap_rect_random, wait_ms};
-use crate::helpers::image_search::match_in_rect;
+use crate::helpers::image_search::{match_in_rect, rect_bounds};
 use crate::helpers::pixels::grab_screen;
 use crate::screen::{detect_screen, ScreenStep};
 use crate::village::scenery::is_inside_diamond;
@@ -100,7 +100,9 @@ pub fn scan_builder_base_collect_targets(
     if !xbemod_vision::assets::exists(cart_path) {
         missing.push(asset_paths::ELIXIR_CART.to_string());
     } else if let Ok(tmpl) = Template::load(cart_path) {
-        if let Some(m) = matcher.find_best_region(screen, &tmpl, roi.elixir_cart_search_rect) {
+        if let Some(m) =
+            matcher.find_best_region(screen, &tmpl, rect_bounds(roi.elixir_cart_search_rect))
+        {
             let (cx, cy) = m.center();
             hits.push(BbCollectHit {
                 label: "elixir_cart".to_string(),
@@ -142,7 +144,7 @@ async fn handle_elixir_cart_popup(bot: &mut Bot, roi: &BuilderBaseRoiConfig) -> 
             if let Some(m) = match_in_rect(
                 &screen,
                 &tmpl,
-                roi.elixir_cart_collect_rect,
+                rect_bounds(roi.elixir_cart_collect_rect),
                 roi.collect_min_confidence,
             ) {
                 tracing::info!(
@@ -202,7 +204,12 @@ async fn try_clock_tower_boost(
     };
 
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    let Some(ct_hit) = match_in_rect(&screen, &ct_tmpl, roi.clock_tower_search_rect, 0.78) else {
+    let Some(ct_hit) = match_in_rect(
+        &screen,
+        &ct_tmpl,
+        rect_bounds(roi.clock_tower_search_rect),
+        0.78,
+    ) else {
         return Ok(false);
     };
     let (cx, cy) = ct_hit.center();
@@ -219,28 +226,85 @@ async fn try_clock_tower_boost(
     bot.emulator.tap(cx, cy).await?;
     wait_ms(600).await;
 
-    let mut boosted = false;
-    for btn_path_str in [asset_paths::CLOCK_TOWER_BOOST_FREE, asset_paths::CLOCK_TOWER_BOOST] {
-        let p = Path::new(btn_path_str);
-        if !xbemod_vision::assets::exists(p) {
-            continue;
-        }
-        if let Ok(btn_tmpl) = Template::load(p) {
-            let modal_screen =
+    // Step 1: klik tombol "Boost (Free)" di bottom bar Clock Tower
+    let free_path = Path::new(asset_paths::CLOCK_TOWER_BOOST_FREE);
+    let mut clicked_free = false;
+    if xbemod_vision::assets::exists(free_path) {
+        if let Ok(free_tmpl) = Template::load(free_path) {
+            let bar_screen =
                 grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-            if let Some(m) = match_in_rect(&modal_screen, &btn_tmpl, roi.clock_tower_boost_rect, 0.80)
-            {
-                tracing::info!("Clock Tower: tap {} conf={:.2}", btn_path_str, m.confidence);
+            if let Some(m) = match_in_rect(
+                &bar_screen,
+                &free_tmpl,
+                rect_bounds(roi.clock_tower_free_rect),
+                0.78,
+            ) {
+                tracing::info!(
+                    "Clock Tower: tap boost_free di ({},{}) conf={:.2}",
+                    m.x + m.w as i32 / 2,
+                    m.y + m.h as i32 / 2,
+                    m.confidence
+                );
                 tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
-                boosted = true;
-                bot.last_clock_tower = Some(std::time::Instant::now());
-                wait_ms(450).await;
-                break;
+                clicked_free = true;
+                wait_ms(600).await;
+            } else {
+                tracing::info!(
+                    "Clock Tower: clock_tower_boost_free.png tidak ketemu di {:?} (mungkin masih cooldown)",
+                    roi.clock_tower_free_rect
+                );
             }
+        }
+    } else {
+        tracing::warn!(
+            "Clock Tower: template {} tidak ditemukan",
+            asset_paths::CLOCK_TOWER_BOOST_FREE
+        );
+    }
+
+    // Step 2: klik tombol konfirmasi "Boost" di popup Clock Tower
+    let mut boosted = false;
+    if clicked_free {
+        let boost_path = Path::new(asset_paths::CLOCK_TOWER_BOOST);
+        if xbemod_vision::assets::exists(boost_path) {
+            if let Ok(boost_tmpl) = Template::load(boost_path) {
+                let modal_screen =
+                    grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                if let Some(m) = match_in_rect(
+                    &modal_screen,
+                    &boost_tmpl,
+                    rect_bounds(roi.clock_tower_boost_rect),
+                    0.78,
+                ) {
+                    tracing::info!(
+                        "Clock Tower: tap konfirmasi boost di ({},{}) conf={:.2}",
+                        m.x + m.w as i32 / 2,
+                        m.y + m.h as i32 / 2,
+                        m.confidence
+                    );
+                    tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
+                    boosted = true;
+                    bot.last_clock_tower = Some(std::time::Instant::now());
+                    wait_ms(450).await;
+                } else {
+                    tracing::warn!(
+                        "Clock Tower: clock_tower_boost.png tidak ketemu di {:?}",
+                        roi.clock_tower_boost_rect
+                    );
+                }
+            }
+        } else {
+            tracing::warn!(
+                "Clock Tower: template {} tidak ditemukan",
+                asset_paths::CLOCK_TOWER_BOOST
+            );
         }
     }
 
     ensure_back_to_main_screen_from_modal(bot, roi).await?;
+    // Pastikan selection Clock Tower & bottom action bar hilang setelah boost/cancel
+    tap_rect_random(&*bot.emulator, roi.modal_click_away_rect).await?;
+    wait_ms(300).await;
     Ok(boosted)
 }
 

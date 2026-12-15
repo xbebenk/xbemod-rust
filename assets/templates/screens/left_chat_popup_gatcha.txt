@@ -1,0 +1,6 @@
+Stage Key   : left_chat_popup_gatcha
+Target PNG  : assets/templates/screens/left_chat_popup_gatcha.png
+Scan ROI    : (260, 470, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (290,500) & (540,500) putih popup gacha
+Instruksi   : Potong ~30x30 sudut/isi kotak putih Left Chat Gacha Popup.
+              Simpan crop (~30x30 px) sebagai left_chat_popup_gatcha.png di folder ini, lalu HAPUS file .txt ini.

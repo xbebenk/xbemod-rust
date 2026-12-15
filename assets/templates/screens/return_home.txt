@@ -1,0 +1,6 @@
+Stage Key   : return_home
+Target PNG  : assets/templates/screens/return_home.png
+Scan ROI    : (560, 645, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (590,675) tombol hijau Return Home, (980,490) bonus
+Instruksi   : PRIORITAS! Potong ~30x30 teks/bagian kanan tombol hijau Return Home.
+              Simpan crop (~30x30 px) sebagai return_home.png di folder ini, lalu HAPUS file .txt ini.

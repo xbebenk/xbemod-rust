@@ -1,0 +1,6 @@
+Stage Key   : loading
+Target PNG  : assets/templates/screens/loading.png
+Scan ROI    : (530, 635, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (404,680) ungu bar, (561,661) putih loading
+Instruksi   : Potong ~30x30 teks "Loading" putih di tengah bawah layar.
+              Simpan crop (~30x30 px) sebagai loading.png di folder ini, lalu HAPUS file .txt ini.

@@ -1,0 +1,6 @@
+Stage Key   : attack_page
+Target PNG  : assets/templates/screens/attack_page.png
+Scan ROI    : (0, 580, 80, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (24,610) tombol merah End Battle, (1065,31) gold
+Instruksi   : PRIORITAS! Potong ~30x30 sisi kiri tombol merah End Battle di atas attack bar.
+              Simpan crop (~30x30 px) sebagai attack_page.png di folder ini, lalu HAPUS file .txt ini.

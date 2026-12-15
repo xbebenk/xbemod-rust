@@ -176,7 +176,7 @@ impl Bot {
                 self.village_diamond = Some(diamond);
             }
         }
-        if !res.reason.starts_with("blocked:") {
+        if res.success || res.reason == "undershoot" {
             self.needs_converge = false;
         }
         Ok(None)

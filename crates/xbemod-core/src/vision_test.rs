@@ -1493,8 +1493,8 @@ pub async fn test_builderbase_collect_scan(
         crate::helpers::pixels::draw_line(&mut overlay, (mid_x, b), (l, mid_y), (0, 220, 255, 255), 2);
         crate::helpers::pixels::draw_line(&mut overlay, (l, mid_y), (mid_x, t), (0, 220, 255, 255), 2);
     }
-    draw_rect_bounds(&mut overlay, roi.elixir_cart_search_rect, (255, 165, 0, 255), 2);
-    draw_rect_bounds(&mut overlay, roi.clock_tower_search_rect, (255, 80, 220, 255), 1);
+    draw_rect_bounds(&mut overlay, crate::helpers::image_search::rect_bounds(roi.elixir_cart_search_rect), (255, 165, 0, 255), 2);
+    draw_rect_bounds(&mut overlay, crate::helpers::image_search::rect_bounds(roi.clock_tower_search_rect), (255, 80, 220, 255), 1);
 
     let mut hit_desc = Vec::new();
     for h in &hits {
@@ -1516,7 +1516,7 @@ pub async fn test_builderbase_collect_scan(
             if let Some(m) = crate::helpers::image_search::match_in_rect(
                 &screen,
                 &tmpl,
-                roi.clock_tower_search_rect,
+                crate::helpers::image_search::rect_bounds(roi.clock_tower_search_rect),
                 0.78,
             ) {
                 let (cx, cy) = m.center();
@@ -1589,10 +1589,10 @@ pub async fn test_builderbase_upgrade_scan(
     }
     crate::helpers::pixels::draw_rect(
         &mut overlay,
-        roi.bb_builder_btn.0 - 8,
-        roi.bb_builder_btn.1 - 8,
-        17,
-        17,
+        roi.bb_builder_btn_rect.0,
+        roi.bb_builder_btn_rect.1,
+        roi.bb_builder_btn_rect.2,
+        roi.bb_builder_btn_rect.3,
         (255, 140, 0, 255),
         2,
     );

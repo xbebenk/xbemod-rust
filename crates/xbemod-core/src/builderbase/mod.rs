@@ -7,9 +7,9 @@ pub mod upgrade;
 
 use self::roi::{asset_paths, BuilderBaseRoiConfig};
 use crate::bot::Bot;
-use crate::helpers::click::tap_rect_random;
+use crate::helpers::click::{random_center_drag, tap_rect_random};
+use crate::helpers::image_search::{rect_bounds, rect_center, Rect, RectBounds};
 use crate::helpers::pixels::grab_screen;
-use crate::helpers::image_search::Rect;
 use crate::screen::{
     check_main_screen, detect_screen, wait_for_main_kind, wait_main_screen_kind, MainKind,
     ScreenStep,
@@ -22,6 +22,37 @@ use xbemod_vision::{ColorAnalyzer, Image, Match, Template, TemplateMatcher};
 
 const BOAT_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BOAT_ATTEMPTS: usize = 3;
+/// Batas kanan aman untuk tap boat di Builder Base (di kanan x=820 tertutup HUD resource bar).
+const BB_BOAT_SAFE_MAX_X: i32 = 820;
+
+#[inline]
+fn is_safe_boat_target(target_kind: MainKind, cx: i32, _cy: i32) -> bool {
+    if target_kind == MainKind::Normal {
+        cx < BB_BOAT_SAFE_MAX_X
+    } else {
+        true
+    }
+}
+
+#[inline]
+fn is_boat_detection_clickable(det: &BoatDetection, target_kind: MainKind) -> bool {
+    if let Some((cx, cy)) = det.target {
+        is_safe_boat_target(target_kind, cx, cy)
+    } else {
+        false
+    }
+}
+
+#[inline]
+fn clamped_boat_tap_rect(rect: Rect, target_kind: MainKind) -> Rect {
+    if target_kind != MainKind::Normal {
+        return rect;
+    }
+    let (x, y, w, h) = rect;
+    let safe_x = x.min(BB_BOAT_SAFE_MAX_X - 1);
+    let safe_w = (BB_BOAT_SAFE_MAX_X - safe_x).max(1).min(w.max(1) as i32) as u32;
+    (safe_x, y, safe_w, h)
+}
 
 /// Result of inspecting or locating the Boat on the current island.
 #[derive(Debug, Clone)]
@@ -30,7 +61,7 @@ pub struct BoatDetection {
     pub target: Option<(i32, i32)>,
     pub source: &'static str,
     pub confidence: f32,
-    pub search_rect: (i32, i32, i32, i32),
+    pub search_rect: RectBounds,
     pub fallback_rect: Rect,
     pub template_path: &'static str,
     pub template_exists: bool,
@@ -39,13 +70,6 @@ pub struct BoatDetection {
 
 fn rect_is_calibrated(r: Rect) -> bool {
     r.0 > 0 || r.1 > 0 || r.2 > 0 || r.3 > 0
-}
-
-fn rect_center(r: Rect) -> (i32, i32) {
-    (
-        r.0 + (r.2 as i32 / 2),
-        r.1 + (r.3 as i32 / 2),
-    )
 }
 
 /// Detect the Boat on Main Village (`MainKind::Normal` -> `MainKind::Builder`).
@@ -59,7 +83,7 @@ pub fn detect_boat_to_builder(
         screen,
         roi.main_boat_search_rect,
         fallback_rect,
-        asset_paths::BOAT_TO_BUILDER,
+        asset_paths::BOAT_TO_BUILDER_TEMPLATES,
         roi.boat_min_confidence,
     )
 }
@@ -75,7 +99,7 @@ pub fn detect_boat_to_main(
         screen,
         roi.builder_boat_search_rect,
         fallback_rect,
-        asset_paths::BOAT_TO_MAIN,
+        asset_paths::BOAT_TO_MAIN_TEMPLATES,
         roi.boat_min_confidence,
     )
 }
@@ -83,36 +107,57 @@ pub fn detect_boat_to_main(
 fn detect_boat_inner(
     direction: &'static str,
     screen: &Image,
-    search_rect: (i32, i32, i32, i32),
+    search_rect: Rect,
     fallback_rect: Rect,
-    template_path: &'static str,
+    template_paths: &'static [&'static str],
     min_confidence: f32,
 ) -> BoatDetection {
-    let path = Path::new(template_path);
-    let template_exists = xbemod_vision::assets::exists(path);
+    let bounds = rect_bounds(search_rect);
+    let matcher = TemplateMatcher {
+        min_confidence,
+        scales: vec![0.95, 1.0, 1.05],
+        ..Default::default()
+    };
 
-    if template_exists {
+    let mut first_existing: Option<&'static str> = None;
+    let mut best_match: Option<(&'static str, Match)> = None;
+
+    for &tmpl_path in template_paths {
+        let path = Path::new(tmpl_path);
+        if !xbemod_vision::assets::exists(path) {
+            continue;
+        }
+        if first_existing.is_none() {
+            first_existing = Some(tmpl_path);
+        }
         if let Ok(tmpl) = Template::load(path) {
-            let matcher = TemplateMatcher {
-                min_confidence,
-                scales: vec![0.95, 1.0, 1.05],
-                ..Default::default()
-            };
-            if let Some(m) = matcher.find_best_region(screen, &tmpl, search_rect) {
-                let (cx, cy) = m.center();
-                return BoatDetection {
-                    direction,
-                    target: Some((cx, cy)),
-                    source: "template",
-                    confidence: m.confidence,
-                    search_rect,
-                    fallback_rect,
-                    template_path,
-                    template_exists,
-                    template_match: Some(m),
-                };
+            if let Some(m) = matcher.find_best_region(screen, &tmpl, bounds) {
+                if best_match
+                    .as_ref()
+                    .map_or(true, |(_, bm)| m.confidence > bm.confidence)
+                {
+                    best_match = Some((tmpl_path, m));
+                }
             }
         }
+    }
+
+    let template_exists = first_existing.is_some();
+    let default_path = first_existing.unwrap_or_else(|| template_paths.first().copied().unwrap_or(""));
+
+    if let Some((matched_path, m)) = best_match {
+        let (cx, cy) = m.center();
+        return BoatDetection {
+            direction,
+            target: Some((cx, cy)),
+            source: "template",
+            confidence: m.confidence,
+            search_rect: bounds,
+            fallback_rect,
+            template_path: matched_path,
+            template_exists,
+            template_match: Some(m),
+        };
     }
 
     if rect_is_calibrated(fallback_rect) {
@@ -121,9 +166,9 @@ fn detect_boat_inner(
             target: Some(rect_center(fallback_rect)),
             source: "calibrated_rect",
             confidence: 1.0,
-            search_rect,
+            search_rect: bounds,
             fallback_rect,
-            template_path,
+            template_path: default_path,
             template_exists,
             template_match: None,
         };
@@ -134,35 +179,55 @@ fn detect_boat_inner(
         target: None,
         source: "none",
         confidence: 0.0,
-        search_rect,
+        search_rect: bounds,
         fallback_rect,
-        template_path,
+        template_path: default_path,
         template_exists,
         template_match: None,
     }
 }
 
-async fn tap_boat_detection(bot: &Bot, det: &BoatDetection) -> Result<bool> {
+async fn tap_boat_detection(
+    bot: &Bot,
+    det: &BoatDetection,
+    target_kind: MainKind,
+) -> Result<bool> {
     if let Some(m) = &det.template_match {
+        let (cx, cy) = m.center();
+        if !is_safe_boat_target(target_kind, cx, cy) {
+            tracing::warn!(
+                "Boat [{}] di ({},{}) masuk area resource bar (x >= {}) -> tolak tap",
+                det.direction,
+                cx,
+                cy,
+                BB_BOAT_SAFE_MAX_X
+            );
+            return Ok(false);
+        }
+        let tap_rect = clamped_boat_tap_rect((m.x, m.y, m.w, m.h), target_kind);
         tracing::info!(
-            "Boat [{}] ditemukan via template ({}) di ({},{}) conf={:.2}",
+            "Boat [{}] ditemukan via template ({}) di ({},{}) conf={:.2} -> tap {:?}",
             det.direction,
             det.template_path,
-            m.x + m.w as i32 / 2,
-            m.y + m.h as i32 / 2,
-            m.confidence
+            cx,
+            cy,
+            m.confidence,
+            tap_rect
         );
-        tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
+        tap_rect_random(&*bot.emulator, tap_rect).await?;
         return Ok(true);
     }
-    if det.target.is_some() && rect_is_calibrated(det.fallback_rect) {
-        tracing::info!(
-            "Boat [{}] menggunakan fallback rect {:?} -> tap",
-            det.direction,
-            det.fallback_rect
-        );
-        tap_rect_random(&*bot.emulator, det.fallback_rect).await?;
-        return Ok(true);
+    if let Some((cx, cy)) = det.target {
+        if rect_is_calibrated(det.fallback_rect) && is_safe_boat_target(target_kind, cx, cy) {
+            let tap_rect = clamped_boat_tap_rect(det.fallback_rect, target_kind);
+            tracing::info!(
+                "Boat [{}] menggunakan fallback rect {:?} -> tap",
+                det.direction,
+                tap_rect
+            );
+            tap_rect_random(&*bot.emulator, tap_rect).await?;
+            return Ok(true);
+        }
     }
     tracing::warn!(
         "Boat [{}] tidak ditemukan: template {} (exists={}) tidak cocok di {:?} dan fallback rect {:?} belum dikalibrasi",
@@ -211,15 +276,10 @@ async fn switch_island_via_boat(
         return Ok(false);
     }
 
-    if bot.needs_converge {
-        let _ = converge_view(bot, 4, 30, 0.9, 1.2, false).await?;
-        bot.needs_converge = false;
-    }
-
     for attempt in 1..=MAX_BOAT_ATTEMPTS {
         crate::control::check_control().await?;
-        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let det = match target_kind {
+        let mut screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let mut det = match target_kind {
             MainKind::Builder => {
                 detect_boat_to_builder(&screen, roi, bot.screen_cfg.main_boat_to_builder)
             }
@@ -229,7 +289,57 @@ async fn switch_island_via_boat(
             MainKind::Unknown => return Ok(false),
         };
 
-        if !tap_boat_detection(bot, &det).await? {
+        // Jika perahu belum ketemu ATAU posisinya masih ketutup HUD bar kanan-atas (x >= 820),
+        // geser kamera dulu ke atas (swipe ke bawah-kiri) lalu scan ulang; bila perlu baru converge_view.
+        if !is_boat_detection_clickable(&det, target_kind) {
+            if target_kind == MainKind::Normal {
+                tracing::info!(
+                    "Boat [BB->Normal] belum aman diklik (target={:?}, butuh x < {}) -> swipe kamera ke bawah-kiri",
+                    det.target,
+                    BB_BOAT_SAFE_MAX_X
+                );
+                random_center_drag(&*bot.emulator, -110, 140, screen.width(), screen.height()).await;
+                crate::control::sleep_control(Duration::from_millis(450)).await?;
+                screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                det = detect_boat_to_main(&screen, roi, bot.screen_cfg.builder_boat_to_main);
+            }
+
+            if !is_boat_detection_clickable(&det, target_kind) {
+                tracing::info!(
+                    "Boat [{:?}->{:?}] masih belum siap (target={:?}) -> converge kamera{}",
+                    origin_kind,
+                    target_kind,
+                    det.target,
+                    if target_kind == MainKind::Normal { " & swipe bawah-kiri" } else { "" }
+                );
+                let _ = converge_view(bot, 6, 30, 0.9, 1.2, false).await?;
+                bot.needs_converge = false;
+                if target_kind == MainKind::Normal {
+                    random_center_drag(&*bot.emulator, -110, 140, screen.width(), screen.height()).await;
+                    crate::control::sleep_control(Duration::from_millis(450)).await?;
+                }
+                screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                det = match target_kind {
+                    MainKind::Builder => {
+                        detect_boat_to_builder(&screen, roi, bot.screen_cfg.main_boat_to_builder)
+                    }
+                    MainKind::Normal => {
+                        detect_boat_to_main(&screen, roi, bot.screen_cfg.builder_boat_to_main)
+                    }
+                    MainKind::Unknown => return Ok(false),
+                };
+            }
+        }
+
+        if !tap_boat_detection(bot, &det, target_kind).await? {
+            if target_kind == MainKind::Normal && attempt < MAX_BOAT_ATTEMPTS {
+                tracing::warn!(
+                    "Boat [BB->Normal] masih belum di posisi aman (attempt {}/{}) -> lanjut percobaan berikutnya",
+                    attempt,
+                    MAX_BOAT_ATTEMPTS
+                );
+                continue;
+            }
             return Ok(false);
         }
 
@@ -468,5 +578,22 @@ mod tests {
         let cal = detect_boat_to_builder(&img, &roi, (180, 560, 40, 40));
         assert_eq!(cal.target, Some((200, 580)));
         assert_eq!(cal.source, "calibrated_rect");
+    }
+
+    #[test]
+    fn bb_boat_safe_click_rejects_resource_bar_and_clamps_rect() {
+        assert!(!is_safe_boat_target(MainKind::Normal, 855, 10));
+        assert!(!is_safe_boat_target(MainKind::Normal, 820, 80));
+        assert!(is_safe_boat_target(MainKind::Normal, 819, 80));
+        assert!(is_safe_boat_target(MainKind::Builder, 855, 10));
+
+        assert_eq!(
+            clamped_boat_tap_rect((795, 70, 50, 50), MainKind::Normal),
+            (795, 70, 25, 50)
+        );
+        assert_eq!(
+            clamped_boat_tap_rect((720, 70, 50, 50), MainKind::Normal),
+            (720, 70, 50, 50)
+        );
     }
 }

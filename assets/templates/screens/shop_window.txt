@@ -1,0 +1,6 @@
+Stage Key   : shop_window
+Target PNG  : assets/templates/screens/shop_window.png
+Scan ROI    : (1005, 35, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (1035,65) X merah, (15,101) border kiri
+Instruksi   : Potong ~30x30 tombol X merah kanan-atas Shop Window.
+              Simpan crop (~30x30 px) sebagai shop_window.png di folder ini, lalu HAPUS file .txt ini.

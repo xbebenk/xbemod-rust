@@ -1,0 +1,6 @@
+Stage Key   : builder_menu
+Target PNG  : assets/templates/screens/builder_menu.png
+Scan ROI    : (1020, 15, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (1054,42) X merah, (663,330) border
+Instruksi   : Potong ~30x30 tombol X merah Builder Menu di kanan-atas.
+              Simpan crop (~30x30 px) sebagai builder_menu.png di folder ini, lalu HAPUS file .txt ini.

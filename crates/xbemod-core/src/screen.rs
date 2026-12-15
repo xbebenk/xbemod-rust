@@ -6,7 +6,9 @@
 //! or calibrated in one place. Uncalibrated placeholders use
 //! [`PixelPoint::todo`] (alpha = 0) and are safely ignored until filled in.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 use image::Rgba;
 use xbemod_common::{Result, XbeModError};
@@ -278,6 +280,10 @@ pub struct CoCScreenConfig {
     pub problem_tolerance: u8,
     /// Per-channel RGB tolerance for every pixel check.
     pub tolerance: u8,
+    /// Enable optional mini-template verification (`assets/templates/screens/<stage>.png`) inside tight ROIs.
+    pub use_screen_templates: bool,
+    /// Minimum template-matching confidence for `assets/templates/screens/<stage>.png` (default 0.85).
+    pub screen_template_confidence: f32,
 }
 
 impl Default for CoCScreenConfig {
@@ -536,8 +542,313 @@ impl Default for CoCScreenConfig {
 
             problem_tolerance: 15,
             tolerance: 35,
+            use_screen_templates: true,
+            screen_template_confidence: 0.85,
         }
     }
+}
+
+/// Detection context to restrict obstacle checks to stages that can plausibly appear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenContext {
+    /// Full check: MainScreen + all popups/drawers/battle/loading (startup, recovery, vision_test).
+    All,
+    /// Attack & battle context: MainScreen, AttackPage, BattleCardChoice, ConfirmSurrenderWindow,
+    /// ConfirmAttackWindow, ReturnHome, ReturnHomeLose, Problem, Loading, Logo.
+    Attack,
+    /// Clan chat context: MainScreen, ChatDrawer, GlobalChatDrawer, RequestWindow, DonateWindow,
+    /// LeftChatPopup, LeftChatPopupGatcha, Problem, Loading, Logo.
+    ClanChat,
+    /// Village management context (collect, upgrade, builder base): MainScreen + village/global modals.
+    Village,
+}
+
+/// Placeholder ROI specification `(x, y, w, h)` for optional `assets/templates/screens/<stage_key>.png`.
+#[derive(Debug, Clone, Copy)]
+pub struct ScreenTemplateSpec {
+    pub stage_key: &'static str,
+    pub roi: Rect,
+}
+
+/// Placeholder scan ROIs (~60x60) for each screen stage (crop ~30x30 inside ROI).
+pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
+    ScreenTemplateSpec { stage_key: "logo", roi: (500, 365, 80, 80) }, //done
+    ScreenTemplateSpec { stage_key: "loading", roi: (555, 655, 40, 30) }, //done
+    ScreenTemplateSpec { stage_key: "main_normal", roi: (1030, 16, 50, 50) }, //done
+    ScreenTemplateSpec { stage_key: "main_builder", roi: (1030, 16, 50, 50) }, //done
+    ScreenTemplateSpec { stage_key: "welcome", roi: (780, 135, 60, 60) },
+    ScreenTemplateSpec { stage_key: "goldpass", roi: (905, 125, 60, 60) },
+    ScreenTemplateSpec { stage_key: "snackpack", roi: (835, 385, 60, 60) },
+    ScreenTemplateSpec { stage_key: "snackpack_collect", roi: (490, 580, 60, 60) }, 
+    ScreenTemplateSpec { stage_key: "problem", roi: (485, 315, 60, 60) },
+    ScreenTemplateSpec { stage_key: "chestpage", roi: (790, 125, 60, 60) },
+    ScreenTemplateSpec { stage_key: "chestpage_collect", roi: (520, 590, 60, 60) },
+    ScreenTemplateSpec { stage_key: "settings_modal", roi: (825, 80, 100, 60) }, //done
+    ScreenTemplateSpec { stage_key: "supercell_drawer", roi: (840, 290, 80, 60) }, //done
+    ScreenTemplateSpec { stage_key: "chat_drawer", roi: (430, 345, 60, 60) },
+    ScreenTemplateSpec { stage_key: "globalchat_drawer", roi: (620, 420, 80, 70) }, //done
+    ScreenTemplateSpec { stage_key: "request_window", roi: (645, 505, 60, 60) },
+    ScreenTemplateSpec { stage_key: "donate_window", roi: (390, 35, 60, 60) },
+    ScreenTemplateSpec { stage_key: "left_chat_popup", roi: (370, 410, 60, 60) },
+    ScreenTemplateSpec { stage_key: "left_chat_popup_gatcha", roi: (260, 470, 60, 60) },
+    ScreenTemplateSpec { stage_key: "shop_window", roi: (1005, 35, 60, 60) },
+    ScreenTemplateSpec { stage_key: "battle_card_choice", roi: (280, 90, 60, 60) },
+    ScreenTemplateSpec { stage_key: "attack_page", roi: (0, 580, 80, 60) }, //done
+    ScreenTemplateSpec { stage_key: "return_home", roi: (450, 600, 200, 100) }, //done
+    ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
+    ScreenTemplateSpec { stage_key: "post_defense", roi: (20, 635, 80, 80) },
+    ScreenTemplateSpec { stage_key: "star_bonus_page", roi: (515, 585, 60, 60) },
+    ScreenTemplateSpec { stage_key: "builder_menu", roi: (1020, 15, 60, 60) },
+    ScreenTemplateSpec { stage_key: "upgrade_window", roi: (990, 72, 60, 60) },
+    ScreenTemplateSpec { stage_key: "event_window", roi: (950, 44, 60, 60) },
+    ScreenTemplateSpec { stage_key: "dailychallenge_window", roi: (1008, 32, 60, 60) },
+    ScreenTemplateSpec { stage_key: "multiplayer_window", roi: (245, 525, 60, 60) },
+    ScreenTemplateSpec { stage_key: "start_attack_window", roi: (910, 162, 60, 60) },
+    ScreenTemplateSpec { stage_key: "army_overview_window", roi: (965, 138, 60, 60) },
+    ScreenTemplateSpec { stage_key: "confirm_attack_window", roi: (630, 465, 60, 60) },
+    ScreenTemplateSpec { stage_key: "confirm_surrender_window", roi: (630, 465, 60, 60) },
+    ScreenTemplateSpec { stage_key: "magic_item_window", roi: (1002, 137, 60, 60) },
+    ScreenTemplateSpec { stage_key: "update_available", roi: (505, 465, 60, 60) },
+];
+
+/// Return the placeholder ROI `(x, y, w, h)` configured for `stage_key`.
+pub fn screen_template_roi(stage_key: &str) -> Option<Rect> {
+    SCREEN_TEMPLATE_SPECS
+        .iter()
+        .find(|s| s.stage_key == stage_key)
+        .map(|s| s.roi)
+}
+
+fn resolve_screens_templates_dir() -> PathBuf {
+    let local = Path::new("assets").join("templates").join("screens");
+    if xbemod_vision::assets::is_dir(&local) {
+        local
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("templates")
+            .join("screens")
+    }
+}
+
+fn loaded_screen_templates() -> &'static HashMap<String, Template> {
+    static SCREEN_TEMPLATES: OnceLock<HashMap<String, Template>> = OnceLock::new();
+    SCREEN_TEMPLATES.get_or_init(|| {
+        let mut map = HashMap::new();
+        let dir = resolve_screens_templates_dir();
+        if let Ok(files) = xbemod_vision::assets::list_files(&dir) {
+            for path in files {
+                if path.extension().and_then(|e| e.to_str()) != Some("png") {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                match Template::load(&path) {
+                    Ok(t) => {
+                        tracing::info!("Loaded screen template '{}': {}", stem, path.display());
+                        map.insert(stem.to_string(), t);
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to load screen template {}: {}", path.display(), e);
+                    }
+                }
+            }
+        }
+        map
+    })
+}
+
+fn match_template_in_rect(
+    img: &Image,
+    tmpl: &Template,
+    roi: Rect,
+    min_conf: f32,
+    stage_key: &str,
+) -> Option<xbemod_vision::Match> {
+    let (iw, ih) = img.dimensions();
+    let x0 = roi.0.clamp(0, iw as i32);
+    let y0 = roi.1.clamp(0, ih as i32);
+    let x1 = (roi.0 + roi.2 as i32).clamp(0, iw as i32);
+    let y1 = (roi.1 + roi.3 as i32).clamp(0, ih as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (tw, th) = tmpl.image.dimensions();
+    if (x1 - x0) < tw as i32 || (y1 - y0) < th as i32 {
+        tracing::warn!(
+            "screen template '{}': ROI {}x{} lebih kecil dari template {}x{}",
+            stage_key,
+            x1 - x0,
+            y1 - y0,
+            tw,
+            th
+        );
+        return None;
+    }
+    let matcher = TemplateMatcher {
+        min_confidence: min_conf,
+        ..Default::default()
+    };
+    matcher.find_best_region(img, tmpl, (x0, y0, x1, y1))
+}
+
+pub(crate) fn verify_template_in_rect(
+    img: &Image,
+    tmpl: &Template,
+    roi: Rect,
+    min_conf: f32,
+    stage_key: &str,
+) -> bool {
+    let (iw, ih) = img.dimensions();
+    let x0 = roi.0.clamp(0, iw as i32);
+    let y0 = roi.1.clamp(0, ih as i32);
+    let x1 = (roi.0 + roi.2 as i32).clamp(0, iw as i32);
+    let y1 = (roi.1 + roi.3 as i32).clamp(0, ih as i32);
+    let (tw, th) = tmpl.image.dimensions();
+    if x1 > x0 && y1 > y0 && ((x1 - x0) < tw as i32 || (y1 - y0) < th as i32) {
+        tracing::warn!(
+            "screen template '{}': ROI {}x{} lebih kecil dari template {}x{} -> lewati verifikasi template",
+            stage_key,
+            x1 - x0,
+            y1 - y0,
+            tw,
+            th
+        );
+        return true;
+    }
+    let best = match_template_in_rect(img, tmpl, roi, min_conf, stage_key);
+    let ok = best.as_ref().map(|m| m.confidence >= min_conf).unwrap_or(false);
+    if xbemod_common::debug_flags().is_image() {
+        if let Some(ref m) = best {
+            tracing::info!(
+                "[SCREEN-TMPL][{}] roi={:?} min={:.2} -> match={} ({},{}) conf={:.3}",
+                stage_key, roi, min_conf, ok, m.x, m.y, m.confidence
+            );
+        } else {
+            tracing::info!(
+                "[SCREEN-TMPL][{}] roi={:?} min={:.2} -> match=false (None)",
+                stage_key, roi, min_conf
+            );
+        }
+    }
+    ok
+}
+
+fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
+    match check {
+        ScreenCheck::Main(MainKind::Normal) => Some("main_normal"),
+        ScreenCheck::Main(MainKind::Builder) => Some("main_builder"),
+        ScreenCheck::Main(MainKind::Unknown) | ScreenCheck::Unknown => None,
+        ScreenCheck::Obstacle(step) => match step {
+            ScreenStep::Logo => Some("logo"),
+            ScreenStep::Loading => Some("loading"),
+            ScreenStep::UpdateAvailable => Some("update_available"),
+            ScreenStep::Welcome => Some("welcome"),
+            ScreenStep::GoldPass => Some("goldpass"),
+            ScreenStep::SnackPack => Some("snackpack"),
+            ScreenStep::SnackPackCollect => Some("snackpack_collect"),
+            ScreenStep::Problem => Some("problem"),
+            ScreenStep::ChestPage => Some("chestpage"),
+            ScreenStep::ChestPageCollect => Some("chestpage_collect"),
+            ScreenStep::SettingsModal => Some("settings_modal"),
+            ScreenStep::SupercellIdDrawer => Some("supercell_drawer"),
+            ScreenStep::MagicItemWindow => Some("magic_item_window"),
+            ScreenStep::UpgradeWindow => Some("upgrade_window"),
+            ScreenStep::BuilderMenu => Some("builder_menu"),
+            ScreenStep::ConfirmSurrenderWindow => Some("confirm_surrender_window"),
+            ScreenStep::ConfirmAttackWindow => Some("confirm_attack_window"),
+            ScreenStep::ArmyOverviewWindow => Some("army_overview_window"),
+            ScreenStep::StartAttackWindow => Some("start_attack_window"),
+            ScreenStep::MultiplayerWindow => Some("multiplayer_window"),
+            ScreenStep::EventWindow => Some("event_window"),
+            ScreenStep::DailyChallengeWindow => Some("dailychallenge_window"),
+            ScreenStep::ShopWindow => Some("shop_window"),
+            ScreenStep::LeftChatPopup => Some("left_chat_popup"),
+            ScreenStep::LeftChatPopupGatcha => Some("left_chat_popup_gatcha"),
+            ScreenStep::RequestWindow => Some("request_window"),
+            ScreenStep::DonateWindow => Some("donate_window"),
+            ScreenStep::GlobalChatDrawer => Some("globalchat_drawer"),
+            ScreenStep::ChatDrawer => Some("chat_drawer"),
+            ScreenStep::BattleCardChoice => Some("battle_card_choice"),
+            ScreenStep::AttackPage => Some("attack_page"),
+            ScreenStep::ReturnHome => Some("return_home"),
+            ScreenStep::ReturnHomeLose => Some("return_home_lose"),
+            ScreenStep::PostDefense => Some("post_defense"),
+            ScreenStep::StarBonusPage => Some("star_bonus_page"),
+            ScreenStep::MainScreen | ScreenStep::Unknown => None,
+        },
+    }
+}
+
+fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoint] {
+    match step {
+        ScreenStep::Logo => &cfg.logo,
+        ScreenStep::Loading => &cfg.loading,
+        ScreenStep::UpdateAvailable => &cfg.update_available,
+        ScreenStep::Welcome => &cfg.welcome,
+        ScreenStep::GoldPass => &cfg.goldpass,
+        ScreenStep::SnackPack => &cfg.snackpack,
+        ScreenStep::SnackPackCollect => &cfg.snackpack_collect,
+        ScreenStep::Problem => &cfg.problem,
+        ScreenStep::ChestPage => &cfg.chestpage,
+        ScreenStep::ChestPageCollect => &cfg.chestpage_collect,
+        ScreenStep::SettingsModal => &cfg.settings_modal,
+        ScreenStep::SupercellIdDrawer => &cfg.supercell_drawer,
+        ScreenStep::MagicItemWindow => &cfg.magic_item_window,
+        ScreenStep::UpgradeWindow => &cfg.upgrade_window,
+        ScreenStep::BuilderMenu => &cfg.builder_menu,
+        ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow => {
+            &cfg.confirm_attack_window
+        }
+        ScreenStep::ArmyOverviewWindow => &cfg.army_overview_window,
+        ScreenStep::StartAttackWindow => &cfg.start_attack_window,
+        ScreenStep::MultiplayerWindow => &cfg.multiplayer_window,
+        ScreenStep::EventWindow => &cfg.event_window,
+        ScreenStep::DailyChallengeWindow => &cfg.dailychallenge_window,
+        ScreenStep::ShopWindow => &cfg.shop_window,
+        ScreenStep::LeftChatPopup => &cfg.left_chat_popup,
+        ScreenStep::LeftChatPopupGatcha => &cfg.left_chat_popup_gatcha,
+        ScreenStep::RequestWindow => &cfg.request_window,
+        ScreenStep::DonateWindow => &cfg.donate_window,
+        ScreenStep::GlobalChatDrawer => &cfg.globalchat_drawer,
+        ScreenStep::ChatDrawer => &cfg.chat_drawer,
+        ScreenStep::BattleCardChoice => &cfg.battle_card_choice,
+        ScreenStep::AttackPage => &cfg.attack_page,
+        ScreenStep::ReturnHome => &cfg.return_home,
+        ScreenStep::ReturnHomeLose => &cfg.return_home_lose,
+        ScreenStep::PostDefense => &cfg.post_defense,
+        ScreenStep::StarBonusPage => &cfg.star_bonus_page,
+        ScreenStep::MainScreen | ScreenStep::Unknown => &[],
+    }
+}
+
+#[inline]
+fn verify_optional_stage_template(img: &Image, cfg: &CoCScreenConfig, stage_key: &str) -> bool {
+    if !cfg.use_screen_templates {
+        return true;
+    }
+    let Some(tmpl) = loaded_screen_templates().get(stage_key) else {
+        return true;
+    };
+    let Some(roi) = screen_template_roi(stage_key) else {
+        return true;
+    };
+    verify_template_in_rect(img, tmpl, roi, cfg.screen_template_confidence, stage_key)
+}
+
+#[inline]
+fn stage_match(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    pixels: &[PixelPoint],
+    stage_key: &str,
+) -> bool {
+    all_match(analyzer, img, pixels, cfg.tolerance)
+        && verify_optional_stage_template(img, cfg, stage_key)
 }
 
 /// High-level screen/page state detected from a single frame.
@@ -1261,10 +1572,10 @@ pub fn check_main_screen(
         return None;
     }
 
-    if all_match(analyzer, img, &cfg.main_village_attack, cfg.tolerance) {
+    if stage_match(analyzer, img, cfg, &cfg.main_village_attack, "main_normal") {
         return Some(MainKind::Normal);
     }
-    if all_match(analyzer, img, &cfg.builder_base_attack, cfg.tolerance) {
+    if stage_match(analyzer, img, cfg, &cfg.builder_base_attack, "main_builder") {
         return Some(MainKind::Builder);
     }
     if cfg.main_mode.is_calibrated()
@@ -1296,71 +1607,88 @@ pub fn check_main_screen(
 ///
 /// Intended to be called when [`check_main_screen`] returns `None`.
 pub fn check_obstacles(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenStep {
-    if is_post_defense(analyzer, img, cfg) {
+    check_obstacles_in_context(analyzer, img, cfg, ScreenContext::All)
+}
+
+/// Check obstacles restricted to stages plausible within `ctx`.
+pub fn check_obstacles_in_context(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    ctx: ScreenContext,
+) -> ScreenStep {
+    let allow_attack = matches!(ctx, ScreenContext::All | ScreenContext::Attack);
+    let allow_chat = matches!(
+        ctx,
+        ScreenContext::All | ScreenContext::ClanChat | ScreenContext::Village
+    );
+    let allow_village = matches!(ctx, ScreenContext::All | ScreenContext::Village);
+
+    if allow_village && is_post_defense(analyzer, img, cfg) {
         ScreenStep::PostDefense
-    } else if is_star_bonus_page(analyzer, img, cfg) {
+    } else if allow_village && is_star_bonus_page(analyzer, img, cfg) {
         ScreenStep::StarBonusPage
-    } else if is_return_home(analyzer, img, cfg) {
+    } else if allow_attack && is_return_home(analyzer, img, cfg) {
         ScreenStep::ReturnHome
-    } else if is_return_home_lose(analyzer, img, cfg) {
+    } else if allow_attack && is_return_home_lose(analyzer, img, cfg) {
         ScreenStep::ReturnHomeLose
-    } else if is_update_available(analyzer, img, cfg) {
+    } else if allow_village && is_update_available(analyzer, img, cfg) {
         ScreenStep::UpdateAvailable
-    } else if is_supercell_drawer(analyzer, img, cfg) {
+    } else if allow_village && is_supercell_drawer(analyzer, img, cfg) {
         ScreenStep::SupercellIdDrawer
-    } else if is_settings_modal(analyzer, img, cfg) {
+    } else if allow_village && is_settings_modal(analyzer, img, cfg) {
         ScreenStep::SettingsModal
-    } else if is_welcome_page(analyzer, img, cfg) {
+    } else if allow_village && is_welcome_page(analyzer, img, cfg) {
         ScreenStep::Welcome
-    } else if is_goldpass_page(analyzer, img, cfg) {
+    } else if allow_village && is_goldpass_page(analyzer, img, cfg) {
         ScreenStep::GoldPass
-    } else if is_snackpack_collect_page(analyzer, img, cfg) {
+    } else if allow_village && is_snackpack_collect_page(analyzer, img, cfg) {
         ScreenStep::SnackPackCollect
-    } else if is_snackpack_page(analyzer, img, cfg) {
+    } else if allow_village && is_snackpack_page(analyzer, img, cfg) {
         ScreenStep::SnackPack
-    } else if is_chest_page_collect(analyzer, img, cfg) {
+    } else if allow_village && is_chest_page_collect(analyzer, img, cfg) {
         ScreenStep::ChestPageCollect
-    } else if is_chest_page(analyzer, img, cfg) {
+    } else if allow_village && is_chest_page(analyzer, img, cfg) {
         ScreenStep::ChestPage
-    } else if is_magic_item_window(analyzer, img, cfg) {
+    } else if allow_village && is_magic_item_window(analyzer, img, cfg) {
         ScreenStep::MagicItemWindow
-    } else if is_upgrade_window(analyzer, img, cfg) {
+    } else if allow_village && is_upgrade_window(analyzer, img, cfg) {
         ScreenStep::UpgradeWindow
-    } else if is_builder_menu(analyzer, img, cfg) {
+    } else if allow_village && is_builder_menu(analyzer, img, cfg) {
         ScreenStep::BuilderMenu
-    } else if is_confirm_surrender_window(analyzer, img, cfg) {
+    } else if allow_attack && is_confirm_surrender_window(analyzer, img, cfg) {
         ScreenStep::ConfirmSurrenderWindow
-    } else if is_confirm_attack_window(analyzer, img, cfg) {
+    } else if allow_attack && is_confirm_attack_window(analyzer, img, cfg) {
         ScreenStep::ConfirmAttackWindow
-    } else if is_army_overview_window(analyzer, img, cfg) {
-        ScreenStep::ArmyOverviewWindow
-    } else if is_start_attack_window(analyzer, img, cfg) {
-        ScreenStep::StartAttackWindow
-    } else if is_multiplayer_window(analyzer, img, cfg) {
-        ScreenStep::MultiplayerWindow
-    } else if is_event_window(analyzer, img, cfg) {
-        ScreenStep::EventWindow
-    } else if is_dailychallenge_window(analyzer, img, cfg) {
-        ScreenStep::DailyChallengeWindow
-    } else if is_shop_window(analyzer, img, cfg) {
-        ScreenStep::ShopWindow
-    } else if is_left_chat_popup(analyzer, img, cfg) {
-        ScreenStep::LeftChatPopup
-    } else if is_left_chat_popup_gatcha(analyzer, img, cfg) {
-        ScreenStep::LeftChatPopupGatcha
-    } else if is_request_window(analyzer, img, cfg) {
-        ScreenStep::RequestWindow
-    } else if is_globalchat_drawer(analyzer, img, cfg) {
-        ScreenStep::GlobalChatDrawer
-    } else if is_chat_drawer(analyzer, img, cfg) {
-        ScreenStep::ChatDrawer
-    } else if is_battle_card_choice(analyzer, img, cfg) {
+    } else if allow_attack && is_battle_card_choice(analyzer, img, cfg) {
         ScreenStep::BattleCardChoice
-    } else if is_attack_page(analyzer, img, cfg) {
+    } else if allow_attack && is_attack_page(analyzer, img, cfg) {
         ScreenStep::AttackPage
+    } else if allow_village && is_army_overview_window(analyzer, img, cfg) {
+        ScreenStep::ArmyOverviewWindow
+    } else if allow_village && is_start_attack_window(analyzer, img, cfg) {
+        ScreenStep::StartAttackWindow
+    } else if allow_village && is_multiplayer_window(analyzer, img, cfg) {
+        ScreenStep::MultiplayerWindow
+    } else if allow_village && is_event_window(analyzer, img, cfg) {
+        ScreenStep::EventWindow
+    } else if allow_village && is_dailychallenge_window(analyzer, img, cfg) {
+        ScreenStep::DailyChallengeWindow
+    } else if allow_village && is_shop_window(analyzer, img, cfg) {
+        ScreenStep::ShopWindow
+    } else if allow_chat && is_left_chat_popup(analyzer, img, cfg) {
+        ScreenStep::LeftChatPopup
+    } else if allow_chat && is_left_chat_popup_gatcha(analyzer, img, cfg) {
+        ScreenStep::LeftChatPopupGatcha
+    } else if allow_chat && is_request_window(analyzer, img, cfg) {
+        ScreenStep::RequestWindow
+    } else if allow_chat && is_globalchat_drawer(analyzer, img, cfg) {
+        ScreenStep::GlobalChatDrawer
+    } else if allow_chat && is_chat_drawer(analyzer, img, cfg) {
+        ScreenStep::ChatDrawer
     } else if is_problem_affect(analyzer, img, cfg) {
         ScreenStep::Problem
-    } else if is_donate_window(analyzer, img, cfg) {
+    } else if allow_chat && is_donate_window(analyzer, img, cfg) {
         ScreenStep::DonateWindow
     } else if is_loading(analyzer, img, cfg) {
         ScreenStep::Loading
@@ -1371,24 +1699,44 @@ pub fn check_obstacles(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCon
     }
 }
 
-/// Unified two-door screen check: `check_main_screen` first, then `check_obstacles` on miss.
-pub fn check_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenCheck {
+/// Unified two-door screen check within `ctx`: `check_main_screen` first, then `check_obstacles_in_context`.
+pub fn check_screen_in_context(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    ctx: ScreenContext,
+) -> ScreenCheck {
     if let Some(kind) = check_main_screen(analyzer, img, cfg) {
         return ScreenCheck::Main(kind);
     }
-    match check_obstacles(analyzer, img, cfg) {
+    match check_obstacles_in_context(analyzer, img, cfg, ctx) {
         ScreenStep::Unknown => ScreenCheck::Unknown,
         step => ScreenCheck::Obstacle(step),
     }
 }
 
-/// Classify the current screen (compatibility wrapper over [`check_screen`]).
-pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenStep {
-    match check_screen(analyzer, img, cfg) {
+/// Unified two-door screen check: `check_main_screen` first, then `check_obstacles` on miss.
+pub fn check_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenCheck {
+    check_screen_in_context(analyzer, img, cfg, ScreenContext::All)
+}
+
+/// Classify the current screen within `ctx`.
+pub fn detect_screen_in_context(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+    ctx: ScreenContext,
+) -> ScreenStep {
+    match check_screen_in_context(analyzer, img, cfg, ctx) {
         ScreenCheck::Main(_) => ScreenStep::MainScreen,
         ScreenCheck::Obstacle(step) => step,
         ScreenCheck::Unknown => ScreenStep::Unknown,
     }
+}
+
+/// Classify the current screen (compatibility wrapper over [`check_screen`]).
+pub fn detect_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> ScreenStep {
+    detect_screen_in_context(analyzer, img, cfg, ScreenContext::All)
 }
 
 /// Return all calibrated screens matching `img` (useful to detect pixel collisions).
@@ -1522,6 +1870,12 @@ pub fn save_screen_debug_overlay_as(
     draw_pt(cfg.main_village_attack[1], "MV1");
     draw_pt(cfg.builder_base_attack[0], "BB0");
     draw_pt(cfg.builder_base_attack[1], "BB1");
+    if let ScreenCheck::Obstacle(step) = check {
+        for (idx, pt) in obstacle_pixel_points(step, cfg).iter().enumerate() {
+            let lbl = format!("OB{}", idx);
+            draw_pt(*pt, &lbl);
+        }
+    }
 
     let (sx, sy, sw, sh) = cfg.main_shield_rect;
     if sw > 0 && sh > 0 {
@@ -1531,6 +1885,51 @@ pub fn save_screen_debug_overlay_as(
         let (px, py, pw, ph) = cfg.problem_crop_rect;
         if pw > 0 && ph > 0 {
             crate::helpers::pixels::draw_rect(&mut overlay, px, py, pw, ph, (255, 220, 0, 255), 2);
+        }
+    }
+
+    if let Some(stage_key) = screen_check_template_key(check) {
+        if let Some(roi) = screen_template_roi(stage_key) {
+            let (rx, ry, rw, rh) = roi;
+            crate::helpers::pixels::draw_rect(&mut overlay, rx, ry, rw, rh, (255, 220, 0, 255), 2);
+            if cfg.use_screen_templates {
+                if let Some(tmpl) = loaded_screen_templates().get(stage_key) {
+                    if let Some(m) = match_template_in_rect(img, tmpl, roi, 0.0, stage_key) {
+                        let ok = m.confidence >= cfg.screen_template_confidence;
+                        let col = if ok { (0, 255, 90, 255) } else { (255, 70, 70, 255) };
+                        crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, col, 2);
+                        let lbl = format!("{} {:.2}", stage_key, m.confidence);
+                        crate::helpers::pixels::draw_text_5x7(
+                            &mut overlay,
+                            rx,
+                            (ry - 10).max(2),
+                            &lbl,
+                            1,
+                            col,
+                        );
+                    } else {
+                        let lbl = format!("{} MISS", stage_key);
+                        crate::helpers::pixels::draw_text_5x7(
+                            &mut overlay,
+                            rx,
+                            (ry - 10).max(2),
+                            &lbl,
+                            1,
+                            (255, 70, 70, 255),
+                        );
+                    }
+                } else {
+                    let lbl = format!("ROI:{}", stage_key);
+                    crate::helpers::pixels::draw_text_5x7(
+                        &mut overlay,
+                        rx,
+                        (ry - 10).max(2),
+                        &lbl,
+                        1,
+                        (255, 220, 0, 255),
+                    );
+                }
+            }
         }
     }
 
@@ -1592,12 +1991,12 @@ pub fn inspect_screen(
 
 /// Supercell logo stage.
 pub fn is_logo(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.logo, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.logo, "logo")
 }
 
 /// Loading-bar stage.
 pub fn is_loading(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.loading, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.loading, "loading")
 }
 
 /// Main screen (either normal village or builder base).
@@ -1607,24 +2006,24 @@ pub fn is_main_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
 
 /// "Update Available" popup (optional mini-update modal).
 pub fn is_update_available(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.update_available, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.update_available, "update_available")
 }
 
 /// "Welcome Back" popup.
 pub fn is_welcome_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.welcome, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.welcome, "welcome")
 }
 
 /// Gold Pass popup.
 pub fn is_goldpass_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.goldpass, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.goldpass, "goldpass")
         && !is_settings_modal(analyzer, img, cfg)
         && !is_supercell_drawer(analyzer, img, cfg)
 }
 
 /// Snack Pack popup.
 pub fn is_snackpack_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.snackpack, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.snackpack, "snackpack")
 }
 
 /// Snack Pack collect screen.
@@ -1633,23 +2032,24 @@ pub fn is_snackpack_collect_page(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    all_match(analyzer, img, &cfg.snackpack_collect, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.snackpack_collect, "snackpack_collect")
 }
 
 /// Problem popup (disconnected / another login / etc.).
 pub fn is_problem_affect(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.problem, cfg.problem_tolerance)
-        || all_match(analyzer, img, &cfg.problem_pie, cfg.problem_tolerance)
+    (all_match(analyzer, img, &cfg.problem, cfg.problem_tolerance)
+        || all_match(analyzer, img, &cfg.problem_pie, cfg.problem_tolerance))
+        && verify_optional_stage_template(img, cfg, "problem")
 }
 
 /// Chest page (open chest bonus).
 pub fn is_chest_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.chestpage, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.chestpage, "chestpage")
 }
 
 /// Chest page collect button.
 pub fn is_chest_page_collect(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.chestpage_collect, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.chestpage_collect, "chestpage_collect")
 }
 
 /// Builder base (night) main screen.
@@ -1664,22 +2064,22 @@ pub fn is_normal_screen(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCo
 
 /// Profile/Settings modal.
 pub fn is_settings_modal(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.settings_modal, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.settings_modal, "settings_modal")
 }
 
 /// Supercell ID account list drawer.
 pub fn is_supercell_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.supercell_drawer, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.supercell_drawer, "supercell_drawer")
 }
 
 /// CC Request popup window open.
 pub fn is_request_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.request_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.request_window, "request_window")
 }
 
 /// Clan Castle Donate popup window open.
 pub fn is_donate_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.donate_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.donate_window, "donate_window")
         && !is_settings_modal(analyzer, img, cfg)
         && !is_supercell_drawer(analyzer, img, cfg)
 }
@@ -1701,12 +2101,12 @@ pub fn has_new_chat_badge(
 
 /// Left chat drawer open.
 pub fn is_chat_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.chat_drawer, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.chat_drawer, "chat_drawer")
 }
 
 /// Left chat popup open.
 pub fn is_left_chat_popup(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.left_chat_popup, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.left_chat_popup, "left_chat_popup")
 }
 
 /// Left chat gacha/event popup open.
@@ -1715,23 +2115,24 @@ pub fn is_left_chat_popup_gatcha(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    all_match(analyzer, img, &cfg.left_chat_popup_gatcha, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.left_chat_popup_gatcha, "left_chat_popup_gatcha")
 }
 
 /// Wider global/clan chat drawer open.
 pub fn is_globalchat_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.globalchat_drawer, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.globalchat_drawer, "globalchat_drawer")
 }
 
 /// Shop window open.
 pub fn is_shop_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.shop_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.shop_window, "shop_window")
 }
 
 /// In-battle / Victory event 3-card choice popup open.
 pub fn is_battle_card_choice(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.battle_card_choice, cfg.tolerance)
-        || all_match(analyzer, img, &cfg.battle_card_choice_victory, cfg.tolerance)
+    (all_match(analyzer, img, &cfg.battle_card_choice, cfg.tolerance)
+        || all_match(analyzer, img, &cfg.battle_card_choice_victory, cfg.tolerance))
+        && verify_optional_stage_template(img, cfg, "battle_card_choice")
 }
 
 /// Detect whether card `rect` shows a red `"Full!"` ribbon at its top-left corner.
@@ -1760,42 +2161,42 @@ fn is_battle_card_full(img: &Image, rect: Rect, victory_variant: bool) -> bool {
 
 /// Live attack / scouting page open.
 pub fn is_attack_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.attack_page, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.attack_page, "attack_page")
 }
 
 /// Return Home screen after battle/visit (Victory / bonus badge).
 pub fn is_return_home(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.return_home, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.return_home, "return_home")
 }
 
 /// Return Home defeat screen after battle.
 pub fn is_return_home_lose(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.return_home_lose, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.return_home_lose, "return_home_lose")
 }
 
 /// Post-defense ("While you were away!") screen.
 pub fn is_post_defense(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.post_defense, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.post_defense, "post_defense")
 }
 
 /// Star Bonus reward popup.
 pub fn is_star_bonus_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.star_bonus_page, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.star_bonus_page, "star_bonus_page")
 }
 
 /// Top-right Builder upgrade dropdown menu.
 pub fn is_builder_menu(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.builder_menu, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.builder_menu, "builder_menu")
 }
 
 /// Building upgrade detail/confirmation popup.
 pub fn is_upgrade_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.upgrade_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.upgrade_window, "upgrade_window")
 }
 
 /// Events window.
 pub fn is_event_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.event_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.event_window, "event_window")
 }
 
 /// Daily / Season Challenges window.
@@ -1804,7 +2205,7 @@ pub fn is_dailychallenge_window(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    all_match(analyzer, img, &cfg.dailychallenge_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.dailychallenge_window, "dailychallenge_window")
 }
 
 /// Multiplayer / Attack mode selection window.
@@ -1813,7 +2214,7 @@ pub fn is_multiplayer_window(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    all_match(analyzer, img, &cfg.multiplayer_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.multiplayer_window, "multiplayer_window")
 }
 
 
@@ -1827,8 +2228,9 @@ pub fn is_confirm_surrender_window(
         PixelPoint::rgb(24, 610, 0x68, 0x07, 0x07),
         PixelPoint::rgb(1065, 31, 0x80, 0x80, 0x1F),
     ];
-    is_confirm_attack_window(analyzer, img, cfg)
+    all_match(analyzer, img, &cfg.confirm_attack_window, cfg.tolerance)
         && all_match(analyzer, img, &dimmed_attack_bg, cfg.tolerance)
+        && verify_optional_stage_template(img, cfg, "confirm_surrender_window")
 }
 
 /// OK/Cancel confirmation popup (e.g. Break Shield before search).
@@ -1837,7 +2239,7 @@ pub fn is_confirm_attack_window(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    all_match(analyzer, img, &cfg.confirm_attack_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.confirm_attack_window, "confirm_attack_window")
 }
 
 /// Normal-village Army Overview popup (after Find a Match).
@@ -1846,7 +2248,7 @@ pub fn is_army_overview_window(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    all_match(analyzer, img, &cfg.army_overview_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.army_overview_window, "army_overview_window")
 }
 
 /// Start Attack / Find Now confirmation popup (Builder Base).
@@ -1855,12 +2257,12 @@ pub fn is_start_attack_window(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    all_match(analyzer, img, &cfg.start_attack_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.start_attack_window, "start_attack_window")
 }
 
 /// Magic Items window.
 pub fn is_magic_item_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    all_match(analyzer, img, &cfg.magic_item_window, cfg.tolerance)
+    stage_match(analyzer, img, cfg, &cfg.magic_item_window, "magic_item_window")
 }
 
 /// Capture a fresh screenshot (when `screenshot_path` is non-empty) and read it.
@@ -2146,13 +2548,14 @@ pub async fn dismiss_screen_step_with_image(
     }
 }
 
-/// Wait until `detect_screen` reports `target`, capturing periodically.
-pub async fn wait_for_screen_step(
+/// Wait until `detect_screen_in_context` reports `target`, capturing periodically.
+pub async fn wait_for_screen_step_in_context(
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
     screenshot_path: &Path,
     cfg: &CoCScreenConfig,
     target: ScreenStep,
+    ctx: ScreenContext,
     timeout: Duration,
 ) -> Result<Image> {
     let analyzer = ColorAnalyzer::new();
@@ -2163,7 +2566,7 @@ pub async fn wait_for_screen_step(
         deadline += crate::control::check_control().await?;
         let img = capture_screen(emulator, capture, screenshot_path).await?;
         deadline += crate::control::check_control().await?;
-        if detect_screen(&analyzer, &img, cfg) == target {
+        if detect_screen_in_context(&analyzer, &img, cfg, ctx) == target {
             return Ok(img);
         }
         if tokio::time::Instant::now() >= deadline {
@@ -2175,6 +2578,27 @@ pub async fn wait_for_screen_step(
         }
         deadline += crate::control::sleep_control(interval).await?;
     }
+}
+
+/// Wait until `detect_screen` reports `target`, capturing periodically.
+pub async fn wait_for_screen_step(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &CoCScreenConfig,
+    target: ScreenStep,
+    timeout: Duration,
+) -> Result<Image> {
+    wait_for_screen_step_in_context(
+        emulator,
+        capture,
+        screenshot_path,
+        cfg,
+        target,
+        ScreenContext::All,
+        timeout,
+    )
+    .await
 }
 
 /// Outcome of [`wait_for_main_kind`] responsive polling.
@@ -2656,9 +3080,15 @@ mod tests {
         img
     }
 
+    fn synthetic_cfg() -> CoCScreenConfig {
+        let mut cfg = CoCScreenConfig::default();
+        cfg.use_screen_templates = false;
+        cfg
+    }
+
     #[test]
     fn detect_each_stage() {
-        let cfg = CoCScreenConfig::default();
+        let cfg = synthetic_cfg();
 
         let analyzer = ColorAnalyzer::new();
 
@@ -2869,7 +3299,7 @@ mod tests {
 
     #[test]
     fn uncalibrated_placeholders_never_match() {
-        let cfg = CoCScreenConfig::default();
+        let cfg = synthetic_cfg();
         let analyzer = ColorAnalyzer::new();
         let all_black = ImageBuf::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
         assert!(!is_battle_card_choice(&analyzer, &all_black, &cfg));
@@ -2879,7 +3309,7 @@ mod tests {
 
     #[test]
     fn tolerance_allows_drift() {
-        let cfg = CoCScreenConfig::default();
+        let cfg = synthetic_cfg();
         let analyzer = ColorAnalyzer::new();
         let mut img = img_main_village(&cfg);
         for p in &cfg.main {
@@ -2902,6 +3332,64 @@ mod tests {
         chat_img.put_pixel(750, 305, Rgba([0x53, 0x36, 0x34, 255]));
         assert_eq!(check_obstacles(&analyzer, &chat_img, &cfg), ScreenStep::ChatDrawer);
         assert_eq!(matching_screens(&analyzer, &chat_img, &cfg), vec![ScreenStep::ChatDrawer]);
+    }
+
+    #[test]
+    fn attack_page_not_hijacked_by_globalchat_scenery_pixels() {
+        let cfg = synthetic_cfg();
+        let analyzer = ColorAnalyzer::new();
+        let mut img = img_with(&cfg.attack_page);
+        for p in &cfg.globalchat_drawer {
+            img.put_pixel(p.x, p.y, p.color);
+        }
+        assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::AttackPage);
+    }
+
+    #[test]
+    fn screen_context_filters_non_relevant_stages() {
+        let cfg = synthetic_cfg();
+        let analyzer = ColorAnalyzer::new();
+        let chat = img_with(&cfg.globalchat_drawer);
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &chat, &cfg, ScreenContext::Attack),
+            ScreenStep::Unknown
+        );
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &chat, &cfg, ScreenContext::ClanChat),
+            ScreenStep::GlobalChatDrawer
+        );
+        let atk = img_with(&cfg.attack_page);
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &atk, &cfg, ScreenContext::Attack),
+            ScreenStep::AttackPage
+        );
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &atk, &cfg, ScreenContext::ClanChat),
+            ScreenStep::Unknown
+        );
+    }
+
+    #[test]
+    fn verify_template_in_rect_matches_pattern_and_rejects_blank() {
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([20, 20, 20, 255]));
+        let mut patch = ImageBuf::from_pixel(30, 30, Rgba([40, 40, 40, 255]));
+        for y in 6..24u32 {
+            for x in 6..24u32 {
+                let c = if (x + y) % 2 == 0 {
+                    Rgba([230, 60, 40, 255])
+                } else {
+                    Rgba([255, 220, 80, 255])
+                };
+                patch.put_pixel(x, y, c);
+                img.put_pixel(10 + x, 590 + y, c);
+            }
+        }
+        let tmpl = Template::from_image(patch).with_scales(vec![1.0]);
+        let roi = screen_template_roi("attack_page").unwrap();
+        assert!(verify_template_in_rect(&img, &tmpl, roi, 0.85, "attack_page"));
+
+        let blank = ImageBuf::from_pixel(1080, 760, Rgba([20, 20, 20, 255]));
+        assert!(!verify_template_in_rect(&blank, &tmpl, roi, 0.85, "attack_page"));
     }
 
     #[test]

@@ -1,0 +1,6 @@
+Stage Key   : logo
+Target PNG  : assets/templates/screens/logo.png
+Scan ROI    : (490, 330, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (520,360) putih, (520,130) hitam
+Instruksi   : Potong ~30x30 huruf putih tengah logo SUPERCELL di dalam ROI.
+              Simpan crop (~30x30 px) sebagai logo.png di folder ini, lalu HAPUS file .txt ini.

@@ -1,0 +1,6 @@
+Stage Key   : chestpage
+Target PNG  : assets/templates/screens/chestpage.png
+Scan ROI    : (790, 125, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (165,155) & (822,152) pilar krem
+Instruksi   : Potong ~30x30 pilar krem kanan-atas halaman Chest.
+              Simpan crop (~30x30 px) sebagai chestpage.png di folder ini, lalu HAPUS file .txt ini.

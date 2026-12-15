@@ -1,0 +1,6 @@
+Stage Key   : donate_window
+Target PNG  : assets/templates/screens/donate_window.png
+Scan ROI    : (390, 35, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (421,60) & (421,695) border gelap chat
+Instruksi   : Potong ~30x30 sudut/border atas Donate Window (atau biarkan pakai donate_window_anchor.png).
+              Simpan crop (~30x30 px) sebagai donate_window.png di folder ini, lalu HAPUS file .txt ini.

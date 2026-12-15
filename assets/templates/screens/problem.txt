@@ -1,0 +1,6 @@
+Stage Key   : problem
+Target PNG  : assets/templates/screens/problem.png
+Scan ROI    : (485, 315, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (335,305) & (750,305) abu popup Problem
+Instruksi   : Opsional (sudah ada assets/templates/problem/*.png). Potong ~30x30 bagian khas popup Problem jika perlu penguat tambahan.
+              Simpan crop (~30x30 px) sebagai problem.png di folder ini, lalu HAPUS file .txt ini.

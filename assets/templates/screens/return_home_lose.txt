@@ -1,0 +1,6 @@
+Stage Key   : return_home_lose
+Target PNG  : assets/templates/screens/return_home_lose.png
+Scan ROI    : (450, 180, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (590,675) hijau Return Home, (478,209) Defeat
+Instruksi   : Potong ~30x30 huruf merah "Defeat" pada layar kalah Return Home.
+              Simpan crop (~30x30 px) sebagai return_home_lose.png di folder ini, lalu HAPUS file .txt ini.

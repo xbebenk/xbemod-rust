@@ -1,7 +1,7 @@
 //! Village view convergence: zoom-out + center base using stone & village size.
 
 use crate::helpers::click::random_center_drag;
-use crate::screen::{detect_screen, dismiss_screen_step_with_image, ScreenStep};
+use crate::screen::{check_main_screen, detect_screen, dismiss_screen_step_with_image, MainKind, ScreenStep};
 use crate::village::objects::StoneResult;
 use crate::village::scenery::{diamond_center, get_scenery_ref, resolve_stone_ref_1080};
 use crate::village::size::get_village_size;
@@ -53,6 +53,7 @@ pub async fn converge_view(
     let mut last = CenterResult::default();
     let mut prev_drag_from: Option<(i32, i32)> = None;
     let mut centered_tree_misses = 0usize;
+    let mut stone_misses = 0usize;
     let analyzer = ColorAnalyzer::new();
     let mut popup_retries = 0usize;
 
@@ -103,16 +104,41 @@ pub async fn converge_view(
         if stone.scenery.is_empty() {
             prev_drag_from = None;
             centered_tree_misses = 0;
-            tracing::warn!(
-                "converge_view (iter {}/{}): stone belum terdeteksi, zoom-out coarse...",
-                i, max_iters
-            );
+            stone_misses += 1;
+            let is_builder =
+                check_main_screen(&analyzer, &screen, &bot.screen_cfg) == Some(MainKind::Builder);
+
             if !dry_run {
-                run_zoomout(bot, ZoomPreset::Coarse).await;
+                if !is_builder || stone_misses == 1 {
+                    tracing::warn!(
+                        "converge_view (iter {}/{}): stone belum terdeteksi, zoom-out coarse...",
+                        i, max_iters
+                    );
+                    run_zoomout(bot, ZoomPreset::Coarse).await;
+                } else {
+                    // Khusus Builder Base: jika stone belum ketemu setelah zoom-out,
+                    // kamera kemungkinan mentok sudut; drag halus untuk mengembalikan stone ke layar.
+                    let recovery_deltas = [(0, 200), (180, -180), (0, -220), (-180, 180)];
+                    let (rx, ry) = recovery_deltas[(stone_misses - 2) % recovery_deltas.len()];
+                    tracing::warn!(
+                        "converge_view (iter {}/{}): [BB] stone belum terdeteksi ({}x), recovery drag ({},{})...",
+                        i, max_iters, stone_misses, rx, ry
+                    );
+                    random_center_drag(&*bot.emulator, rx, ry, sw, sh).await;
+                    if stone_misses >= 5 {
+                        run_zoomout(bot, ZoomPreset::Coarse).await;
+                    }
+                }
+            } else {
+                tracing::warn!(
+                    "converge_view (iter {}/{}): stone belum terdeteksi (dry-run)",
+                    i, max_iters
+                );
             }
             crate::control::sleep_control(std::time::Duration::from_millis(500)).await?;
             continue;
         }
+        stone_misses = 0;
 
         let no_move_after_drag = prev_drag_from
             .map(|(px, py)| {

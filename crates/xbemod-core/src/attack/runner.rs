@@ -3,7 +3,7 @@
 use crate::attack::bar::scan_attack_bar;
 use crate::attack::csv::run_csv_attack;
 use crate::attack::models::{AttackSummary, SearchOutcome};
-use crate::attack::search::{end_battle_and_return_home, run_village_search};
+use crate::attack::search::{end_battle_and_return_home, run_village_search, wait_until_boost_buttons_gone};
 use crate::attack::smart_farm::run_smart_farm;
 use crate::attack_csv::parse_attack_csv;
 use crate::bot::Bot;
@@ -55,6 +55,7 @@ pub async fn run_attack_cycle(bot: &mut Bot) -> Result<Option<AttackSummary>> {
                 return Ok(None);
             }
 
+            wait_until_boost_buttons_gone(bot, Some(&img)).await?;
             crate::control::check_control().await?;
             let strategy = bot.config.attack.strategy.clone();
             tracing::warn!(

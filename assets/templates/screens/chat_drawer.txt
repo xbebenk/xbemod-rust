@@ -1,0 +1,6 @@
+Stage Key   : chat_drawer
+Target PNG  : assets/templates/screens/chat_drawer.png
+Scan ROI    : (430, 345, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (460,375) tombol tutup oranye, (5,375) border
+Instruksi   : Potong ~30x30 tombol panah/tutup oranye di sisi kanan Clan Chat Drawer.
+              Simpan crop (~30x30 px) sebagai chat_drawer.png di folder ini, lalu HAPUS file .txt ini.

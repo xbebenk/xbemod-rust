@@ -1,0 +1,6 @@
+Stage Key   : upgrade_window
+Target PNG  : assets/templates/screens/upgrade_window.png
+Scan ROI    : (990, 72, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (1020,102) X merah, (40,80) border
+Instruksi   : Potong ~30x30 tombol X merah modal Upgrade Window.
+              Simpan crop (~30x30 px) sebagai upgrade_window.png di folder ini, lalu HAPUS file .txt ini.

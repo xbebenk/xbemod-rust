@@ -1,0 +1,6 @@
+Stage Key   : main_normal
+Target PNG  : assets/templates/screens/main_normal.png
+Scan ROI    : (30, 645, 70, 70)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (45,680) & (95,700) tombol Attack kuning
+Instruksi   : Potong ~30x30 ikon pedang/tombol Attack! kuning di pojok kiri-bawah Main Village.
+              Simpan crop (~30x30 px) sebagai main_normal.png di folder ini, lalu HAPUS file .txt ini.

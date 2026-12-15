@@ -6,10 +6,12 @@ use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
 use crate::helpers::click::tap_rect_random;
 use crate::helpers::pixels::draw_rect;
+use crate::village::scenery::ScanScope;
+use crate::village::size::get_village_size_with_scope;
 use crate::screen::{
-    capture_screen, detect_main_kind, detect_screen, dismiss_screen_step,
-    dismiss_screen_step_with_image, wait_for_screen_step,
-    MainKind, ScreenStep,
+    capture_screen, detect_main_kind, detect_screen, detect_screen_in_context,
+    dismiss_screen_step, dismiss_screen_step_with_image, wait_for_screen_step,
+    wait_for_screen_step_in_context, MainKind, ScreenContext, ScreenStep,
 };
 use anyhow::{bail, Result};
 use image::Rgba;
@@ -504,6 +506,30 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
         bail!("enter_search: currently not on Normal home village");
     }
 
+    let own_vs = crate::village::size::get_village_size(&img);
+    if bot.needs_converge || !own_vs.is_measured() || own_vs.zoom > 1.15 {
+        tracing::info!(
+            "Search: pastikan home village converged sebelum Attack (needs_converge={}, measured={}, zoom={:.3})...",
+            bot.needs_converge,
+            own_vs.is_measured(),
+            own_vs.zoom
+        );
+        let res = crate::village::view::converge_view(bot, 5, 25, 0.9, 1.15, false).await?;
+        if res.success || res.reason == "undershoot" {
+            bot.needs_converge = false;
+        }
+        img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+        if step != ScreenStep::MainScreen
+            || detect_main_kind(&analyzer, &img, &bot.screen_cfg) != MainKind::Normal
+        {
+            bail!(
+                "enter_search: gagal kembali ke MainScreen Normal setelah converge ({:?})",
+                step
+            );
+        }
+    }
+
     // 1. MainScreen -> tap Attack button -> wait MultiplayerWindow
     tracing::info!("Search: membuka MultiplayerWindow...");
     tap_rect_random(&*bot.emulator, bot.attack_roi.main_attack_btn).await?;
@@ -602,17 +628,78 @@ pub async fn click_next_base(bot: &mut Bot) -> Result<()> {
     sleep_control(Duration::from_millis(1200)).await?;
 
     let timeout = Duration::from_secs(bot.attack_roi.attack_page_timeout_secs);
-    wait_for_screen_step(
+    wait_for_screen_step_in_context(
         &*bot.emulator,
         &mut *bot.capture,
         &bot.screenshot_path,
         &bot.screen_cfg,
         ScreenStep::AttackPage,
+        ScreenContext::Attack,
         timeout,
     )
     .await?;
     sleep_control(Duration::from_millis(bot.attack_roi.post_cloud_settle_ms)).await?;
     Ok(())
+}
+
+/// Cek apakah tombol `Boost Army` / `Boost Heroes` masih terlihat di atas Attack Bar saat scouting.
+pub fn has_attack_boost_buttons(img: &Image) -> bool {
+    let analyzer = ColorAnalyzer::new();
+    let top_lavender = Rgba([0xCC, 0xC4, 0xFF, 255]);
+    let bot_violet = Rgba([0x83, 0x6E, 0xF1, 255]);
+    let bot_violet_l = Rgba([0x83, 0x6D, 0xF4, 255]);
+    let tol = 35;
+
+    let slot1 = (analyzer.color_at(img, 225, 580, top_lavender, tol)
+        && analyzer.color_at(img, 225, 610, bot_violet, tol))
+        || (analyzer.color_at(img, 165, 610, bot_violet_l, tol)
+            && analyzer.color_at(img, 285, 610, bot_violet, tol));
+
+    let slot2 = analyzer.color_at(img, 448, 580, top_lavender, tol)
+        && analyzer.color_at(img, 448, 610, bot_violet, tol);
+
+    slot1 || slot2
+}
+
+/// Jika tombol `Boost Army` / `Boost Heroes` terlihat di atas Attack Bar, tunggu hingga hilang
+/// (saat countdown scouting selesai dan battle dimulai) agar tidak ter-tap ketika deploy.
+pub async fn wait_until_boost_buttons_gone(
+    bot: &mut Bot,
+    initial_img: Option<&Image>,
+) -> Result<()> {
+    let first_has_boost = match initial_img {
+        Some(img) => has_attack_boost_buttons(img),
+        None => {
+            let img =
+                capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            has_attack_boost_buttons(&img)
+        }
+    };
+    if !first_has_boost {
+        return Ok(());
+    }
+
+    tracing::info!("Attack: tombol Boost Army/Heroes terlihat -> tunggu battle start hingga tombol hilang...");
+    let analyzer = ColorAnalyzer::new();
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+
+    loop {
+        deadline += check_control().await?;
+        deadline += sleep_control(Duration::from_millis(500)).await?;
+        let frame =
+            capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if detect_screen_in_context(&analyzer, &frame, &bot.screen_cfg, ScreenContext::Attack) != ScreenStep::AttackPage {
+            return Ok(());
+        }
+        if !has_attack_boost_buttons(&frame) {
+            tracing::info!("Attack: tombol Boost sudah hilang (battle start) -> lanjut deploy!");
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!("Attack: timeout 35s menunggu tombol Boost hilang; lanjut deploy");
+            return Ok(());
+        }
+    }
 }
 
 /// Leave `AttackPage` (End Battle / Surrender if needed) and return safely to `MainScreen`.
@@ -633,7 +720,7 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
     loop {
         deadline += check_control().await?;
         let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+        let step = detect_screen_in_context(&analyzer, &img, &bot.screen_cfg, ScreenContext::Attack);
 
         match step {
             ScreenStep::MainScreen => return Ok(report_loot),
@@ -678,7 +765,7 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                     let after =
                         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
                             .await?;
-                    let next_step = detect_screen(&analyzer, &after, &bot.screen_cfg);
+                    let next_step = detect_screen_in_context(&analyzer, &after, &bot.screen_cfg, ScreenContext::Attack);
                     if matches!(next_step, ScreenStep::ConfirmSurrenderWindow | ScreenStep::AttackPage) {
                         tracing::info!("Attack: tap confirm Surrender OK");
                         tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
@@ -726,6 +813,7 @@ pub async fn run_village_search(bot: &mut Bot) -> Result<SearchOutcome> {
 
     let save_debug = bot.config.advanced.debug_images;
     let mut last_loot = LootInfo::default();
+    let mut unmeasured_streak = 0usize;
 
     for attempt in 1..=max_searches {
         check_control().await?;
@@ -745,6 +833,54 @@ pub async fn run_village_search(bot: &mut Bot) -> Result<SearchOutcome> {
         );
 
         if matches_search_filters(&loot, &bot.config.search.filters) {
+            let mut vs = get_village_size_with_scope(&img, ScanScope::AllSceneries);
+            if !vs.is_measured() {
+                unmeasured_streak += 1;
+                if unmeasured_streak >= 3 {
+                    tracing::warn!(
+                        "      Target loot cocok (#{}/{}), gagal ukur {}x berturut-turut (scenery={}, tree_found={}) -> zoom_out sekali & ukur ulang...",
+                        attempt,
+                        max_searches,
+                        unmeasured_streak,
+                        vs.scenery,
+                        !vs.tree.template.is_empty()
+                    );
+                    if let Err(e) = bot.emulator.zoom_out(false).await {
+                        tracing::warn!("Search: zoom_out pada AttackPage gagal: {}", e);
+                    } else {
+                        bot.needs_converge = true;
+                        sleep_control(Duration::from_millis(700)).await?;
+                        let zoomed_img = capture_screen(
+                            &*bot.emulator,
+                            &mut *bot.capture,
+                            &bot.screenshot_path,
+                        )
+                        .await?;
+                        let analyzer = ColorAnalyzer::new();
+                        if detect_screen_in_context(&analyzer, &zoomed_img, &bot.screen_cfg, ScreenContext::Attack)
+                            == ScreenStep::AttackPage
+                        {
+                            vs = get_village_size_with_scope(&zoomed_img, ScanScope::AllSceneries);
+                        }
+                    }
+                    unmeasured_streak = 0;
+                }
+            }
+
+            if !vs.is_measured() {
+                tracing::warn!(
+                    "      Target loot cocok (#{}/{}), tapi ukuran village gagal diukur (scenery={}, tree_found={}) -> skip base (Next)",
+                    attempt,
+                    max_searches,
+                    vs.scenery,
+                    !vs.tree.template.is_empty()
+                );
+                if attempt < max_searches {
+                    click_next_base(bot).await?;
+                }
+                continue;
+            }
+
             tracing::warn!("      Target Base Found! (#{}/{})", attempt, max_searches);
             tracing::warn!("=================== Search Complete ===================");
             return Ok(SearchOutcome::Found {
@@ -772,6 +908,17 @@ pub async fn run_village_search(bot: &mut Bot) -> Result<SearchOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attack_boost_buttons_detected_only_when_purple_slots_present() {
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([110, 145, 65, 255]));
+        assert!(!has_attack_boost_buttons(&img));
+
+        // Slot 2 (Boost Heroes)
+        img.put_pixel(448, 580, Rgba([0xCC, 0xC4, 0xFF, 255]));
+        img.put_pixel(448, 610, Rgba([0x83, 0x6E, 0xF1, 255]));
+        assert!(has_attack_boost_buttons(&img));
+    }
 
     #[test]
     fn return_home_stars_detects_lit_silver_stars() {

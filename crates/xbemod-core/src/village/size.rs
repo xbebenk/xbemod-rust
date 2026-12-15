@@ -26,6 +26,13 @@ pub struct VillageSizeResult {
     pub diamond: Option<(i32, i32, i32, i32)>,
 }
 
+impl VillageSizeResult {
+    /// True jika stone dan tree sama-sama terukur (bukan `DS_FALLBACK` dan bukan `TREE_MISS`).
+    pub fn is_measured(&self) -> bool {
+        self.scenery != "DS_FALLBACK" && !self.tree.template.is_empty() && self.diamond.is_some()
+    }
+}
+
 /// Hitung ukuran desa sendiri (memakai `ScanScope::HomeVillage` ketat agar super cepat).
 pub fn get_village_size(screen: &Image) -> VillageSizeResult {
     let res = get_village_size_inner(screen, ScanScope::HomeVillage, true);

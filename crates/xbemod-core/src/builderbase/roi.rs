@@ -1,14 +1,31 @@
 //! ROI (Region of Interest) configuration for Builder Base (1080x760).
 
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
-use crate::helpers::image_search::Rect;
+use crate::helpers::image_search::{rect_center, Rect};
 use serde::{Deserialize, Serialize};
 
 /// Standardized template asset paths for Builder Base.
 pub mod asset_paths {
     pub const DIR: &str = "assets/templates/builderbase";
+
     pub const BOAT_TO_BUILDER: &str = "assets/templates/builderbase/boat_to_builder.png";
+    pub const BOAT_TO_BUILDER_2: &str = "assets/templates/builderbase/boat_to_builder_2.png";
+    pub const BOAT_TO_BUILDER_3: &str = "assets/templates/builderbase/boat_to_builder_3.png";
+    pub const BOAT_TO_BUILDER_TEMPLATES: &[&str] = &[
+        BOAT_TO_BUILDER,
+        BOAT_TO_BUILDER_2,
+        BOAT_TO_BUILDER_3,
+    ];
+
     pub const BOAT_TO_MAIN: &str = "assets/templates/builderbase/boat_to_main.png";
+    pub const BOAT_TO_MAIN_2: &str = "assets/templates/builderbase/boat_to_main_2.png";
+    pub const BOAT_TO_MAIN_3: &str = "assets/templates/builderbase/boat_to_main_3.png";
+    pub const BOAT_TO_MAIN_TEMPLATES: &[&str] = &[
+        BOAT_TO_MAIN,
+        BOAT_TO_MAIN_2,
+        BOAT_TO_MAIN_3,
+    ];
+
     pub const CLOCK_TOWER: &str = "assets/templates/builderbase/clock_tower.png";
     pub const CLOCK_TOWER_BOOST_FREE: &str =
         "assets/templates/builderbase/clock_tower_boost_free.png";
@@ -26,48 +43,59 @@ pub mod asset_paths {
     pub const UPGRADE_TAB_LAB: &str = "assets/templates/builderbase/upgrade/tab_lab.png";
     pub const UPGRADE_RES_GOLD: &str = "assets/templates/builderbase/upgrade/res_gold.png";
     pub const UPGRADE_RES_ELIXIR: &str = "assets/templates/builderbase/upgrade/res_elixir.png";
+    pub const UPGRADE_BUTTON_GOLD: &str =
+        "assets/templates/builderbase/upgrade/upgrade_button_gold.png";
+    pub const UPGRADE_BUTTON_ELIX: &str =
+        "assets/templates/builderbase/upgrade/upgrade_button_elix.png";
     pub const UPGRADE_BUTTON: &str = "assets/templates/builderbase/upgrade/upgrade_button.png";
 }
 
-/// Search ROI `(x0, y0, x1, y1)` & HUD coordinates `(x, y, w, h)` for Builder Base (1080x760).
+/// Search ROI & HUD coordinates `(x, y, w, h)` for Builder Base (1080x760).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuilderBaseRoiConfig {
-    /// Search area on Main Village (left/bottom-left shore) for `boat_to_builder.png`.
-    pub main_boat_search_rect: (i32, i32, i32, i32),
-    /// Search area on Builder Base Lower (right/bottom-right shore) for `boat_to_main.png`.
-    pub builder_boat_search_rect: (i32, i32, i32, i32),
-    /// Search area on Builder Base Lower for `elixir_cart.png` (gentong near boat).
-    pub elixir_cart_search_rect: (i32, i32, i32, i32),
-    /// Search area inside Elixir Cart modal for `elixir_cart_collect.png`.
-    pub elixir_cart_collect_rect: (i32, i32, i32, i32),
-    /// Outside click-away rect to close Elixir Cart / Clock Tower modal safely.
+    /// Search area `(x, y, w, h)` on Main Village (left/bottom-left shore) for `boat_to_builder*.png`.
+    pub main_boat_search_rect: Rect,
+    /// Search area `(x, y, w, h)` on Builder Base (top-right shore) for `boat_to_main*.png`.
+    pub builder_boat_search_rect: Rect,
+    /// Search area `(x, y, w, h)` on Builder Base for `elixir_cart.png` (gentong near boat).
+    pub elixir_cart_search_rect: Rect,
+    /// Search area `(x, y, w, h)` inside Elixir Cart modal for `elixir_cart_collect.png`.
+    pub elixir_cart_collect_rect: Rect,
+    /// Outside click-away rect `(x, y, w, h)` to close Elixir Cart / Clock Tower modal safely.
     pub modal_click_away_rect: Rect,
-    /// Search area for Clock Tower boost inside Builder Base.
-    pub clock_tower_search_rect: (i32, i32, i32, i32),
-    /// Search area inside Clock Tower popup for boost button.
-    pub clock_tower_boost_rect: (i32, i32, i32, i32),
+    /// Search area `(x, y, w, h)` for Clock Tower boost inside Builder Base.
+    pub clock_tower_search_rect: Rect,
+    /// Bottom bar area `(x, y, w, h)` after tapping Clock Tower for `clock_tower_boost_free.png`.
+    pub clock_tower_free_rect: Rect,
+    /// Search area `(x, y, w, h)` inside Clock Tower popup for `clock_tower_boost.png`.
+    pub clock_tower_boost_rect: Rect,
+    /// Search area `(x, y, w, h)` for BB upgrade button (`upgrade_button_gold/elix.png`):
+    /// mencakup bangunan biasa (tengah) maupun Hero & Star Lab (pojok kanan window).
+    pub upgrade_button_search_rect: Rect,
 
     /// Minimum template confidence for Boat matching.
     pub boat_min_confidence: f32,
     /// Minimum template confidence for Builder Base collect bubbles & Elixir Cart.
     pub collect_min_confidence: f32,
 
-    /// Builder Gold HUD region on Builder Base MainScreen.
-    pub bb_gold_hud: (i32, i32, u32, u32),
-    /// Builder Elixir HUD region on Builder Base MainScreen.
-    pub bb_elixir_hud: (i32, i32, u32, u32),
-    /// Gems HUD region on Builder Base MainScreen (no Dark Elixir row).
-    pub bb_gems_hud: (i32, i32, u32, u32),
-    /// Master Builder count `"free#total"` region on Builder Base MainScreen.
-    pub bb_builders_hud: (i32, i32, u32, u32),
+    /// Builder Gold HUD region `(x, y, w, h)` on Builder Base MainScreen.
+    pub bb_gold_hud: Rect,
+    /// Builder Elixir HUD region `(x, y, w, h)` on Builder Base MainScreen.
+    pub bb_elixir_hud: Rect,
+    /// Gems HUD region `(x, y, w, h)` on Builder Base MainScreen (no Dark Elixir row).
+    pub bb_gems_hud: Rect,
+    /// Master Builder count `"free#total"` region `(x, y, w, h)` on Builder Base MainScreen.
+    pub bb_builders_hud: Rect,
 
-    /// Pixel check for Builder Base Master Builder button.
+    /// Pixel check `(x, y)` for Builder Base Master Builder button.
     pub bb_builder_btn_pixel: (i32, i32),
-    /// Tap coordinate for Builder Base Master Builder button.
-    pub bb_builder_btn: (i32, i32),
-    /// Bottom tab tap for Master Builder (Buildings) inside BB BuilderMenu.
+    /// Orange color RGBA for Master Builder button pixel (`#F9CD0D`).
+    pub bb_builder_btn_orange: (u8, u8, u8, u8),
+    /// Tap rectangle `(x, y, w, h)` for Builder Base Master Builder button.
+    pub bb_builder_btn_rect: Rect,
+    /// Bottom tab tap `(x, y)` for Master Builder (Buildings) inside BB BuilderMenu.
     pub bb_tab_buildings: (i32, i32),
-    /// Bottom tab tap for Star Laboratory inside BB BuilderMenu.
+    /// Bottom tab tap `(x, y)` for Star Laboratory inside BB BuilderMenu.
     pub bb_tab_lab: (i32, i32),
     /// Y coordinate to check active tab brightness inside BB BuilderMenu.
     pub bb_tab_active_check_y: i32,
@@ -77,12 +105,14 @@ impl Default for BuilderBaseRoiConfig {
     fn default() -> Self {
         Self {
             main_boat_search_rect: (60, 475, 270, 190),
-            builder_boat_search_rect: (580, 0, 260, 160),
+            builder_boat_search_rect: (560, 0, 320, 220),
             elixir_cart_search_rect: (550, 10, 260, 190),
             elixir_cart_collect_rect: (750, 600, 130, 50),
             modal_click_away_rect: (320, 20, 350, 10),
             clock_tower_search_rect: (180, 60, 730, 530),
+            clock_tower_free_rect: (375, 585, 340, 70),
             clock_tower_boost_rect: (450, 460, 190, 65),
+            upgrade_button_search_rect: (530, 535, 420, 95),
             boat_min_confidence: 0.78,
             collect_min_confidence: 0.78,
             bb_gold_hud: (900, 25, 125, 18),
@@ -90,7 +120,8 @@ impl Default for BuilderBaseRoiConfig {
             bb_gems_hud: (950, 113, 80, 15),
             bb_builders_hud: (954, 606, 48, 18),
             bb_builder_btn_pixel: (1046, 646),
-            bb_builder_btn: (1046, 660),
+            bb_builder_btn_orange: (0xF9, 0xCD, 0x0D, 255),
+            bb_builder_btn_rect: (960, 640, 100, 100),
             bb_tab_buildings: (770, 715),
             bb_tab_lab: (965, 715),
             bb_tab_active_check_y: 678,
@@ -103,7 +134,9 @@ impl BuilderBaseRoiConfig {
     pub fn as_auto_upgrade_roi(&self, base: &AutoUpgradeRoiConfig) -> AutoUpgradeRoiConfig {
         let mut roi = base.clone();
         roi.builder_btn_pixel = self.bb_builder_btn_pixel;
-        roi.builder_btn = self.bb_builder_btn;
+        roi.builder_btn_orange = self.bb_builder_btn_orange;
+        roi.builder_btn = rect_center(self.bb_builder_btn_rect);
+        roi.upgrade_btn = self.upgrade_button_search_rect;
         roi.tab_buildings = self.bb_tab_buildings;
         roi.tab_lab = self.bb_tab_lab;
         roi.tab_active_check_y = self.bb_tab_active_check_y;

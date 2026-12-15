@@ -1,0 +1,6 @@
+Stage Key   : left_chat_popup
+Target PNG  : assets/templates/screens/left_chat_popup.png
+Scan ROI    : (370, 410, 60, 60)   (x, y, w, h di resolusi 1080x760)
+Pixel Anchor: (400,438) & (400,534) putih popup chat
+Instruksi   : Potong ~30x30 sudut/isi kotak putih Left Chat Popup.
+              Simpan crop (~30x30 px) sebagai left_chat_popup.png di folder ini, lalu HAPUS file .txt ini.
