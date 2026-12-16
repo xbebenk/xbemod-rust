@@ -126,6 +126,40 @@ pub fn is_bb_end_battle_visible(img: &Image, roi: &BuilderBaseRoiConfig) -> bool
     false
 }
 
+/// Detect Builder Base matchmaking clouds (`"Searching for opponents..."` with red `Cancel` button
+/// centered at `(470, 592, 140, 46)`).
+pub fn is_bb_searching_clouds(img: &Image) -> bool {
+    let (iw, ih) = img.dimensions();
+    if iw < 700 || ih < 650 {
+        return false;
+    }
+    let mut red_cancel = 0usize;
+    for y in (592u32..638).step_by(2) {
+        for x in (470u32..610).step_by(2) {
+            let p = img.get_pixel(x, y).0;
+            if p[0] >= 175 && p[1] <= 65 && p[2] <= 65 {
+                red_cancel += 1;
+            }
+        }
+    }
+    if red_cancel < 300 {
+        return false;
+    }
+    let mut cloud_bright = 0usize;
+    for y in (200u32..320).step_by(3) {
+        for x in (340u32..740).step_by(3) {
+            let p = img.get_pixel(x, y).0;
+            if p[0] >= 195 && p[1] >= 195 && p[2] >= 195 {
+                cloud_bright += 1;
+                if cloud_bright >= 400 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Detect the top-center scout/battle timer text (`Battle starts in: XXs` / `Battle ends in:`)
 /// at `(475, 12, 135, 46)` so we only zoom out after clouds/fade-in finish completely.
 pub fn is_bb_scout_timer_visible(img: &Image) -> bool {
@@ -155,7 +189,12 @@ pub fn is_bb_scout_timer_visible(img: &Image) -> bool {
 }
 
 /// Detect BB `Return Home` screen (green `Return Home` button at `(425, 644, 160, 54)`).
+/// Never matches while the red `End Battle` / `Surrender` button is visible (prevents false-positive
+/// from green active-card headers on slots #4/#5 during battle).
 pub fn is_bb_return_home(img: &Image, roi: &BuilderBaseRoiConfig) -> bool {
+    if is_bb_end_battle_visible(img, roi) {
+        return false;
+    }
     let (rx, ry, rw, rh) = roi.bb_return_home_btn;
     let (iw, ih) = img.dimensions();
     let x0 = rx.max(0) as u32;
@@ -174,7 +213,7 @@ pub fn is_bb_return_home(img: &Image, roi: &BuilderBaseRoiConfig) -> bool {
             }
         }
     }
-    green_px >= 60
+    green_px >= 150
 }
 
 /// Count lit stars (`0..=3`) inside the BB `Overall Damage` box.
@@ -284,6 +323,11 @@ fn is_bb_hero_name(name: &str) -> bool {
         || lower.contains("builderhero")
 }
 
+fn is_bb_toggle_ability(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("cannoncart") || lower.contains("electrofirewizard")
+}
+
 /// Deploy order priority (lower = deployed first):
 /// Tanks -> Wall-breakers -> DPS/Air -> Heroes.
 fn bb_troop_deploy_priority(name: &str) -> (u8, &'static str) {
@@ -323,7 +367,7 @@ fn scan_bb_attack_bar(
 
     let mut raw: Vec<(String, i32, i32, u32, u32, f32)> = Vec::new();
     for (stem, tmpl) in &assets.units {
-        for m in matcher.find_all_region_cached(&bar_cache, tmpl) {
+        for m in matcher.find_all_cached(&bar_cache, tmpl) {
             let (cx, cy) = m.center();
             if !bb_slot_chroma_active(screen, cx, cy, m.w, m.h, tmpl) {
                 continue;
@@ -638,40 +682,119 @@ pub async fn run_builder_base_attack(
         });
     }
 
-    // 2. Tap Find Now! and wait for BB AttackPage
-    tracing::info!("BB Attack: tap Find Now! {:?}", roi.bb_find_now_btn);
-    tap_rect_random(&*bot.emulator, roi.bb_find_now_btn).await?;
-    sleep_control(Duration::from_millis(900)).await?;
+    // 2. Tap Find Now! and wait for BB AttackPage (15s per attempt; auto Cancel + retry if clouds stall)
+    const MAX_SEARCH_ATTEMPTS: usize = 2;
+    const SEARCH_ATTEMPT_SECS: u64 = 15;
+    const BB_CLOUD_CANCEL_BTN: Rect = (475, 596, 130, 38);
 
-    let mut search_deadline = tokio::time::Instant::now() + Duration::from_secs(50);
-    let mut retapped_find = false;
-    loop {
-        search_deadline += check_control().await?;
-        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        if is_bb_attack_page(&analyzer, &s, &cfg, roi, &assets) {
+    let mut found_opponent = false;
+    for search_try in 1..=MAX_SEARCH_ATTEMPTS {
+        check_control().await?;
+        tracing::info!(
+            "BB Attack: tap Find Now! {:?} (attempt {}/{})",
+            roi.bb_find_now_btn,
+            search_try,
+            MAX_SEARCH_ATTEMPTS
+        );
+        tap_rect_random(&*bot.emulator, roi.bb_find_now_btn).await?;
+        sleep_control(Duration::from_millis(900)).await?;
+
+        let mut search_deadline =
+            tokio::time::Instant::now() + Duration::from_secs(SEARCH_ATTEMPT_SECS);
+        let mut retapped_find = false;
+        let mut attempt_timed_out = false;
+
+        loop {
+            search_deadline += check_control().await?;
+            let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if is_bb_attack_page(&analyzer, &s, &cfg, roi, &assets) {
+                found_opponent = true;
+                break;
+            }
+            if !retapped_find && detect_screen(&analyzer, &s, &cfg) == ScreenStep::StartAttackWindow {
+                retapped_find = true;
+                tap_rect_random(&*bot.emulator, roi.bb_find_now_btn).await?;
+            }
+            if tokio::time::Instant::now() >= search_deadline {
+                attempt_timed_out = true;
+                if is_bb_searching_clouds(&s) {
+                    tracing::warn!(
+                        "BB Attack: awan search > {}s (attempt {}/{}) -> tap Cancel {:?}",
+                        SEARCH_ATTEMPT_SECS,
+                        search_try,
+                        MAX_SEARCH_ATTEMPTS,
+                        BB_CLOUD_CANCEL_BTN
+                    );
+                    tap_rect_random(&*bot.emulator, BB_CLOUD_CANCEL_BTN).await?;
+                    sleep_control(Duration::from_millis(1200)).await?;
+                } else {
+                    tracing::warn!(
+                        "BB Attack: timeout {}s menunggu lawan (attempt {}/{})",
+                        SEARCH_ATTEMPT_SECS,
+                        search_try,
+                        MAX_SEARCH_ATTEMPTS
+                    );
+                }
+                break;
+            }
+            search_deadline += sleep_control(Duration::from_millis(600)).await?;
+        }
+
+        if found_opponent {
             break;
         }
-        if !retapped_find && detect_screen(&analyzer, &s, &cfg) == ScreenStep::StartAttackWindow {
-            retapped_find = true;
-            tap_rect_random(&*bot.emulator, roi.bb_find_now_btn).await?;
+        if !attempt_timed_out || search_try >= MAX_SEARCH_ATTEMPTS {
+            break;
         }
-        if tokio::time::Instant::now() >= search_deadline {
-            tracing::warn!("BB Attack: timeout menunggu lawan di BB AttackPage -> tutup modal");
-            let _ = wait_main_screen_kind(
-                &*bot.emulator,
-                &mut *bot.capture,
-                &bot.screenshot_path,
-                &cfg,
-                Duration::from_secs(15),
-            )
-            .await;
-            return Ok(BbAttackOutcome {
-                executed: false,
-                skipped_reason: "bb_search_timeout".to_string(),
-                ..Default::default()
-            });
+
+        // After tapping Cancel, return to StartAttackWindow for retry #2
+        let mut ready_for_retry = false;
+        for _ in 0..10 {
+            check_control().await?;
+            let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if is_bb_attack_page(&analyzer, &s, &cfg, roi, &assets) {
+                found_opponent = true;
+                break;
+            }
+            let step = detect_screen(&analyzer, &s, &cfg);
+            if step == ScreenStep::StartAttackWindow {
+                ready_for_retry = true;
+                break;
+            }
+            if check_main_screen(&analyzer, &s, &cfg) == Some(MainKind::Builder) {
+                tracing::info!("BB Attack: kembali di MainScreen(Builder) setelah Cancel -> buka Attack lagi");
+                tap_rect_random(&*bot.emulator, roi.bb_attack_btn).await?;
+                sleep_control(Duration::from_millis(700)).await?;
+                continue;
+            }
+            if is_bb_searching_clouds(&s) {
+                tap_rect_random(&*bot.emulator, BB_CLOUD_CANCEL_BTN).await?;
+            }
+            sleep_control(Duration::from_millis(500)).await?;
         }
-        search_deadline += sleep_control(Duration::from_millis(600)).await?;
+        if found_opponent {
+            break;
+        }
+        if !ready_for_retry {
+            break;
+        }
+    }
+
+    if !found_opponent {
+        tracing::warn!("BB Attack: gagal menemukan lawan setelah {} percobaan -> keluar ke MainScreen", MAX_SEARCH_ATTEMPTS);
+        let _ = wait_main_screen_kind(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &cfg,
+            Duration::from_secs(15),
+        )
+        .await;
+        return Ok(BbAttackOutcome {
+            executed: false,
+            skipped_reason: "bb_search_timeout".to_string(),
+            ..Default::default()
+        });
     }
 
     sleep_control(Duration::from_millis(600)).await?;
@@ -695,14 +818,30 @@ pub async fn run_builder_base_attack(
 
     let (tl_s, tl_e) = edge_from_diamond(deploy_diamond, Side4::TopLeft, 1, roi.bb_deploy_bounds);
     let (tr_s, tr_e) = edge_from_diamond(deploy_diamond, Side4::TopRight, 1, roi.bb_deploy_bounds);
-    let mut drop_pts = interpolate_deploy_points(tl_s, tl_e, 5);
-    drop_pts.extend(interpolate_deploy_points(tr_s, tr_e, 5));
+    // Concentrate deployment on the upper 50% of TopLeft and upper 50% of TopRight around the top apex.
+    let tl_upper_s = ((tl_s.0 + tl_e.0) / 2, (tl_s.1 + tl_e.1) / 2);
+    let tr_upper_e = ((tr_s.0 + tr_e.0) / 2, (tr_s.1 + tr_e.1) / 2);
+    let tl_pts = interpolate_deploy_points(tl_upper_s, tl_e, 4);
+    let tr_pts = interpolate_deploy_points(tr_s, tr_upper_e, 4);
+    let mut drop_pts = Vec::with_capacity(tl_pts.len() + tr_pts.len());
+    for i in 0..tl_pts.len().max(tr_pts.len()) {
+        if let Some(&p) = tl_pts.get(i) {
+            drop_pts.push(p);
+        }
+        if let Some(&p) = tr_pts.get(tr_pts.len().saturating_sub(1 + i)) {
+            drop_pts.push(p);
+        }
+    }
+    let top_apex = ((tl_e.0 + tr_s.0) / 2, (tl_e.1 + tr_s.1) / 2);
 
     let mut deploy_order: Vec<usize> = (0..slots.len()).collect();
     deploy_order.sort_by_key(|&i| (bb_troop_deploy_priority(&slots[i].name).0, i));
 
     let started = Instant::now();
     let mut deployed_count = 0usize;
+    let mut tank_pts: Vec<(i32, i32)> = Vec::new();
+    let mut spread_idx = 0usize;
+    let mut breaker_idx = 0usize;
 
     for (wave_idx, slot_idx) in deploy_order.into_iter().enumerate() {
         check_control().await?;
@@ -710,17 +849,27 @@ pub async fn run_builder_base_attack(
             let s = &slots[slot_idx];
             (s.name.clone(), s.tap_x, s.tap_y, s.is_hero)
         };
+        let (prio, role) = bb_troop_deploy_priority(&name);
         let raw_pt = if is_hero {
-            // Hero drops near center-top behind tanks
-            let mid_idx = drop_pts.len() / 2;
-            drop_pts[mid_idx]
+            // Hero drops at the top apex behind the concentrated push
+            top_apex
+        } else if role == "Breaker" && !tank_pts.is_empty() {
+            // Bomber drops directly behind a deployed Tank (Giant/DropShip/Pekka)
+            let p = tank_pts[breaker_idx % tank_pts.len()];
+            breaker_idx += 1;
+            p
         } else {
-            drop_pts[(wave_idx * 3) % drop_pts.len()]
+            let p = drop_pts[spread_idx % drop_pts.len()];
+            spread_idx += 1;
+            p
         };
         let pt = safe_bb_point(
             (raw_pt.0 + rand_range(-3, 3), raw_pt.1 + rand_range(-3, 3)),
             roi.bb_deploy_bounds,
         );
+        if prio <= 2 {
+            tank_pts.push(pt);
+        }
         tracing::info!(
             "BB Deploy [{}/{}]: {} ({},{}) -> map ({},{})",
             wave_idx + 1,
@@ -736,13 +885,21 @@ pub async fn run_builder_base_attack(
         tap(&*bot.emulator, pt.0, pt.1).await?;
         slots[slot_idx].deployed = true;
         deployed_count += 1;
-        sleep_control(Duration::from_millis(if wave_idx == 0 { 350 } else { 180 })).await?;
+        // Let the first tank step forward and soak defense aggro before Bomber/DPS drop
+        sleep_control(Duration::from_millis(if prio == 1 && wave_idx == 0 {
+            500
+        } else if wave_idx == 0 {
+            350
+        } else {
+            180
+        }))
+        .await?;
     }
 
     // 5. Monitor Stars & trigger abilities periodically; surrender as soon as 2 Stars are reached!
     let mut max_stars = 0u8;
     let max_dur = Duration::from_secs(roi.bb_max_battle_secs);
-    let mut last_ability_tap = Instant::now();
+    let mut slot_last_ability: Vec<Option<Instant>> = vec![None; slots.len()];
     let mut all_dead_streak = 0u8;
 
     loop {
@@ -808,21 +965,31 @@ pub async fn run_builder_base_attack(
             all_dead_streak = 0;
         }
 
-        // Trigger active abilities every ~4s once units engage (~3.5s after deploy).
-        if started.elapsed() >= Duration::from_secs(3)
-            && last_ability_tap.elapsed() >= Duration::from_secs(4)
-            && active_slots > 0
-        {
-            last_ability_tap = Instant::now();
+        // Trigger active abilities: toggle units (CannonCart/ElectroFireWizard) start at 6s and
+        // re-toggle every 16s; normal/hero abilities start at 3s and trigger every 4s.
+        if active_slots > 0 {
+            let elapsed = started.elapsed();
             let mut active_taps = 0usize;
-            for slot in &slots {
+            for (idx, slot) in slots.iter().enumerate() {
                 if !slot.deployed {
                     continue;
+                }
+                let is_toggle = is_bb_toggle_ability(&slot.name);
+                let first_delay = Duration::from_secs(if is_toggle { 6 } else { 3 });
+                let cooldown = Duration::from_secs(if is_toggle { 16 } else { 4 });
+                if elapsed < first_delay {
+                    continue;
+                }
+                if let Some(prev) = slot_last_ability[idx] {
+                    if prev.elapsed() < cooldown {
+                        continue;
+                    }
                 }
                 if bb_patch_is_colorful(&img, slot.tap_x, slot.tap_y, slot.w.min(64), slot.h.min(64))
                 {
                     check_control().await?;
                     tap(&*bot.emulator, slot.tap_x, slot.tap_y).await?;
+                    slot_last_ability[idx] = Some(Instant::now());
                     active_taps += 1;
                     sleep_control(Duration::from_millis(120)).await?;
                 }
@@ -981,6 +1148,32 @@ mod tests {
         }
         assert!(is_bb_end_battle_visible(&eb, &roi));
         assert!(!is_bb_return_home(&eb, &roi));
+
+        // Active battle with green card bars inside (425..585, 644..698) must NOT trigger ReturnHome
+        for y in 652u32..674 {
+            for x in 435u32..575 {
+                eb.put_pixel(x, y, Rgba([110, 190, 35, 255]));
+            }
+        }
+        assert!(!is_bb_return_home(&eb, &roi));
+    }
+
+    #[test]
+    fn bb_searching_clouds_detects_bright_clouds_and_red_cancel() {
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([40, 50, 60, 255]));
+        assert!(!is_bb_searching_clouds(&img));
+
+        for y in 210u32..300 {
+            for x in 360u32..700 {
+                img.put_pixel(x, y, Rgba([235, 235, 235, 255]));
+            }
+        }
+        for y in 596u32..634 {
+            for x in 475u32..605 {
+                img.put_pixel(x, y, Rgba([220, 30, 30, 255]));
+            }
+        }
+        assert!(is_bb_searching_clouds(&img));
     }
 
     #[test]

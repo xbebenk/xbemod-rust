@@ -1847,3 +1847,60 @@ pub async fn test_builderbase_attack_open_find_now(bot: &mut crate::Bot) -> Resu
         Err(e) => Err(e),
     }
 }
+/// Vision Tester: run 1 full Builder Base attack loop from `MainScreen(Builder)`
+/// (tap Attack -> Find Now! -> scout & deploy -> ability taps -> 2-star surrender -> return home).
+/// Temporarily bypasses `builder_base_attack_only_star_bonus` so a test can always run.
+pub async fn test_builderbase_attack_full_loop(bot: &mut crate::Bot) -> Result<String> {
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        let roi = crate::builderbase::roi::BuilderBaseRoiConfig::default();
+        let analyzer = xbemod_vision::ColorAnalyzer::new();
+
+        let initial = crate::helpers::pixels::grab_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+        )
+        .await?;
+        let (star_before, w_px, g_px) =
+            crate::builderbase::attack::inspect_bb_star_bonus(&initial, &roi);
+
+        let prev_only_star = bot.config.village.builder_base_attack_only_star_bonus;
+        bot.config.village.builder_base_attack_only_star_bonus = false;
+        let run_res = crate::builderbase::attack::run_builder_base_attack(bot, &roi).await;
+        bot.config.village.builder_base_attack_only_star_bonus = prev_only_star;
+        let outcome = run_res?;
+
+        let end_screen = crate::helpers::pixels::grab_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+        )
+        .await?;
+        let end_step = crate::screen::detect_screen(&analyzer, &end_screen, &bot.screen_cfg);
+        let end_kind = crate::screen::check_main_screen(&analyzer, &end_screen, &bot.screen_cfg)
+            .unwrap_or(crate::screen::MainKind::Unknown);
+
+        Ok(format!(
+            "BB Attack 1-Loop: executed={} stars={} slots_deployed={} dur={}s skip={} | star_before={} (w={}, g={}) | end_screen={:?}({:?})",
+            outcome.executed,
+            outcome.stars,
+            outcome.slots_deployed,
+            outcome.duration_secs,
+            if outcome.skipped_reason.is_empty() { "-" } else { &outcome.skipped_reason },
+            if star_before { "AVAIL" } else { "DONE/NONE" },
+            w_px,
+            g_px,
+            end_step,
+            end_kind
+        ))
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(msg) => Ok(msg),
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Test BB Attack (1 Loop) dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}

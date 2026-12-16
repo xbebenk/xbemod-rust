@@ -235,6 +235,10 @@ pub struct CoCScreenConfig {
     pub upgrade_window: [PixelPoint; 2],
     /// Rect to close/cancel the UpgradeWindow popup.
     pub upgrade_window_close: Rect,
+    /// Builder Base Star Lab upgrade popup (`X` at `(980, 73)`).
+    pub upgrade_window_bb_lab: [PixelPoint; 2],
+    /// Rect to close/cancel the BB Star Lab UpgradeWindow popup.
+    pub upgrade_window_bb_lab_close: Rect,
 
     /// Events window open.
     pub event_window: [PixelPoint; 2],
@@ -495,6 +499,11 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(40, 80, 0x63, 0x55, 0x4F),    // left border
             ],
             upgrade_window_close: (990, 65, 45, 45),
+            upgrade_window_bb_lab: [
+                PixelPoint::rgb(980, 73, 0xD0, 0x15, 0x1A), // red on X button (BB Star Lab)
+                PixelPoint::rgb(73, 73, 0x5C, 0x55, 0x52),  // top-left border (BB Star Lab)
+            ],
+            upgrade_window_bb_lab_close: (958, 51, 44, 44),
 
             event_window: [
                 PixelPoint::rgb(980, 74, 0xE9, 0x11, 0x15), // red X
@@ -607,6 +616,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "star_bonus_page", roi: (515, 585, 60, 60) },
     ScreenTemplateSpec { stage_key: "builder_menu", roi: (1020, 15, 60, 60) },
     ScreenTemplateSpec { stage_key: "upgrade_window", roi: (990, 72, 60, 60) },
+    ScreenTemplateSpec { stage_key: "upgrade_window_bb_lab", roi: (580, 30, 60, 50) },
     ScreenTemplateSpec { stage_key: "event_window", roi: (950, 44, 60, 60) },
     ScreenTemplateSpec { stage_key: "dailychallenge_window", roi: (1008, 32, 60, 60) },
     ScreenTemplateSpec { stage_key: "multiplayer_window", roi: (245, 525, 60, 60) },
@@ -1326,6 +1336,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "settings", &cfg.settings_modal, cfg.tolerance);
     log_stage(analyzer, img, "magic_item_window", &cfg.magic_item_window, cfg.tolerance);
     log_stage(analyzer, img, "upgrade_window", &cfg.upgrade_window, cfg.tolerance);
+    log_stage(analyzer, img, "upgrade_window_bb_lab", &cfg.upgrade_window_bb_lab, cfg.tolerance);
     log_stage(analyzer, img, "builder_menu", &cfg.builder_menu, cfg.tolerance);
     log_stage(analyzer, img, "confirm_attack_window", &cfg.confirm_attack_window, cfg.tolerance);
     log_stage(analyzer, img, "army_overview_window", &cfg.army_overview_window, cfg.tolerance);
@@ -2253,9 +2264,72 @@ pub fn is_live_replay(img: &Image) -> bool {
     dark_px >= 400 && white_px >= 40
 }
 
-/// Star Bonus reward popup.
+/// Builder Base `Star Bonus!` popup (blue gradient modal + white header + centered green `Okay` button
+/// calibrated from 1080x760 live screen: `Okay` bbox `(456..624, 527..590)`).
+pub fn is_star_bonus_page_bb(img: &Image) -> bool {
+    let (iw, ih) = img.dimensions();
+    if iw < 900 || ih < 600 {
+        return false;
+    }
+
+    let count_cobalt_blue = |x0: u32, y0: u32, x1: u32, y1: u32| -> usize {
+        let mut hits = 0usize;
+        for y in (y0..y1).step_by(2) {
+            for x in (x0..x1).step_by(2) {
+                let p = img.get_pixel(x, y).0;
+                if p[2] >= 120 && p[2] >= p[0].saturating_add(60) && p[0] <= 90 {
+                    hits += 1;
+                }
+            }
+        }
+        hits
+    };
+
+    if count_cobalt_blue(180, 250, 340, 360) < 1200 || count_cobalt_blue(720, 250, 860, 360) < 1200
+    {
+        return false;
+    }
+
+    let mut white_hdr = 0usize;
+    for y in (155u32..215).step_by(2) {
+        for x in (400u32..680).step_by(2) {
+            let p = img.get_pixel(x, y).0;
+            let min_c = p[0].min(p[1]).min(p[2]);
+            let max_c = p[0].max(p[1]).max(p[2]);
+            if min_c >= 215 && max_c.saturating_sub(min_c) <= 40 {
+                white_hdr += 1;
+                if white_hdr >= 200 {
+                    break;
+                }
+            }
+        }
+        if white_hdr >= 200 {
+            break;
+        }
+    }
+    if white_hdr < 200 {
+        return false;
+    }
+
+    let mut green_ok = 0usize;
+    for y in (530u32..587).step_by(2) {
+        for x in (460u32..620).step_by(2) {
+            let p = img.get_pixel(x, y).0;
+            if p[1] >= 150 && p[1] >= p[0].saturating_add(30) && p[1] >= p[2].saturating_add(60) {
+                green_ok += 1;
+                if green_ok >= 500 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Star Bonus reward popup (Home Village gold or Builder Base blue theme).
 pub fn is_star_bonus_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     stage_match(analyzer, img, cfg, &cfg.star_bonus_page, "star_bonus_page")
+        || is_star_bonus_page_bb(img)
 }
 
 /// Top-right Builder upgrade dropdown menu.
@@ -2266,6 +2340,7 @@ pub fn is_builder_menu(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCon
 /// Building upgrade detail/confirmation popup.
 pub fn is_upgrade_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     stage_match(analyzer, img, cfg, &cfg.upgrade_window, "upgrade_window")
+        || stage_match(analyzer, img, cfg, &cfg.upgrade_window_bb_lab, "upgrade_window_bb_lab")
 }
 
 /// Events window.
@@ -2481,7 +2556,24 @@ pub async fn dismiss_screen_step_with_image(
             tap_if_calibrated(emulator, "Magic Items window", cfg.magic_item_window_close).await
         }
         ScreenStep::UpgradeWindow => {
-            tap_if_calibrated(emulator, "Upgrade window", cfg.upgrade_window_close).await
+            if img.map_or(false, |im| {
+                stage_match(
+                    &ColorAnalyzer::new(),
+                    im,
+                    cfg,
+                    &cfg.upgrade_window_bb_lab,
+                    "upgrade_window_bb_lab",
+                )
+            }) {
+                tap_if_calibrated(
+                    emulator,
+                    "BB Star Lab Upgrade window",
+                    cfg.upgrade_window_bb_lab_close,
+                )
+                .await
+            } else {
+                tap_if_calibrated(emulator, "Upgrade window", cfg.upgrade_window_close).await
+            }
         }
         ScreenStep::BuilderMenu => {
             tap_if_calibrated(emulator, "Builder menu", cfg.builder_menu_close).await
@@ -2609,7 +2701,11 @@ pub async fn dismiss_screen_step_with_image(
             Ok(false)
         }
         ScreenStep::StarBonusPage => {
-            tap_if_calibrated(emulator, "Star Bonus page", cfg.star_bonus_page_ok).await
+            if img.map_or(false, is_star_bonus_page_bb) {
+                tap_if_calibrated(emulator, "Builder Base Star Bonus page", (465, 533, 150, 50)).await
+            } else {
+                tap_if_calibrated(emulator, "Star Bonus page", cfg.star_bonus_page_ok).await
+            }
         }
         ScreenStep::Logo => {
             tracing::info!("Loading: Supercell logo...");
@@ -3513,6 +3609,59 @@ mod tests {
         assert_eq!(
             detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Attack),
             ScreenStep::Unknown
+        );
+    }
+
+    #[test]
+    fn star_bonus_page_bb_detected_with_blue_panel_and_green_okay() {
+        let cfg = synthetic_cfg();
+        let analyzer = ColorAnalyzer::new();
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([40, 70, 55, 255]));
+        assert!(!is_star_bonus_page_bb(&img));
+
+        for y in 250u32..360 {
+            for x in 180u32..340 {
+                img.put_pixel(x, y, Rgba([36, 57, 161, 255]));
+            }
+            for x in 720u32..860 {
+                img.put_pixel(x, y, Rgba([36, 57, 161, 255]));
+            }
+        }
+        for y in 160u32..200 {
+            for x in 420u32..660 {
+                img.put_pixel(x, y, Rgba([245, 245, 245, 255]));
+            }
+        }
+        for y in 532u32..586 {
+            for x in 462u32..618 {
+                img.put_pixel(x, y, Rgba([160, 220, 95, 255]));
+            }
+        }
+
+        assert!(is_star_bonus_page_bb(&img));
+        assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::StarBonusPage);
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Village),
+            ScreenStep::StarBonusPage
+        );
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Attack),
+            ScreenStep::Unknown
+        );
+    }
+
+    #[test]
+    fn upgrade_window_bb_lab_detected_and_has_separate_roi() {
+        let cfg = synthetic_cfg();
+        let analyzer = ColorAnalyzer::new();
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([40, 70, 55, 255]));
+        for p in &cfg.upgrade_window_bb_lab {
+            img.put_pixel(p.x, p.y, p.color);
+        }
+        assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::UpgradeWindow);
+        assert_eq!(
+            screen_template_roi("upgrade_window_bb_lab"),
+            Some((580, 30, 60, 50))
         );
     }
 

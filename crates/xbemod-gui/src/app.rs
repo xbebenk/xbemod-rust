@@ -295,6 +295,7 @@ pub struct ConfigApp {
     pub vision_scenery: String,
     pub vision_all_sceneries: bool,
     vision_pending: bool,
+    vision_control: Option<Arc<Mutex<RunState>>>,
     vision_rx: Option<std::sync::mpsc::Receiver<VisionTaskOutcome>>,
     cached_vision_session: Option<(VisionSessionKey, CachedEmulatorEndpoint)>,
     pub profiles_dir: PathBuf,
@@ -490,6 +491,7 @@ impl ConfigApp {
             vision_scenery: String::new(),
             vision_all_sceneries: true,
             vision_pending: false,
+            vision_control: None,
             vision_rx: None,
             cached_vision_session: None,
             profiles_dir,
@@ -707,6 +709,8 @@ impl ConfigApp {
         let rt_handle = self.rt.handle().clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.vision_rx = Some(rx);
+        let vision_ctrl = Arc::new(Mutex::new(RunState::Running));
+        self.vision_control = Some(Arc::clone(&vision_ctrl));
         self.vision_pending = true;
         self.apply_vision_status(target, running_label.to_string());
 
@@ -722,6 +726,7 @@ impl ConfigApp {
                     }
                 };
                 let mut bot = Bot::new(profile, session.emulator, session.capture);
+                bot.control = Arc::clone(&vision_ctrl);
                 bot.package = session.package;
                 bot.screenshot_path = session.screenshot_path;
                 bot.screen_cfg = CoCScreenConfig::default();
@@ -736,6 +741,9 @@ impl ConfigApp {
                 if load_attack_bar {
                     let dir = std::path::Path::new("assets").join("templates").join("attack_bar");
                     bot.attack_assets = xbemod_core::attack::AttackBarAssets::load(&dir);
+                }
+                if *vision_ctrl.lock().unwrap() == RunState::Stopped {
+                    anyhow::bail!("Vision test dihentikan oleh user.");
                 }
                 let res = work(bot).await?;
                 Ok::<_, anyhow::Error>((res, new_ep))
@@ -1274,6 +1282,10 @@ impl ConfigApp {
                 if pause_clicked {
                     self.toggle_pause_bot();
                 }
+            }
+        } else if self.vision_pending {
+            if widgets::cta_button(ui, icons::STOP, "Stop Vision", DANGER_SOLID).clicked() {
+                self.stop_vision_test();
             }
         } else if widgets::cta_button(ui, icons::PLAY, "Start Bot", SUCCESS_SOLID).clicked() {
             self.start_bot();
@@ -2872,7 +2884,6 @@ impl ConfigApp {
                                 false,
                                 "Running Test Converge...",
                                 |mut b| async move {
-                                    *b.control.lock().unwrap() = RunState::Running;
                                     let res = xbemod_core::village::view::converge_view(
                                         &mut b, 6, 25, 0.9, 1.2, false,
                                     )
@@ -3028,7 +3039,6 @@ impl ConfigApp {
                                     false,
                                     "Running Builder Base Switch Roundtrip...",
                                     |mut b| async move {
-                                        *b.control.lock().unwrap() = RunState::Running;
                                         let msg = xbemod_core::vision_test::test_builderbase_switch_roundtrip(&mut b).await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
                                     },
@@ -3047,7 +3057,6 @@ impl ConfigApp {
                                     false,
                                     "Running Test BB Collect Scan...",
                                     move |mut b| async move {
-                                        *b.control.lock().unwrap() = RunState::Running;
                                         let msg = xbemod_core::vision_test::test_builderbase_collect_scan(&mut b, collect_tap).await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
                                     },
@@ -3070,7 +3079,6 @@ impl ConfigApp {
                                     false,
                                     "Running Test BB Upgrade...",
                                     move |mut b| async move {
-                                        *b.control.lock().unwrap() = RunState::Running;
                                         let msg = xbemod_core::vision_test::test_builderbase_upgrade_scan(&mut b, bb_dry_run).await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
                                     },
@@ -3113,14 +3121,40 @@ impl ConfigApp {
                                     false,
                                     "Running Test BB Attack -> Find Now...",
                                     |mut b| async move {
-                                        *b.control.lock().unwrap() = RunState::Running;
                                         let msg = xbemod_core::vision_test::test_builderbase_attack_open_find_now(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test BB Attack (1 Loop)", icons::SWORD))
+                                .on_hover_text("Jalankan 1 loop penuh Builder Base Attack: klik Attack -> Find Now -> deploy -> 2-star surrender -> kembali ke MainScreen(Builder)")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test BB Attack (1 Loop)...");
+                                s.spawn_vision_task(
+                                    VisionTarget::BuilderBase,
+                                    false,
+                                    false,
+                                    "Running Test BB Attack (1 Loop)...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_builderbase_attack_full_loop(&mut b).await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
                                     },
                                 );
                             }
                         });
                     });
+                    if s.vision_pending {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            if widgets::cta_button(ui, icons::STOP, "Stop Vision Test", DANGER_SOLID).clicked() {
+                                s.stop_vision_test();
+                            }
+                        });
+                    }
                     if !s.vision_builderbase_status.is_empty() {
                         ui.add_space(6.0);
                         egui::Frame::none()
@@ -4532,6 +4566,13 @@ impl ConfigApp {
         self.add_log("INFO", "Stop requested (waiting for active step to exit)...");
     }
 
+    fn stop_vision_test(&mut self) {
+        if let Some(c) = &self.vision_control {
+            *c.lock().unwrap() = RunState::Stopped;
+        }
+        self.add_log("INFO", "VisionTester: Stop requested...");
+    }
+
     fn emu_detect(&mut self, paths: &MuMuPaths) {
         let Some(idx) = self.emu_index() else {
             self.emu.status = "Invalid instance index.".to_string();
@@ -4592,6 +4633,7 @@ impl ConfigApp {
             match vrx.try_recv() {
                 Ok(outcome) => {
                     self.vision_pending = false;
+                    self.vision_control = None;
                     if outcome.invalidate_cache {
                         self.cached_vision_session = None;
                     } else if let Some(entry) = outcome.new_cache {
@@ -4619,6 +4661,7 @@ impl ConfigApp {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.vision_pending = false;
+                    self.vision_control = None;
                 }
             }
         }
@@ -5145,6 +5188,7 @@ mod tests {
             vision_scenery: String::new(),
             vision_all_sceneries: true,
             vision_pending: false,
+            vision_control: None,
             vision_rx: None,
             cached_vision_session: None,
             profiles_dir,

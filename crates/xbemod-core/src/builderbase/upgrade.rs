@@ -19,7 +19,7 @@ use crate::helpers::click::{click_away, tap, tap_rect_random, wait_ms};
 use crate::helpers::image_search::{match_in_rect, rect_bounds};
 use crate::helpers::pixels::{check_pixel, grab_screen};
 use crate::screen::{
-    detect_main_kind, detect_screen, dismiss_screen_step, wait_for_screen_step, CoCScreenConfig,
+    detect_main_kind, detect_screen, dismiss_screen_step_with_image, wait_for_screen_step, CoCScreenConfig,
     MainKind, ScreenStep,
 };
 use anyhow::Result;
@@ -295,7 +295,7 @@ async fn open_bb_builder_menu(bot: &mut Bot, bb_roi: &BuilderBaseRoiConfig) -> R
     }
 
     if step == ScreenStep::UpgradeWindow {
-        let _ = dismiss_screen_step(&*bot.emulator, ScreenStep::UpgradeWindow, &bot.screen_cfg).await?;
+        let _ = dismiss_screen_step_with_image(&*bot.emulator, ScreenStep::UpgradeWindow, Some(&screen), &bot.screen_cfg).await?;
         wait_ms(400).await;
         screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::BuilderMenu {
@@ -352,7 +352,7 @@ async fn dismiss_upgrade_modal(bot: &mut Bot, roi: &AutoUpgradeRoiConfig) -> Res
     let analyzer = ColorAnalyzer::new();
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::UpgradeWindow {
-        let _ = dismiss_screen_step(&*bot.emulator, ScreenStep::UpgradeWindow, &bot.screen_cfg).await?;
+        let _ = dismiss_screen_step_with_image(&*bot.emulator, ScreenStep::UpgradeWindow, Some(&screen), &bot.screen_cfg).await?;
     } else {
         click_away(&*bot.emulator, roi.cancel_btn).await?;
     }
@@ -360,54 +360,78 @@ async fn dismiss_upgrade_modal(bot: &mut Bot, roi: &AutoUpgradeRoiConfig) -> Res
     Ok(())
 }
 
-/// Cari & tap tombol Upgrade di popup konfirmasi Builder Base (`upgrade_button_search_rect`):
-/// menggunakan `upgrade_button_gold.png` / `upgrade_button_elix.png` (dan fallback `upgrade_button.png`).
+/// Cari & tap tombol Upgrade di popup konfirmasi Builder Base:
+/// - `is_lab = true` (Star Lab): cari di pojok kanan-bawah modal `(680, 500, 360, 175)`.
+/// - `is_lab = false` (Buildings/Heroes): pakai `bb_roi.upgrade_button_search_rect`.
+/// Selalu match template sesuai resource kandidat (`Gold` vs `Elixir`), tidak pernah cross-match.
 async fn tap_bb_upgrade_button(
     bot: &mut Bot,
     candidate: &UpgradeCandidate,
     assets: &AutoUpgradeAssets,
     bb_roi: &BuilderBaseRoiConfig,
+    is_lab: bool,
 ) -> Result<bool> {
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    let bounds = rect_bounds(bb_roi.upgrade_button_search_rect);
+    let search_rect = if is_lab {
+        (680, 500, 360, 175)
+    } else {
+        bb_roi.upgrade_button_search_rect
+    };
+    let bounds = rect_bounds(search_rect);
 
-    let ordered_paths: [&str; 3] = match candidate.resource {
-        ResourceType::Gold => [
-            asset_paths::UPGRADE_BUTTON_GOLD,
-            asset_paths::UPGRADE_BUTTON,
-            asset_paths::UPGRADE_BUTTON_ELIX,
-        ],
-        _ => [
-            asset_paths::UPGRADE_BUTTON_ELIX,
-            asset_paths::UPGRADE_BUTTON,
-            asset_paths::UPGRADE_BUTTON_GOLD,
-        ],
+    let primary_path = match candidate.resource {
+        ResourceType::Gold => asset_paths::UPGRADE_BUTTON_GOLD,
+        _ => asset_paths::UPGRADE_BUTTON_ELIX,
     };
 
-    let mut any_bb_tmpl = false;
-    let mut best: Option<(&str, Match)> = None;
-
-    for path_str in ordered_paths {
-        let p = Path::new(path_str);
-        if !xbemod_vision::assets::exists(p) {
-            continue;
-        }
-        any_bb_tmpl = true;
+    let mut matched: Option<(&str, Match)> = None;
+    let p = Path::new(primary_path);
+    if xbemod_vision::assets::exists(p) {
         if let Ok(tmpl) = Template::load(p) {
             if let Some(m) = match_in_rect(&screen, &tmpl, bounds, 0.78) {
-                if best
-                    .as_ref()
-                    .map_or(true, |(_, bm)| m.confidence > bm.confidence)
-                {
-                    best = Some((path_str, m));
-                }
+                matched = Some((primary_path, m));
             }
         }
     }
 
-    if let Some((matched_path, m)) = best {
+    if matched.is_none() {
+        let generic_p = Path::new(asset_paths::UPGRADE_BUTTON);
+        if xbemod_vision::assets::exists(generic_p) {
+            if let Ok(tmpl) = Template::load(generic_p) {
+                if let Some(m) = match_in_rect(&screen, &tmpl, bounds, 0.78) {
+                    matched = Some((asset_paths::UPGRADE_BUTTON, m));
+                }
+            }
+        } else if let Some(fallback_tmpl) = &assets.upgrade_button {
+            if let Some(m) = match_in_rect(&screen, fallback_tmpl, bounds, 0.78) {
+                matched = Some(("assets/auto_upgrade/upgrade_button.png", m));
+            }
+        }
+    }
+
+    if is_lab {
+        let dbg_dir = Path::new("Logs").join("builderbase_crops");
+        let _ = std::fs::create_dir_all(&dbg_dir);
+        let mut ov = screen.clone();
+        crate::helpers::pixels::draw_rect(
+            &mut ov,
+            search_rect.0,
+            search_rect.1,
+            search_rect.2,
+            search_rect.3,
+            (0, 220, 255, 255),
+            2,
+        );
+        if let Some((_, ref m)) = matched {
+            crate::helpers::pixels::draw_rect(&mut ov, m.x, m.y, m.w, m.h, (0, 255, 90, 255), 2);
+        }
+        let _ = ov.save(dbg_dir.join("bb_lab_upgrade_overlay.png"));
+    }
+
+    if let Some((matched_path, m)) = matched {
         tracing::info!(
-            "BB upgrade button ditemukan ({}) di ({},{},{}x{}) conf={:.2}",
+            "BB {} upgrade button ditemukan ({}) di ({},{},{}x{}) conf={:.2}",
+            if is_lab { "Star Lab" } else { "Buildings" },
             matched_path,
             m.x,
             m.y,
@@ -419,26 +443,10 @@ async fn tap_bb_upgrade_button(
         return Ok(true);
     }
 
-    if !any_bb_tmpl {
-        if let Some(fallback_tmpl) = &assets.upgrade_button {
-            if let Some(m) = match_in_rect(&screen, fallback_tmpl, bounds, 0.78) {
-                tracing::info!(
-                    "BB upgrade button fallback ditemukan di ({},{},{}x{}) conf={:.2}",
-                    m.x,
-                    m.y,
-                    m.w,
-                    m.h,
-                    m.confidence
-                );
-                tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
-                return Ok(true);
-            }
-        }
-    }
-
     tracing::warn!(
-        "BB upgrade_button tidak ditemukan di {:?} untuk '{}' ({:?}); batal klik buta",
-        bb_roi.upgrade_button_search_rect,
+        "BB {} upgrade_button tidak ditemukan di {:?} untuk '{}' ({:?}); batal klik buta",
+        if is_lab { "Star Lab" } else { "Buildings" },
+        search_rect,
         candidate.name,
         candidate.resource
     );
@@ -469,7 +477,7 @@ async fn do_bb_upgrade_candidate(
         return Ok(false);
     }
 
-    if !tap_bb_upgrade_button(bot, candidate, assets, bb_roi).await? {
+    if !tap_bb_upgrade_button(bot, candidate, assets, bb_roi, is_lab).await? {
         dismiss_upgrade_modal(bot, roi).await?;
         return Ok(false);
     }
@@ -488,7 +496,7 @@ async fn do_bb_upgrade_candidate(
 
     let analyzer = ColorAnalyzer::new();
     if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::UpgradeWindow {
-        let _ = dismiss_screen_step(&*bot.emulator, ScreenStep::UpgradeWindow, &bot.screen_cfg).await?;
+        let _ = dismiss_screen_step_with_image(&*bot.emulator, ScreenStep::UpgradeWindow, Some(&screen), &bot.screen_cfg).await?;
         wait_ms(350).await;
     }
 

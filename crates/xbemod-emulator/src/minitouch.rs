@@ -312,7 +312,7 @@ impl MinitouchDaemon {
         let (f0_start, f0_end, f1_start, f1_end, steps) = if fine {
             ((340, 260), (460, 340), (740, 500), (620, 420), 8i32)
         } else {
-            ((220, 180), (480, 355), (860, 580), (600, 405), 14i32)
+            ((280, 175), (490, 310), (800, 445), (590, 310), 12i32)
         };
         Self::build_pinch_script(f0_start, f0_end, f1_start, f1_end, steps, rotate_90, caps)
     }
