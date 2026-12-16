@@ -784,6 +784,7 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ReturnHome => Some("return_home"),
             ScreenStep::ReturnHomeLose => Some("return_home_lose"),
             ScreenStep::PostDefense => Some("post_defense"),
+            ScreenStep::LiveReplay => None,
             ScreenStep::StarBonusPage => Some("star_bonus_page"),
             ScreenStep::MainScreen | ScreenStep::Unknown => None,
         },
@@ -828,7 +829,7 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::ReturnHomeLose => &cfg.return_home_lose,
         ScreenStep::PostDefense => &cfg.post_defense,
         ScreenStep::StarBonusPage => &cfg.star_bonus_page,
-        ScreenStep::MainScreen | ScreenStep::Unknown => &[],
+        ScreenStep::LiveReplay | ScreenStep::MainScreen | ScreenStep::Unknown => &[],
     }
 }
 
@@ -930,6 +931,8 @@ pub enum ScreenStep {
     ReturnHomeLose,
     /// Post-defense summary ("While you were away!").
     PostDefense,
+    /// Live Replay screen when switching into an account currently under attack.
+    LiveReplay,
     /// Star Bonus reward popup.
     StarBonusPage,
     /// Main screen (ready).
@@ -1672,6 +1675,8 @@ pub fn check_obstacles_in_context(
         ScreenStep::BattleCardChoice
     } else if allow_attack && is_attack_page(analyzer, img, cfg) {
         ScreenStep::AttackPage
+    } else if allow_village && is_live_replay(img) {
+        ScreenStep::LiveReplay
     } else if allow_village && is_army_overview_window(analyzer, img, cfg) {
         ScreenStep::ArmyOverviewWindow
     } else if allow_village && is_start_attack_window(analyzer, img, cfg) {
@@ -1756,6 +1761,7 @@ pub fn matching_screens(
     let mut hits = Vec::new();
     if is_problem_affect(analyzer, img, cfg) { hits.push(ScreenStep::Problem); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
+    if is_live_replay(img) { hits.push(ScreenStep::LiveReplay); }
     if is_star_bonus_page(analyzer, img, cfg) { hits.push(ScreenStep::StarBonusPage); }
     if is_return_home(analyzer, img, cfg) {
         hits.push(ScreenStep::ReturnHome);
@@ -1894,6 +1900,10 @@ pub fn save_screen_debug_overlay_as(
         if pw > 0 && ph > 0 {
             crate::helpers::pixels::draw_rect(&mut overlay, px, py, pw, ph, (255, 220, 0, 255), 2);
         }
+    }
+    if matches!(check, ScreenCheck::Obstacle(ScreenStep::LiveReplay)) {
+        crate::helpers::pixels::draw_rect(&mut overlay, 852, 576, 216, 40, (255, 80, 120, 255), 2);
+        crate::helpers::pixels::draw_rect(&mut overlay, 900, 500, 165, 65, (0, 220, 255, 255), 2);
     }
 
     if let Some(stage_key) = screen_check_template_key(check) {
@@ -2188,6 +2198,59 @@ pub fn is_return_home_lose(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScree
 /// Post-defense ("While you were away!") screen.
 pub fn is_post_defense(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     stage_match(analyzer, img, cfg, &cfg.post_defense, "post_defense")
+}
+
+/// Live Replay screen shown when switching into an account currently under attack:
+/// red `"Live Replay"` text at `(852, 576, 216, 40)` beneath the dark `"Overall Damage"` box
+/// at `(900, 500, 165, 65)`.
+pub fn is_live_replay(img: &Image) -> bool {
+    let (iw, ih) = img.dimensions();
+    if iw < 1070 || ih < 620 {
+        return false;
+    }
+
+    let mut red_px = 0usize;
+    for y in 576u32..616 {
+        for x in 852u32..1068 {
+            let p = img.get_pixel(x, y).0;
+            if p[0] >= 200
+                && p[1] <= 95
+                && p[2] <= 105
+                && p[0] >= p[1].saturating_add(115)
+                && p[0] >= p[2].saturating_add(100)
+            {
+                red_px += 1;
+                if red_px >= 90 {
+                    break;
+                }
+            }
+        }
+        if red_px >= 90 {
+            break;
+        }
+    }
+    if red_px < 90 {
+        return false;
+    }
+
+    let mut dark_px = 0usize;
+    let mut white_px = 0usize;
+    for y in 500u32..565 {
+        for x in 900u32..1065 {
+            let p = img.get_pixel(x, y).0;
+            if p[0] <= 55 && p[1] <= 55 && p[2] <= 55 {
+                dark_px += 1;
+            } else {
+                let min_c = p[0].min(p[1]).min(p[2]);
+                let max_c = p[0].max(p[1]).max(p[2]);
+                if min_c >= 205 && max_c.saturating_sub(min_c) <= 40 {
+                    white_px += 1;
+                }
+            }
+        }
+    }
+
+    dark_px >= 400 && white_px >= 40
 }
 
 /// Star Bonus reward popup.
@@ -2541,6 +2604,10 @@ pub async fn dismiss_screen_step_with_image(
         ScreenStep::PostDefense => {
             tap_if_calibrated(emulator, "Post-defense screen", cfg.post_defense_ok).await
         }
+        ScreenStep::LiveReplay => {
+            tracing::info!("Live Replay: base sedang diserang, menunggu defense selesai...");
+            Ok(false)
+        }
         ScreenStep::StarBonusPage => {
             tap_if_calibrated(emulator, "Star Bonus page", cfg.star_bonus_page_ok).await
         }
@@ -2879,6 +2946,8 @@ pub async fn wait_main_screen_kind(
     let mut saved_unknown_problem_crop = false;
     let mut obstacle_attempts = 0usize;
     let mut unknown_streak = 0usize;
+    let mut live_replay_waited = Duration::ZERO;
+    const MAX_LIVE_REPLAY_WAIT: Duration = Duration::from_secs(240);
 
     loop {
         deadline += crate::control::check_control().await?;
@@ -2900,7 +2969,10 @@ pub async fn wait_main_screen_kind(
                             "MainScreen sempat tampil lalu ketimpa {:?}; dismiss dulu...",
                             confirm_step
                         );
-                        if matches!(confirm_step, ScreenStep::Logo | ScreenStep::Loading) {
+                        if matches!(
+                            confirm_step,
+                            ScreenStep::Logo | ScreenStep::Loading | ScreenStep::LiveReplay
+                        ) {
                             obstacle_attempts = 0;
                         } else {
                             obstacle_attempts += 1;
@@ -2957,7 +3029,30 @@ pub async fn wait_main_screen_kind(
         match check {
             ScreenCheck::Obstacle(step) => {
                 unknown_streak = 0;
-                if matches!(step, ScreenStep::Logo | ScreenStep::Loading) {
+                if step == ScreenStep::LiveReplay {
+                    obstacle_attempts = 0;
+                    saved_unknown_problem_crop = false;
+                    if live_replay_waited == Duration::ZERO
+                        || (live_replay_waited.as_secs() % 15 == 0)
+                    {
+                        tracing::info!(
+                            "Live Replay terdeteksi: base sedang diserang, menunggu selesai ({}s/{}s)...",
+                            live_replay_waited.as_secs(),
+                            MAX_LIVE_REPLAY_WAIT.as_secs()
+                        );
+                    }
+                    if live_replay_waited < MAX_LIVE_REPLAY_WAIT {
+                        let wait_step = Duration::from_secs(3);
+                        let slept = crate::control::sleep_control(wait_step).await?;
+                        live_replay_waited += wait_step;
+                        deadline += wait_step + slept;
+                        continue;
+                    }
+                    tracing::warn!(
+                        "Live Replay melebihi batas tunggu {}s; lanjut cek timeout normal",
+                        MAX_LIVE_REPLAY_WAIT.as_secs()
+                    );
+                } else if matches!(step, ScreenStep::Logo | ScreenStep::Loading) {
                     obstacle_attempts = 0;
                     saved_unknown_problem_crop = false;
                     dismiss_screen_step_with_image(emulator, step, Some(&img), cfg).await?;
@@ -3380,6 +3475,43 @@ mod tests {
         );
         assert_eq!(
             detect_screen_in_context(&analyzer, &atk, &cfg, ScreenContext::ClanChat),
+            ScreenStep::Unknown
+        );
+    }
+
+    #[test]
+    fn live_replay_detected_only_with_red_text_and_damage_box() {
+        let cfg = synthetic_cfg();
+        let analyzer = ColorAnalyzer::new();
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([90, 120, 70, 255]));
+        assert!(!is_live_replay(&img));
+
+        // Dark Overall Damage box + white text at (900..1065, 500..565)
+        for y in 505u32..560 {
+            for x in 910u32..1055 {
+                img.put_pixel(x, y, Rgba([28, 28, 28, 255]));
+            }
+        }
+        for y in 535u32..545 {
+            for x in 1000u32..1020 {
+                img.put_pixel(x, y, Rgba([245, 245, 245, 255]));
+            }
+        }
+        // Red "Live Replay" text at (852..1068, 576..616)
+        for y in 585u32..600 {
+            for x in 870u32..900 {
+                img.put_pixel(x, y, Rgba([235, 55, 65, 255]));
+            }
+        }
+
+        assert!(is_live_replay(&img));
+        assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::LiveReplay);
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Village),
+            ScreenStep::LiveReplay
+        );
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Attack),
             ScreenStep::Unknown
         );
     }

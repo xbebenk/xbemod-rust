@@ -1040,9 +1040,23 @@ impl eframe::App for ConfigApp {
                     .or_else(|| self.last_attack_report.as_ref().map(|r| r.total_attacks).filter(|&n| n > 0))
                     .unwrap_or(0);
 
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                ui.scope(|ui| {
+                    let scroll = &mut ui.style_mut().spacing.scroll;
+                    scroll.floating = true;
+                    scroll.bar_width = 2.0;
+                    scroll.floating_width = 2.0;
+                    scroll.floating_allocated_width = 0.0;
+                    scroll.bar_outer_margin = 1.0;
+                    scroll.dormant_background_opacity = 0.0;
+                    scroll.active_background_opacity = 0.0;
+                    scroll.interact_background_opacity = 0.0;
+                    scroll.dormant_handle_opacity = 0.22;
+                    scroll.active_handle_opacity = 0.45;
+                    scroll.interact_handle_opacity = 0.70;
+
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                         for (i, item) in NAV.iter().enumerate() {
                             if let Some(sec) = item.section {
                                 if i > 0 {
@@ -1098,6 +1112,7 @@ impl eframe::App for ConfigApp {
                             ui.add_space(2.0);
                         }
                     });
+                });
             });
 
         // Compact 1-line status footer; full logs live in the Logs navbar tab.
