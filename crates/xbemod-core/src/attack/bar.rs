@@ -257,16 +257,6 @@ fn ocr_slot_amount_opt(
         let dir = Path::new("Logs").join("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
         let _ = raw_crop.save(dir.join(fname));
-        let stem = Path::new(fname)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("qty");
-        let _ = xbemod_vision::ocr::extract_glyph_crops(
-            &crop,
-            &dir.join("glyphs"),
-            stem,
-            230,
-        );
     }
     let active_font = if ocr.fonts.contains_key(font) {
         font

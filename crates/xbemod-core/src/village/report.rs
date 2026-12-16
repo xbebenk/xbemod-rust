@@ -199,11 +199,9 @@ fn save_field_debug(
     dbg: &Path,
     stem: &str,
     r: Region,
-    invert: bool,
+    _invert: bool,
     boxes: &[(char, i32, u32)],
 ) {
-    let cropped = crop_for_ocr(img, r, invert);
-    let _ = xbemod_vision::ocr::extract_glyph_crops(&cropped, &dbg.join("glyphs"), stem, 230);
     let mut ov = crop(img, r, false);
     let h = ov.height();
     for (_ch, x, w) in boxes {

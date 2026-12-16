@@ -2454,8 +2454,8 @@ impl ConfigApp {
                 ui,
                 icons::BUG,
                 "Granular Debug Toggles",
-                Some("Filter log & debug overlay secara spesifik saat testing"),
-                |_s, ui| {
+                Some("Filter log & debug overlay secara spesifik saat live bot maupun Vision Tester"),
+                |s, ui| {
                     let dbg = xbemod_common::debug_flags();
                     let img_on = dbg.is_image();
                     let px_on = dbg.is_pixel();
@@ -2484,11 +2484,51 @@ impl ConfigApp {
                         if widgets::subtab_pill(ui, "", "Off", !dbg.any()).clicked() {
                             dbg.set_all(false);
                         }
+                        ui.separator();
+                        if ui
+                            .button(format!("{}  Open OCR", icons::FOLDER_OPEN))
+                            .on_hover_text("Buka folder Logs/ocr_debug di Explorer")
+                            .clicked()
+                        {
+                            let dir = PathBuf::from("Logs").join("ocr_debug");
+                            let _ = std::fs::create_dir_all(&dir);
+                            #[cfg(windows)]
+                            {
+                                let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                            }
+                        }
+                        if ui
+                            .button(RichText::new(format!("{}  Clear OCR", icons::TRASH)).color(DANGER))
+                            .on_hover_text("Hapus isi Logs/ocr_debug sebelum run live/test baru")
+                            .clicked()
+                        {
+                            let dir = PathBuf::from("Logs").join("ocr_debug");
+                            if dir.exists() {
+                                match std::fs::remove_dir_all(&dir) {
+                                    Ok(()) => {
+                                        s.add_log("INFO", "OCR Debug: Logs/ocr_debug dibersihkan.");
+                                    }
+                                    Err(e) => {
+                                        s.add_log("WARN", &format!("OCR Debug: gagal hapus Logs/ocr_debug: {}", e));
+                                    }
+                                }
+                            } else {
+                                s.add_log("INFO", "OCR Debug: Logs/ocr_debug sudah kosong.");
+                            }
+                        }
                     });
                     if img_on {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new("Image Debug ON: overlay tersimpan di Logs/vision_debug/screen_check_latest.png (+ Logs/attack_crops/ & Logs/screen_crops/)")
+                                .size(11.5)
+                                .color(ACCENT),
+                        );
+                    }
+                    if ocr_on {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("OCR Debug ON: setiap OCR live/test menyimpan raw.png + bin.png + overlay.png (hijau=ok, kuning=split, merah=miss) + glyph PNG di Logs/ocr_debug/<font>/<seq>_<STATUS>_<text>/")
                                 .size(11.5)
                                 .color(ACCENT),
                         );
@@ -2590,7 +2630,7 @@ impl ConfigApp {
                                 .button(format!("{}  Test Village Report", icons::HOUSE))
                                 .clicked()
                             {
-                                s.add_log("INFO", "VisionTester: running Test Village Report (OCR + glyphs)...");
+                                s.add_log("INFO", "VisionTester: running Test Village Report...");
                                 s.spawn_vision_task(
                                     VisionTarget::Screen,
                                     true,
@@ -2612,7 +2652,7 @@ impl ConfigApp {
                                         Ok(VisionTaskResult::ok(
                                             VisionTarget::Screen,
                                             format!(
-                                                "VillageReport -> G:{} E:{} D:{} Gem:{} Builders:{}/{} (ok={}) | saved Logs/village_crops/ (+glyphs)",
+                                                "VillageReport -> G:{} E:{} D:{} Gem:{} Builders:{}/{} (ok={}) | saved Logs/village_crops/",
                                                 rep.gold,
                                                 rep.elixir,
                                                 rep.dark,

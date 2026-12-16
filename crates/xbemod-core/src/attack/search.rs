@@ -202,12 +202,6 @@ fn read_loot_field(
             .unwrap_or(label);
         let _ = cropped.save(dir.join(format!("{}_raw.png", stem)));
         let _ = processed.save(dir.join(fname));
-        let _ = xbemod_vision::ocr::extract_glyph_crops(
-            &processed,
-            &dir.join("glyphs"),
-            stem,
-            230,
-        );
     }
     let active_font = if ocr.fonts.contains_key(font) {
         font

@@ -1516,22 +1516,11 @@ fn read_damage_pct_raw(
         let _ = std::fs::create_dir_all(&dir);
         let _ = raw_sub.save(dir.join("damage_pct.png"));
         let _ = crop.save(dir.join("damage_pct_iso.png"));
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() % 100_000)
-            .unwrap_or(0);
-        let prefix = format!("damage_pct_{}", ts);
-        let _ = xbemod_vision::ocr::extract_glyph_crops(
-            &crop,
-            &dir.join("glyphs"),
-            &prefix,
-            230,
-        );
     }
     if !ocr.fonts.contains_key(&roi.damage_pct_font) {
         if save_crop {
             tracing::warn!(
-                "damage_pct: font '{}' belum terisi di assets/ocr_symbols/{}; glyph crop disimpan ke Logs/attack_crops/glyphs/",
+                "damage_pct: font '{}' belum terisi di assets/ocr_symbols/{}; nyalakan toggle OCR untuk dump glyph ke Logs/ocr_debug/",
                 roi.damage_pct_font,
                 roi.damage_pct_font
             );

@@ -6,7 +6,10 @@
 
 use crate::{Image, ImageBuf, Rect};
 use xbemod_common::{Result, XbeModError};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// OCR result with recognized text and average confidence.
 #[derive(Debug, Clone)]
@@ -293,8 +296,10 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
             }
         }
 
+        let ocr_dbg = xbemod_common::debug_flags().is_ocr();
         let mut text = String::new();
         let mut char_results = Vec::new();
+        let mut debug_segs: Vec<OcrDebugSeg> = Vec::new();
         let mut total_conf = 0.0f32;
 
         for (sx, sw) in &segments {
@@ -306,7 +311,7 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
             let seg = image::imageops::crop_imm(&bin, sx as u32, 0, sw, rh).to_image();
 
             let mut candidates: Vec<(char, u32, u32, f32)> = Vec::new(); // (ch, tw, th, zncc)
-                        for (ch, tg) in &tmpls {
+            for (ch, tg) in &tmpls {
                 let (tw, th) = tg.dimensions();
                 if tw == 0 || th == 0 || tw > sw + 2 || th > rh + 2 {
                     continue;
@@ -349,12 +354,16 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
                 .filter(|&(_, conf)| conf >= self.min_confidence);
 
             if let Some((ch, conf)) = matched_direct {
+                let bbox = (sx, 0, sw, rh);
                 text.push(ch);
                 char_results.push(CharResult {
                     ch,
                     confidence: conf,
-                    bbox: (sx, 0, sw, rh),
+                    bbox,
                 });
+                if ocr_dbg {
+                    debug_segs.push(OcrDebugSeg::Match { bbox, ch, conf });
+                }
                 total_conf += conf;
             } else if let Some(split_hits) =
                 match_connected_components(&seg, sx, &tmpls, self.min_confidence)
@@ -362,10 +371,22 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
                 for cr in split_hits {
                     text.push(cr.ch);
                     total_conf += cr.confidence;
+                    if ocr_dbg {
+                        debug_segs.push(OcrDebugSeg::Split {
+                            bbox: cr.bbox,
+                            ch: cr.ch,
+                            conf: cr.confidence,
+                        });
+                    }
                     char_results.push(cr);
                 }
             } else {
                 text.push('?');
+                if ocr_dbg {
+                    debug_segs.push(OcrDebugSeg::Miss {
+                        bbox: (sx, 0, sw, rh),
+                    });
+                }
             }
         }
 
@@ -375,19 +396,47 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
             0.0
         };
 
-        if xbemod_common::debug_flags().is_ocr() {
+        if ocr_dbg {
+            let min_char_conf = char_results
+                .iter()
+                .map(|c| c.confidence)
+                .fold(f32::INFINITY, f32::min);
+            let min_char_conf = if min_char_conf.is_finite() {
+                min_char_conf
+            } else {
+                0.0
+            };
             let detail: Vec<String> = char_results
                 .iter()
                 .map(|c| format!("'{}'@({},{},{},{})={:.2}", c.ch, c.bbox.0, c.bbox.1, c.bbox.2, c.bbox.3, c.confidence))
                 .collect();
+            let saved = save_ocr_debug_bundle(
+                image,
+                &bin,
+                font_name,
+                self.invert,
+                self.min_confidence,
+                &text,
+                &char_results,
+                &debug_segs,
+            );
+            let dir_note = match &saved {
+                Some((seq, status, dir, cached)) => {
+                    let suffix = if *cached { " (cached)" } else { "" };
+                    format!(" #{:04} [{}] dir={}{}", seq, status, dir.display(), suffix)
+                }
+                None => String::new(),
+            };
             tracing::info!(
-                "[OCR] font={} {}x{} segs={} text={:?} conf={:.3} min_conf={:.2} chars=[{}]",
+                "[OCR]{} font={} {}x{} segs={} text={:?} conf={:.3}(min={:.2}) min_conf={:.2} chars=[{}]",
+                dir_note,
                 font_name,
                 rw,
                 rh,
                 segments.len(),
                 text,
                 confidence,
+                min_char_conf,
                 self.min_confidence,
                 detail.join(", ")
             );
@@ -725,6 +774,271 @@ pub fn extract_glyph_crops(
     Ok(idx)
 }
 
+#[derive(Debug, Clone, Copy)]
+enum OcrDebugSeg {
+    Match { bbox: Rect, ch: char, conf: f32 },
+    Split { bbox: Rect, ch: char, conf: f32 },
+    Miss { bbox: Rect },
+}
+
+static OCR_DEBUG_SEQ: AtomicU64 = AtomicU64::new(1);
+static OCR_DEBUG_RECENT: OnceLock<Mutex<VecDeque<(u64, String, u64, &'static str, PathBuf)>>> =
+    OnceLock::new();
+
+fn hash_ocr_input(
+    image: &Image,
+    font_name: &str,
+    invert: bool,
+    min_conf: f32,
+    status: &str,
+    text: &str,
+) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&mut h, font_name.as_bytes());
+    mix(&mut h, status.as_bytes());
+    mix(&mut h, text.as_bytes());
+    mix(&mut h, &[invert as u8]);
+    mix(&mut h, &min_conf.to_bits().to_le_bytes());
+    mix(&mut h, &image.width().to_le_bytes());
+    mix(&mut h, &image.height().to_le_bytes());
+    mix(&mut h, image.as_raw());
+    h
+}
+
+fn sanitize_fs_name(s: &str, max_len: usize) -> String {
+    let mut out = String::with_capacity(s.len().min(max_len));
+    for ch in s.chars() {
+        if out.chars().count() >= max_len {
+            break;
+        }
+        let mapped = match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => ch,
+            _ => '_',
+        };
+        out.push(mapped);
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "empty".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn char_file_tag(ch: char) -> String {
+    match ch {
+        'a'..='z' | '0'..='9' => ch.to_string(),
+        'A'..='Z' => format!("{}+", ch.to_ascii_lowercase()),
+        '/' => "slash".to_string(),
+        '\\' => "bslash".to_string(),
+        ':' => "colon".to_string(),
+        '?' => "qmark".to_string(),
+        '*' => "star".to_string(),
+        '"' => "quote".to_string(),
+        '<' => "lt".to_string(),
+        '>' => "gt".to_string(),
+        '|' => "pipe".to_string(),
+        '%' => "pct".to_string(),
+        '.' => "dot".to_string(),
+        ',' => "comma".to_string(),
+        '-' => "dash".to_string(),
+        '+' => "plus".to_string(),
+        ' ' => "space".to_string(),
+        _ => format!("u{:04X}", ch as u32),
+    }
+}
+
+fn extract_tight_binary_glyph(bin: &image::GrayImage, bbox: Rect) -> Option<ImageBuf> {
+    let (bw, bh) = bin.dimensions();
+    if bw == 0 || bh == 0 || bbox.2 == 0 || bbox.3 == 0 {
+        return None;
+    }
+    let x0 = bbox.0.clamp(0, bw as i32) as u32;
+    let y0 = bbox.1.clamp(0, bh as i32) as u32;
+    let x1 = (bbox.0 + bbox.2 as i32).clamp(0, bw as i32) as u32;
+    let y1 = (bbox.1 + bbox.3 as i32).clamp(0, bh as i32) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+
+    let mut min_x = x1;
+    let mut min_y = y1;
+    let mut max_x = x0;
+    let mut max_y = y0;
+    let mut found = false;
+
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if bin.get_pixel(x, y).0[0] >= 128 {
+                found = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if !found {
+        return None;
+    }
+
+    let tw = max_x - min_x + 1;
+    let th = max_y - min_y + 1;
+    let mut out = ImageBuf::from_pixel(tw, th, image::Rgba([0, 0, 0, 255]));
+    for dy in 0..th {
+        for dx in 0..tw {
+            if bin.get_pixel(min_x + dx, min_y + dy).0[0] >= 128 {
+                out.put_pixel(dx, dy, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+    }
+    Some(out)
+}
+
+fn draw_ocr_debug_overlay(raw: &Image, segs: &[OcrDebugSeg]) -> ImageBuf {
+    let (rw, rh) = raw.dimensions();
+    let pad = 2i32;
+    let cw = rw + (pad as u32) * 2;
+    let ch = rh + (pad as u32) * 2;
+    let mut canvas = ImageBuf::from_pixel(cw, ch, image::Rgba([18, 20, 28, 255]));
+    image::imageops::replace(&mut canvas, raw, pad as i64, pad as i64);
+
+    let set_px = |img: &mut ImageBuf, x: i32, y: i32, col: image::Rgba<u8>| {
+        if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
+            img.put_pixel(x as u32, y as u32, col);
+        }
+    };
+
+    for seg in segs {
+        let (bbox, col) = match *seg {
+            OcrDebugSeg::Match { bbox, .. } => (bbox, image::Rgba([0, 230, 118, 255])),
+            OcrDebugSeg::Split { bbox, .. } => (bbox, image::Rgba([255, 210, 0, 255])),
+            OcrDebugSeg::Miss { bbox } => (bbox, image::Rgba([255, 65, 65, 255])),
+        };
+        let x0 = pad + bbox.0 - 1;
+        let y0 = pad + bbox.1 - 1;
+        let x1 = pad + bbox.0 + bbox.2 as i32;
+        let y1 = pad + bbox.1 + bbox.3 as i32;
+        for x in x0..=x1 {
+            set_px(&mut canvas, x, y0, col);
+            set_px(&mut canvas, x, y1, col);
+        }
+        for y in y0..=y1 {
+            set_px(&mut canvas, x0, y, col);
+            set_px(&mut canvas, x1, y, col);
+        }
+    }
+
+    canvas
+}
+
+fn save_ocr_debug_bundle(
+    raw: &Image,
+    bin: &image::GrayImage,
+    font_name: &str,
+    invert: bool,
+    min_conf: f32,
+    text: &str,
+    char_results: &[CharResult],
+    segs: &[OcrDebugSeg],
+) -> Option<(u64, &'static str, PathBuf, bool)> {
+    save_ocr_debug_bundle_in(
+        Path::new("Logs").join("ocr_debug").as_path(),
+        raw,
+        bin,
+        font_name,
+        invert,
+        min_conf,
+        text,
+        char_results,
+        segs,
+    )
+}
+
+fn save_ocr_debug_bundle_in(
+    base_dir: &Path,
+    raw: &Image,
+    bin: &image::GrayImage,
+    font_name: &str,
+    invert: bool,
+    min_conf: f32,
+    text: &str,
+    char_results: &[CharResult],
+    segs: &[OcrDebugSeg],
+) -> Option<(u64, &'static str, PathBuf, bool)> {
+    let status = if segs.is_empty()
+        || text.contains('?')
+        || char_results.is_empty()
+        || segs.iter().any(|s| matches!(s, OcrDebugSeg::Miss { .. }))
+    {
+        "MISS"
+    } else if char_results.iter().any(|c| c.confidence < 0.90) {
+        "LOW"
+    } else {
+        "OK"
+    };
+
+    let hash = hash_ocr_input(raw, font_name, invert, min_conf, status, text);
+    let cache = OCR_DEBUG_RECENT.get_or_init(|| Mutex::new(VecDeque::with_capacity(32)));
+    if let Ok(guard) = cache.lock() {
+        if let Some((_, _, seq, prev_status, prev_dir)) = guard
+            .iter()
+            .rev()
+            .find(|(h, f, _, _, d)| *h == hash && f == font_name && d.is_dir())
+        {
+            return Some((*seq, *prev_status, prev_dir.clone(), true));
+        }
+    }
+
+    let seq = OCR_DEBUG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let safe_font = sanitize_fs_name(font_name, 48);
+    let safe_text = sanitize_fs_name(text, 24);
+    let dir = base_dir
+        .join(safe_font)
+        .join(format!("{:04}_{}_{}", seq, status, safe_text));
+
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+
+    let _ = raw.save(dir.join("raw.png"));
+    let _ = bin.save(dir.join("bin.png"));
+    let overlay = draw_ocr_debug_overlay(raw, segs);
+    let _ = overlay.save(dir.join("overlay.png"));
+
+    for (idx, seg) in segs.iter().enumerate() {
+        let (bbox, fname) = match *seg {
+            OcrDebugSeg::Match { bbox, ch, conf } => (
+                bbox,
+                format!("g{:02}_{}_{:.2}.png", idx, char_file_tag(ch), conf),
+            ),
+            OcrDebugSeg::Split { bbox, ch, conf } => (
+                bbox,
+                format!("g{:02}_split_{}_{:.2}.png", idx, char_file_tag(ch), conf),
+            ),
+            OcrDebugSeg::Miss { bbox } => (bbox, format!("g{:02}_MISS.png", idx)),
+        };
+        if let Some(glyph) = extract_tight_binary_glyph(bin, bbox) {
+            let _ = glyph.save(dir.join(fname));
+        }
+    }
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 32 {
+            guard.pop_front();
+        }
+        guard.push_back((hash, font_name.to_string(), seq, status, dir.clone()));
+    }
+
+    Some((seq, status, dir, false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -790,5 +1104,73 @@ mod tests {
         assert!(dir.join("test_r00_c000.png").exists());
         assert!(dir.join("test_r00_c001.png").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ocr_debug_bundle_saves_raw_bin_overlay_and_glyphs() {
+        let mut raw = ImageBuf::from_pixel(20, 12, image::Rgba([0, 0, 0, 255]));
+        for y in 2..10 {
+            for x in 2..5 {
+                raw.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+            for x in 8..11 {
+                raw.put_pixel(x, y, image::Rgba([245, 245, 245, 255]));
+            }
+        }
+        let bin = binarize_high(&max_channel_gray(&raw));
+        let chars = vec![CharResult {
+            ch: 'A',
+            confidence: 0.97,
+            bbox: (2, 0, 3, 12),
+        }];
+        let segs = vec![
+            OcrDebugSeg::Match {
+                bbox: (2, 0, 3, 12),
+                ch: 'A',
+                conf: 0.97,
+            },
+            OcrDebugSeg::Miss {
+                bbox: (8, 0, 3, 12),
+            },
+        ];
+
+        let root = std::env::temp_dir().join(format!("xbemod_ocr_dbg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (_, status, out_dir, cached) = save_ocr_debug_bundle_in(
+            &root,
+            &raw,
+            &bin,
+            "coc-test-font",
+            false,
+            0.80,
+            "A?",
+            &chars,
+            &segs,
+        )
+        .expect("should save bundle");
+
+        assert_eq!(status, "MISS");
+        assert!(!cached);
+        assert!(out_dir.join("raw.png").exists());
+        assert!(out_dir.join("bin.png").exists());
+        assert!(out_dir.join("overlay.png").exists());
+        assert!(out_dir.join("g00_a+_0.97.png").exists());
+        assert!(out_dir.join("g01_MISS.png").exists());
+
+        let (_, _, _, cached2) = save_ocr_debug_bundle_in(
+            &root,
+            &raw,
+            &bin,
+            "coc-test-font",
+            false,
+            0.80,
+            "A?",
+            &chars,
+            &segs,
+        )
+        .expect("should deduplicate");
+        assert!(cached2);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

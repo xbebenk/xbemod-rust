@@ -680,14 +680,6 @@ pub fn inspect_donate_card(
             let mut parsed = None;
 
             if let Some((_, tok_img)) = crop_clamped(&white_cap, rel) {
-                if let Some(dir) = glyph_dump_dir {
-                    let _ = xbemod_vision::ocr::extract_glyph_crops(
-                        &tok_img,
-                        dir,
-                        &format!("{}_cap{}", card_tag, idx),
-                        230,
-                    );
-                }
                 if let Some(ocr_engine) = ocr {
                     if ocr_engine.fonts.contains_key(COC_DONATE_FONT) {
                         if let Ok(res) = ocr_engine.recognize(&tok_img, COC_DONATE_FONT) {
@@ -796,14 +788,6 @@ pub fn inspect_donate_card(
                     let mut count = None;
                     if let Some((_, q_crop)) = crop_clamped(screen, qty_rect) {
                         let white_q = isolate_white_text(&q_crop, 236, 15);
-                        if let Some(dir) = glyph_dump_dir {
-                            let _ = xbemod_vision::ocr::extract_glyph_crops(
-                                &white_q,
-                                dir,
-                                &format!("{}_t{}_qty", card_tag, slot_idx),
-                                230,
-                            );
-                        }
                         if let Some(ocr_engine) = ocr {
                             if ocr_engine.fonts.contains_key(COC_DONATE_FONT) {
                                 if let Ok(res) = ocr_engine.recognize(&white_q, COC_DONATE_FONT) {
