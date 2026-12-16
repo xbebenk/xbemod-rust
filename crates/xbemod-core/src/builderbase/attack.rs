@@ -24,7 +24,7 @@ use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
+use xbemod_vision::{ColorAnalyzer, Image, ImageBuf, SymbolOcr, Template, TemplateMatcher};
 
 /// Outcome of a single Builder Base attack attempt.
 #[derive(Debug, Clone, Default)]
@@ -47,9 +47,70 @@ struct BbSlot {
     deployed: bool,
 }
 
-/// Inspect the Star Bonus pill (`X/7`) above the BB Battle button.
-/// Returns `(available, white_star_px, green_tick_px)`.
-pub fn inspect_bb_star_bonus(img: &Image, roi: &BuilderBaseRoiConfig) -> (bool, usize, usize) {
+/// Result of OCR inspection on the Builder Base Star Bonus counter (`X/Y`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BbStarBonusInfo {
+    pub available: bool,
+    pub current: Option<u32>,
+    pub target: Option<u32>,
+    pub raw_text: String,
+}
+
+fn isolate_bb_star_counter(img: &ImageBuf) -> (ImageBuf, usize) {
+    let (w, h) = img.dimensions();
+    let mut out = ImageBuf::from_pixel(w, h, image::Rgba([0, 0, 0, 255]));
+    let mut white_px = 0usize;
+    for (px, py, p) in img.enumerate_pixels() {
+        let [r, g, b, _] = p.0;
+        let min_c = r.min(g).min(b);
+        let max_c = r.max(g).max(b);
+        if min_c >= 200 && max_c.saturating_sub(min_c) <= 45 {
+            out.put_pixel(px, py, image::Rgba([255, 255, 255, 255]));
+            white_px += 1;
+        }
+    }
+    (out, white_px)
+}
+
+fn parse_bb_star_bonus_pair(raw: &str) -> Option<(u32, u32)> {
+    let sep = raw.find('#').or_else(|| raw.find('/'))?;
+    let cur: u32 = raw[..sep]
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    let target: u32 = raw[sep + 1..]
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    (target >= 1).then_some((cur, target))
+}
+
+fn ocr_digits_with_fallbacks(ocr: &SymbolOcr, img: &ImageBuf) -> Option<u32> {
+    for font in ["coc-Builders", "coc-troopcount", "coc-ms"] {
+        if !ocr.fonts.contains_key(font) {
+            continue;
+        }
+        if let Ok(res) = ocr.recognize(img, font) {
+            let digits: String = res.text.chars().filter(|c| c.is_ascii_digit()).collect();
+            if let Ok(val) = digits.parse::<u32>() {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+/// Inspect the Star Bonus counter (`X/Y`) above the BB Battle button via symbol OCR.
+/// When Star Bonus is on cooldown, the counter disappears so OCR finds no `X/Y` pair.
+pub fn inspect_bb_star_bonus(
+    img: &Image,
+    ocr: &SymbolOcr,
+    roi: &BuilderBaseRoiConfig,
+) -> BbStarBonusInfo {
     let (rx, ry, rw, rh) = roi.bb_star_bonus_rect;
     let (iw, ih) = img.dimensions();
     let x0 = rx.max(0) as u32;
@@ -57,47 +118,79 @@ pub fn inspect_bb_star_bonus(img: &Image, roi: &BuilderBaseRoiConfig) -> (bool, 
     let x1 = (rx + rw as i32).min(iw as i32).max(0) as u32;
     let y1 = (ry + rh as i32).min(ih as i32).max(0) as u32;
     if x1 <= x0 || y1 <= y0 {
-        return (true, 0, 0);
+        return BbStarBonusInfo::default();
     }
 
-    // Star icon sits on the left side of the pill (first ~26px width).
-    let star_x1 = (x0 + 26).min(x1);
-    let mut white_star_px = 0usize;
-    let mut green_tick_px = 0usize;
+    let crop = image::imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image();
+    let (white, white_px) = isolate_bb_star_counter(&crop);
+    if white_px < 12 {
+        return BbStarBonusInfo::default();
+    }
 
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let p = img.get_pixel(x, y).0;
-            let (r, g, b) = (p[0], p[1], p[2]);
-            if g >= 150 && g >= r.saturating_add(35) && g >= b.saturating_add(35) {
-                green_tick_px += 1;
+    if ocr.fonts.contains_key("coc-Builders") {
+        if let Ok(res) = ocr.recognize(&white, "coc-Builders") {
+            let raw_text = res.text.trim().to_string();
+            if let Some((cur, target)) = parse_bb_star_bonus_pair(&raw_text) {
+                return BbStarBonusInfo {
+                    available: cur < target,
+                    current: Some(cur),
+                    target: Some(target),
+                    raw_text,
+                };
             }
-            if x < star_x1 {
-                let min_c = r.min(g).min(b);
-                let max_c = r.max(g).max(b);
-                if min_c >= 180 && max_c.saturating_sub(min_c) <= 50 {
-                    white_star_px += 1;
+            // Fallback when '/' is recognized by coc-Builders but '8'/'9' digits are missing from coc-Builders.
+            if let Some(slash_cr) = res.char_results.iter().find(|cr| cr.ch == '#') {
+                let (cw, ch) = white.dimensions();
+                let sx = (slash_cr.bbox.0.max(0) as u32).min(cw);
+                let ex = ((slash_cr.bbox.0 + slash_cr.bbox.2 as i32).max(0) as u32).min(cw);
+                let left_val = (sx > 0).then(|| {
+                    let lcrop = image::imageops::crop_imm(&white, 0, 0, sx, ch).to_image();
+                    ocr_digits_with_fallbacks(ocr, &lcrop)
+                }).flatten();
+                let right_val = (ex < cw).then(|| {
+                    let rcrop = image::imageops::crop_imm(&white, ex, 0, cw - ex, ch).to_image();
+                    ocr_digits_with_fallbacks(ocr, &rcrop)
+                }).flatten();
+                if let (Some(cur), Some(target)) = (left_val, right_val) {
+                    if target >= 1 {
+                        return BbStarBonusInfo {
+                            available: cur < target,
+                            current: Some(cur),
+                            target: Some(target),
+                            raw_text: format!("{}#{}", cur, target),
+                        };
+                    }
                 }
             }
+            return BbStarBonusInfo {
+                available: false,
+                current: None,
+                target: None,
+                raw_text,
+            };
         }
     }
 
-    let available = green_tick_px < 15 && white_star_px >= 18;
-    (available, white_star_px, green_tick_px)
+    BbStarBonusInfo::default()
 }
 
-/// Check whether the Star Bonus pill (`X/7`) above the BB Battle button indicates
+/// Check whether the Star Bonus counter (`X/Y`) above the BB Battle button indicates
 /// that Star Bonus is still available.
-pub fn has_bb_star_bonus_available(img: &Image, roi: &BuilderBaseRoiConfig) -> bool {
-    let (available, white_star_px, green_tick_px) = inspect_bb_star_bonus(img, roi);
+pub fn has_bb_star_bonus_available(
+    img: &Image,
+    ocr: &SymbolOcr,
+    roi: &BuilderBaseRoiConfig,
+) -> bool {
+    let info = inspect_bb_star_bonus(img, ocr, roi);
     tracing::info!(
-        "BB Star Bonus check {:?}: white_star_px={} green_tick_px={} -> available={}",
+        "BB Star Bonus OCR {:?}: text={:?} ({:?}/{:?}) -> available={}",
         roi.bb_star_bonus_rect,
-        white_star_px,
-        green_tick_px,
-        available
+        info.raw_text,
+        info.current,
+        info.target,
+        info.available
     );
-    available
+    info.available
 }
 
 /// Detect the red `End Battle` button on BB `AttackPage` (`(18, 554, 120, 34)`).
@@ -627,15 +720,26 @@ pub async fn run_builder_base_attack(
         main_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     }
 
-    if bot.config.village.builder_base_attack_only_star_bonus
-        && !has_bb_star_bonus_available(&main_img, roi)
-    {
-        tracing::info!("BB Attack: Star Bonus sudah habis -> skip attack");
-        return Ok(BbAttackOutcome {
-            executed: false,
-            skipped_reason: "no_star_bonus".to_string(),
-            ..Default::default()
-        });
+    if bot.config.village.builder_base_attack_only_star_bonus {
+        let mut star_avail = {
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            has_bb_star_bonus_available(&main_img, &ocr, roi)
+        };
+        if !star_avail {
+            sleep_control(Duration::from_millis(350)).await?;
+            let retry_img =
+                grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            star_avail = has_bb_star_bonus_available(&retry_img, &ocr, roi);
+        }
+        if !star_avail {
+            tracing::info!("BB Attack: Star Bonus sudah habis -> skip attack");
+            return Ok(BbAttackOutcome {
+                executed: false,
+                skipped_reason: "no_star_bonus".to_string(),
+                ..Default::default()
+            });
+        }
     }
 
     let assets = AttackBarAssets::load(Path::new(asset_paths::ATTACK_BAR_BB_DIR));
@@ -1094,25 +1198,62 @@ mod tests {
 
     #[test]
     fn bb_star_bonus_check_detects_available_vs_completed() {
+        assert_eq!(parse_bb_star_bonus_pair("0#7"), Some((0, 7)));
+        assert_eq!(parse_bb_star_bonus_pair("1#7"), Some((1, 7)));
+        assert_eq!(parse_bb_star_bonus_pair("7#7"), Some((7, 7)));
+        assert_eq!(parse_bb_star_bonus_pair("5#12"), Some((5, 12)));
+        assert_eq!(parse_bb_star_bonus_pair(""), None);
+
+        let ocr_dir = [
+            Path::new("assets/ocr_symbols"),
+            Path::new("../../assets/ocr_symbols"),
+        ]
+        .into_iter()
+        .find(|p| p.is_dir())
+        .expect("assets/ocr_symbols dir should exist");
+        let mut ocr = SymbolOcr::new();
+        ocr.load_fonts_dir(ocr_dir).unwrap();
+
         let roi = BuilderBaseRoiConfig::default();
+        let draw_glyphs = |img: &mut ImageBuf, glyphs: &[&str]| {
+            let mut cursor_x = 54u32;
+            for name in glyphs {
+                let path = ocr_dir.join("coc-Builders").join(format!("{}.png", name));
+                let g = image::open(path).unwrap().to_rgba8();
+                for y in 0..g.height() {
+                    for x in 0..g.width() {
+                        let p = g.get_pixel(x, y).0;
+                        if p[0].min(p[1]).min(p[2]) >= 180 {
+                            img.put_pixel(cursor_x + x, 606 + y, Rgba([255, 255, 255, 255]));
+                        }
+                    }
+                }
+                cursor_x += g.width() + 2;
+            }
+        };
 
-        // Available: white star pixels inside left side of bb_star_bonus_rect
-        let mut avail = ImageBuf::from_pixel(1080, 760, Rgba([25, 25, 25, 255]));
-        for y in 615u32..623 {
-            for x in 20u32..28 {
-                avail.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+        // Available: white "1/7" drawn on top of green progress bar inside bb_star_bonus_rect (52,605,45,18)
+        let mut avail = ImageBuf::from_pixel(1080, 760, Rgba([30, 80, 30, 255]));
+        for y in 605u32..623 {
+            for x in 52u32..97 {
+                avail.put_pixel(x, y, Rgba([55, 195, 55, 255]));
             }
         }
-        assert!(has_bb_star_bonus_available(&avail, &roi));
+        draw_glyphs(&mut avail, &["1", "#", "7"]);
+        let info_avail = inspect_bb_star_bonus(&avail, &ocr, &roi);
+        assert!(info_avail.available, "expected 1/7 on green bar to be available: {:?}", info_avail);
+        assert_eq!((info_avail.current, info_avail.target), (Some(1), Some(7)));
 
-        // Completed: green checkmark pixels inside pill
-        let mut done = ImageBuf::from_pixel(1080, 760, Rgba([25, 25, 25, 255]));
-        for y in 615u32..624 {
-            for x in 55u32..63 {
-                done.put_pixel(x, y, Rgba([60, 210, 60, 255]));
-            }
-        }
-        assert!(!has_bb_star_bonus_available(&done, &roi));
+        // Completed/equal "7/7" -> unavailable
+        let mut equal_done = ImageBuf::from_pixel(1080, 760, Rgba([30, 80, 30, 255]));
+        draw_glyphs(&mut equal_done, &["7", "#", "7"]);
+        let info_eq = inspect_bb_star_bonus(&equal_done, &ocr, &roi);
+        assert!(!info_eq.available);
+        assert_eq!((info_eq.current, info_eq.target), (Some(7), Some(7)));
+
+        // Cooldown: empty grass area -> unavailable
+        let empty = ImageBuf::from_pixel(1080, 760, Rgba([50, 140, 45, 255]));
+        assert!(!has_bb_star_bonus_available(&empty, &ocr, &roi));
     }
 
     #[test]

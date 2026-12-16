@@ -1654,12 +1654,13 @@ pub async fn test_builderbase_main_status_and_stars(bot: &mut crate::Bot) -> Res
     };
 
     let roi = crate::builderbase::roi::BuilderBaseRoiConfig::default();
-    let rep = {
+    let (rep, star_info) = {
         let ocr = bot.auto_upgrade_ocr.borrow();
-        crate::builderbase::upgrade::read_bb_report_from_image(&screen, &ocr, &roi, &bot.screen_cfg)
+        let rep = crate::builderbase::upgrade::read_bb_report_from_image(&screen, &ocr, &roi, &bot.screen_cfg);
+        let star_info = crate::builderbase::attack::inspect_bb_star_bonus(&screen, &ocr, &roi);
+        (rep, star_info)
     };
-    let (star_avail, white_star_px, green_tick_px) =
-        crate::builderbase::attack::inspect_bb_star_bonus(&screen, &roi);
+    let star_avail = star_info.available;
 
     let mut overlay = screen.clone();
     for (r, col) in [
@@ -1707,7 +1708,7 @@ pub async fn test_builderbase_main_status_and_stars(bot: &mut crate::Bot) -> Res
     let _ = overlay.save(dbg_dir.join("bb_main_status_overlay.png"));
 
     Ok(format!(
-        "Screen={:?}({:?}) | VillageReportBB: BG={} BE={} GEM={} Builders={}/{} ok={} | StarBonus={} (white_star_px={}, green_tick_px={}) | saved Logs/builderbase_crops/bb_main_status_overlay.png",
+        "Screen={:?}({:?}) | VillageReportBB: BG={} BE={} GEM={} Builders={}/{} ok={} | StarBonus={} (ocr={:?}/{:?} raw={:?}) | saved Logs/builderbase_crops/bb_main_status_overlay.png",
         step,
         kind,
         rep.gold,
@@ -1717,8 +1718,9 @@ pub async fn test_builderbase_main_status_and_stars(bot: &mut crate::Bot) -> Res
         rep.total_builders,
         rep.ok,
         if star_avail { "AVAIL" } else { "DONE/NONE" },
-        white_star_px,
-        green_tick_px
+        star_info.current,
+        star_info.target,
+        star_info.raw_text
     ))
 }
 
@@ -1862,8 +1864,10 @@ pub async fn test_builderbase_attack_full_loop(bot: &mut crate::Bot) -> Result<S
             &bot.screenshot_path,
         )
         .await?;
-        let (star_before, w_px, g_px) =
-            crate::builderbase::attack::inspect_bb_star_bonus(&initial, &roi);
+        let star_before_info = {
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            crate::builderbase::attack::inspect_bb_star_bonus(&initial, &ocr, &roi)
+        };
 
         let prev_only_star = bot.config.village.builder_base_attack_only_star_bonus;
         bot.config.village.builder_base_attack_only_star_bonus = false;
@@ -1882,15 +1886,16 @@ pub async fn test_builderbase_attack_full_loop(bot: &mut crate::Bot) -> Result<S
             .unwrap_or(crate::screen::MainKind::Unknown);
 
         Ok(format!(
-            "BB Attack 1-Loop: executed={} stars={} slots_deployed={} dur={}s skip={} | star_before={} (w={}, g={}) | end_screen={:?}({:?})",
+            "BB Attack 1-Loop: executed={} stars={} slots_deployed={} dur={}s skip={} | star_before={} (ocr={:?}/{:?} raw={:?}) | end_screen={:?}({:?})",
             outcome.executed,
             outcome.stars,
             outcome.slots_deployed,
             outcome.duration_secs,
             if outcome.skipped_reason.is_empty() { "-" } else { &outcome.skipped_reason },
-            if star_before { "AVAIL" } else { "DONE/NONE" },
-            w_px,
-            g_px,
+            if star_before_info.available { "AVAIL" } else { "DONE/NONE" },
+            star_before_info.current,
+            star_before_info.target,
+            star_before_info.raw_text,
             end_step,
             end_kind
         ))

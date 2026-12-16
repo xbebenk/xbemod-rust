@@ -155,7 +155,7 @@ impl Default for BuilderBaseRoiConfig {
             bb_tab_active_check_y: 678,
 
             bb_attack_btn: (20, 640, 100, 100),
-            bb_star_bonus_rect: (15, 608, 105, 30),
+            bb_star_bonus_rect: (52, 605, 45, 18),
             bb_find_now_btn: (720, 450, 190, 60),
             bb_bar_region: (0, 625, 1080, 755),
             bb_slot_tap_y: 690,
