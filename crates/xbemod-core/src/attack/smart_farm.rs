@@ -10,7 +10,8 @@ use crate::attack::search::{
 };
 use crate::attack::spells::{
     deploy_pre_troop_spells, detect_army_style, detect_troop_health_bars,
-    scan_static_heavy_defenses, step_mid_battle_spells, ArmyStyle, SpellBattleContext,
+    find_best_troop_cluster, has_mid_battle_spell, scan_static_heavy_defenses,
+    step_mid_battle_spells, ArmyStyle, HealthBarHit, SpellBattleContext, SpellGroup,
     StaticDefenseTarget,
 };
 use crate::bot::Bot;
@@ -57,6 +58,16 @@ impl Side4 {
             Self::BottomLeft,
             Self::BottomRight,
         ]
+    }
+
+    /// Two adjacent flank sides flanking `self` (e.g. TR -> [TL, BR]).
+    pub fn adjacent_flanks(self) -> [Self; 2] {
+        match self {
+            Self::TopLeft => [Self::BottomLeft, Self::TopRight],
+            Self::TopRight => [Self::TopLeft, Self::BottomRight],
+            Self::BottomLeft => [Self::TopLeft, Self::BottomRight],
+            Self::BottomRight => [Self::BottomLeft, Self::TopRight],
+        }
     }
 }
 
@@ -885,6 +896,101 @@ async fn dismiss_battle_card_if_present(bot: &mut Bot) -> Result<bool> {
     dismiss_battle_card_from_image(bot, &img).await
 }
 
+fn event_flank_candidates(primary_side: Side4, attack_sides: &[Side4]) -> Vec<Side4> {
+    if attack_sides.len() <= 1 {
+        let base = attack_sides.first().copied().unwrap_or(primary_side);
+        return base.adjacent_flanks().to_vec();
+    }
+    let unused: Vec<Side4> = Side4::all()
+        .into_iter()
+        .filter(|s| !attack_sides.contains(s))
+        .collect();
+    if !unused.is_empty() {
+        unused
+    } else {
+        primary_side.adjacent_flanks().to_vec()
+    }
+}
+
+fn choose_event_flank_points(
+    diamond: (i32, i32, i32, i32),
+    bounds: (i32, i32, i32, i32),
+    primary_side: Side4,
+    attack_sides: &[Side4],
+    hits: &[HealthBarHit],
+    outward_px: i32,
+    qty: u32,
+    fallback_pick: usize,
+) -> (Side4, Vec<(i32, i32)>, bool) {
+    let candidates = event_flank_candidates(primary_side, attack_sides);
+    let cluster_center = if !hits.is_empty() {
+        find_best_troop_cluster(hits, &[], SpellGroup::Boost, 1, bounds)
+            .map(|cl| (cl.x, cl.y))
+            .or_else(|| {
+                let n = hits.len() as i32;
+                let sx: i32 = hits.iter().map(|h| h.x).sum();
+                let sy: i32 = hits.iter().map(|h| h.y).sum();
+                Some((sx / n, sy / n))
+            })
+    } else {
+        None
+    };
+
+    let clamp_pt = |x: f32, y: f32| -> (i32, i32) {
+        (
+            (x.round() as i32).clamp(bounds.0, bounds.1),
+            (y.round() as i32).clamp(bounds.2, bounds.3),
+        )
+    };
+
+    let make_edge_points = |s: (i32, i32), e: (i32, i32), u_center: f32, qty: u32| -> Vec<(i32, i32)> {
+        let vx = (e.0 - s.0) as f32;
+        let vy = (e.1 - s.1) as f32;
+        if qty <= 1 {
+            return vec![clamp_pt(s.0 as f32 + vx * u_center, s.1 as f32 + vy * u_center)];
+        }
+        let drop_n = (qty as usize).clamp(2, 5);
+        let u_lo = (u_center - 0.14).max(0.08);
+        let u_hi = (u_center + 0.14).min(0.92);
+        (0..drop_n)
+            .map(|i| {
+                let frac = i as f32 / (drop_n - 1) as f32;
+                let u = u_lo + (u_hi - u_lo) * frac;
+                clamp_pt(s.0 as f32 + vx * u, s.1 as f32 + vy * u)
+            })
+            .collect()
+    };
+
+    if let Some((cx, cy)) = cluster_center {
+        let mut best: Option<(Side4, (i32, i32), (i32, i32), f32, i64)> = None;
+        for &side in &candidates {
+            let (s, e) = edge_from_diamond(diamond, side, outward_px, bounds);
+            let vx = (e.0 - s.0) as f32;
+            let vy = (e.1 - s.1) as f32;
+            let len2 = vx * vx + vy * vy;
+            let u = if len2 < 1.0 {
+                0.5
+            } else {
+                (((cx - s.0) as f32 * vx + (cy - s.1) as f32 * vy) / len2).clamp(0.10, 0.90)
+            };
+            let proj = clamp_pt(s.0 as f32 + vx * u, s.1 as f32 + vy * u);
+            let dx = (cx - proj.0) as i64;
+            let dy = (cy - proj.1) as i64;
+            let dist2 = dx * dx + dy * dy;
+            if best.map_or(true, |(_, _, _, _, bd2)| dist2 < bd2) {
+                best = Some((side, s, e, u, dist2));
+            }
+        }
+        if let Some((side, s, e, u, _)) = best {
+            return (side, make_edge_points(s, e, u, qty), true);
+        }
+    }
+
+    let side = candidates[fallback_pick % candidates.len()];
+    let (s, e) = edge_from_diamond(diamond, side, outward_px, bounds);
+    (side, make_edge_points(s, e, 0.50, qty), false)
+}
+
 async fn scan_and_deploy_event_grants(
     bot: &mut Bot,
     bar: &mut AttackBar,
@@ -910,18 +1016,32 @@ async fn scan_and_deploy_event_grants(
         return Ok(0);
     }
 
-    let (diamond, primary_side) = match spell_ctx {
-        Some(sctx) => (sctx.diamond, sctx.primary_side),
+    let bounds = bot.attack_roi.deploy_bounds;
+    let (diamond, primary_side, attack_sides) = match spell_ctx {
+        Some(sctx) => (sctx.diamond, sctx.primary_side, sctx.sides.clone()),
         None => {
-            let b = bot.attack_roi.deploy_bounds;
-            let cx = (b.0 + b.1) / 2;
-            let cy = (b.2 + b.3) / 2;
-            let rx = ((b.1 - b.0) / 3).max(80);
-            let ry = ((b.3 - b.2) / 3).max(60);
-            ((cx - rx, cx + rx, cy - ry, cy + ry), Side4::TopLeft)
+            let cx = (bounds.0 + bounds.1) / 2;
+            let cy = (bounds.2 + bounds.3) / 2;
+            let rx = ((bounds.1 - bounds.0) / 3).max(80);
+            let ry = ((bounds.3 - bounds.2) / 3).max(60);
+            (
+                (cx - rx, cx + rx, cy - ry, cy + ry),
+                Side4::TopLeft,
+                vec![Side4::TopLeft],
+            )
         }
     };
-    let sides = [primary_side];
+    let has_deployable_unit = updated_indices.iter().any(|&idx| {
+        bar.slots
+            .get(idx)
+            .is_some_and(|s| s.amount > 0 && s.kind != UnitKind::Spell)
+    });
+    let hits = if has_deployable_unit {
+        detect_troop_health_bars(img, diamond, bounds)
+    } else {
+        Vec::new()
+    };
+    let mut fallback_pick = rand_range(0, 1) as usize;
     let mut dummy_card_check = Instant::now();
     let mut deployed_total = 0u32;
 
@@ -939,19 +1059,25 @@ async fn scan_and_deploy_event_grants(
                 );
             }
             UnitKind::Hero => {
-                let (p_left, p_right) = edge_from_diamond(
+                let (flank_side, pts, matched_hits) = choose_event_flank_points(
                     diamond,
+                    bounds,
                     primary_side,
-                    (bot.attack_roi.tile_px / 2).max(4),
-                    bot.attack_roi.deploy_bounds,
+                    &attack_sides,
+                    &hits,
+                    1,
+                    1,
+                    fallback_pick,
                 );
-                let pt = ((p_left.0 + p_right.0) / 2, (p_left.1 + p_right.1) / 2);
+                fallback_pick = fallback_pick.wrapping_add(1);
+                let pt = pts[0];
                 tracing::info!(
-                    "SmartFarm (post-event): deploy Hero baru {} di sisi {} ({},{})",
+                    "SmartFarm (post-event): deploy Hero baru {} di sisi luar {} ({},{}) [{}]",
                     name,
-                    primary_side.as_str(),
+                    flank_side.as_str(),
                     pt.0,
-                    pt.1
+                    pt.1,
+                    if matched_hits { "ikut troop hidup" } else { "tengah sisi" }
                 );
                 let n = deploy_slot_at_points(
                     bot,
@@ -975,24 +1101,33 @@ async fn scan_and_deploy_event_grants(
                 }
             }
             UnitKind::Troop | UnitKind::ClanCastle | UnitKind::Siege => {
+                let (flank_side, pts, matched_hits) = choose_event_flank_points(
+                    diamond,
+                    bounds,
+                    primary_side,
+                    &attack_sides,
+                    &hits,
+                    1,
+                    qty,
+                    fallback_pick,
+                );
+                fallback_pick = fallback_pick.wrapping_add(1);
                 tracing::info!(
-                    "SmartFarm (post-event): deploy {} ({:?}) x{} di sisi {}",
+                    "SmartFarm (post-event): deploy {} ({:?}) x{} di sisi luar {} ({} titik) [{}]",
                     name,
                     kind,
                     qty,
-                    primary_side.as_str()
+                    flank_side.as_str(),
+                    pts.len(),
+                    if matched_hits { "ikut troop hidup" } else { "tengah sisi" }
                 );
-                let n = deploy_slot_along_diamond(
+                let n = deploy_slot_at_points(
                     bot,
                     &name,
                     tap_pos,
+                    &pts,
                     qty,
-                    diamond,
-                    &sides,
-                    4,
-                    None,
                     &mut dummy_card_check,
-                    None,
                 )
                 .await?;
                 bar.slots[idx].amount = bar.slots[idx].amount.saturating_sub(n);
@@ -1968,7 +2103,12 @@ pub(crate) async fn monitor_battle_with_spells(
             break;
         }
 
-        sleep_control(Duration::from_secs(2)).await?;
+        let loop_sleep = if spell_ctx.is_some() && has_mid_battle_spell(bar) {
+            Duration::from_millis(1000)
+        } else {
+            Duration::from_secs(2)
+        };
+        sleep_control(loop_sleep).await?;
     }
 
     if last_stars == 3 || last_pct == Some(100) {
@@ -2682,5 +2822,94 @@ mod tests {
         assert!(troop_deploy_priority("GiantSkeleton") < troop_deploy_priority("IceMinion"));
         assert!(troop_deploy_priority("LavaLoon").0 == 3);
         assert!(troop_deploy_priority("Throwel").0 == 3);
+    }
+
+    #[test]
+    fn event_flank_candidates_picks_adjacent_for_single_side_and_unused_for_two_sides() {
+        assert_eq!(
+            event_flank_candidates(Side4::TopRight, &[Side4::TopRight]),
+            vec![Side4::TopLeft, Side4::BottomRight]
+        );
+        assert_eq!(
+            event_flank_candidates(Side4::TopRight, &[Side4::TopRight, Side4::TopLeft]),
+            vec![Side4::BottomLeft, Side4::BottomRight]
+        );
+    }
+
+    #[test]
+    fn event_flank_points_follows_living_cluster_on_closest_outer_edge() {
+        let diamond = (100, 900, 60, 660);
+        let bounds = (18, 1062, 58, 588);
+        let tl_hits = vec![
+            HealthBarHit { x: 310, y: 210, damaged: false },
+            HealthBarHit { x: 325, y: 220, damaged: true },
+        ];
+        let (side_tl, pts_tl, matched_tl) = choose_event_flank_points(
+            diamond,
+            bounds,
+            Side4::TopRight,
+            &[Side4::TopRight],
+            &tl_hits,
+            1,
+            4,
+            0,
+        );
+        assert!(matched_tl);
+        assert_eq!(side_tl, Side4::TopLeft);
+        assert!(pts_tl.iter().all(|&(x, y)| x < 500 && y < 360));
+
+        let br_hits = vec![
+            HealthBarHit { x: 690, y: 480, damaged: false },
+            HealthBarHit { x: 705, y: 490, damaged: false },
+        ];
+        let (side_br, pts_br, matched_br) = choose_event_flank_points(
+            diamond,
+            bounds,
+            Side4::TopRight,
+            &[Side4::TopRight],
+            &br_hits,
+            1,
+            1,
+            0,
+        );
+        assert!(matched_br);
+        assert_eq!(side_br, Side4::BottomRight);
+        assert_eq!(pts_br.len(), 1);
+        assert!(pts_br[0].0 > 500 && pts_br[0].1 > 360);
+    }
+
+    #[test]
+    fn event_flank_points_falls_back_to_midpoint_when_no_hits_visible() {
+        let diamond = (100, 900, 60, 660);
+        let bounds = (18, 1062, 58, 588);
+        let (s0, pts0, matched0) = choose_event_flank_points(
+            diamond,
+            bounds,
+            Side4::TopRight,
+            &[Side4::TopRight],
+            &[],
+            1,
+            1,
+            0,
+        );
+        assert!(!matched0);
+        assert_eq!(s0, Side4::TopLeft);
+        let (es, ee) = edge_from_diamond(diamond, Side4::TopLeft, 1, bounds);
+        assert_eq!(pts0.len(), 1);
+        assert!((pts0[0].0 - (es.0 + ee.0) / 2).abs() <= 1);
+        assert!((pts0[0].1 - (es.1 + ee.1) / 2).abs() <= 1);
+
+        let (s1, _, matched1) = choose_event_flank_points(
+            diamond,
+            bounds,
+            Side4::TopRight,
+            &[Side4::TopRight],
+            &[],
+            1,
+            1,
+            1,
+        );
+        assert!(!matched1);
+        assert_eq!(s1, Side4::BottomRight);
     }
 }

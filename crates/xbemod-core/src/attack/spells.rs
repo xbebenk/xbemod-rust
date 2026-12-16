@@ -690,10 +690,34 @@ fn find_best_troop_cluster_with_center(
     bounds: (i32, i32, i32, i32),
     prefer_center: Option<(i32, i32)>,
 ) -> Option<TroopCluster> {
+    find_best_troop_cluster_with_lane(
+        hits,
+        used_points,
+        group,
+        min_bars,
+        bounds,
+        prefer_center,
+        None,
+    )
+}
+
+fn find_best_troop_cluster_with_lane(
+    hits: &[HealthBarHit],
+    used_points: &[(i32, i32, SpellGroup)],
+    group: SpellGroup,
+    min_bars: usize,
+    bounds: (i32, i32, i32, i32),
+    prefer_center: Option<(i32, i32)>,
+    boost_lane: Option<((i32, i32, i32, i32), &[Side4])>,
+) -> Option<TroopCluster> {
     if hits.len() < min_bars {
         return None;
     }
-    const CLUSTER_R2: i32 = 80 * 80;
+    let cluster_r2: i32 = if group == SpellGroup::Boost {
+        105 * 105
+    } else {
+        80 * 80
+    };
     const MIN_SPACING2: i32 = 85 * 85;
 
     let mut best: Option<(TroopCluster, i32)> = None;
@@ -706,7 +730,7 @@ fn find_best_troop_cluster_with_center(
         for h in hits {
             let dx = h.x - anchor.x;
             let dy = h.y - anchor.y;
-            if dx * dx + dy * dy <= CLUSTER_R2 {
+            if dx * dx + dy * dy <= cluster_r2 {
                 sum_x += h.x;
                 sum_y += h.y;
                 count += 1;
@@ -732,11 +756,19 @@ fn find_best_troop_cluster_with_center(
         if too_close {
             continue;
         }
+        if group == SpellGroup::Boost {
+            if let Some((diamond, sides)) = boost_lane {
+                if is_behind_prior_boost((cx, cy), used_points, diamond, sides, bounds) {
+                    continue;
+                }
+            }
+        }
 
         let undamaged_count = count.saturating_sub(damaged_count);
         let score = if let Some((tx, ty)) = prefer_center {
             let dist = (((cx - tx) as f32).hypot((cy - ty) as f32)).round() as i32;
-            (count as i32) * 220 + (undamaged_count as i32) * 140 - dist
+            // Utamakan gerombolan troop terbanyak; jarak ke center hanya tie-breaker halus.
+            (count as i32) * 400 + (undamaged_count as i32) * 60 - (dist / 3)
         } else {
             (count as i32) * 250 + damaged_count as i32
         };
@@ -814,6 +846,80 @@ fn is_in_attack_corridor(
     is_in_attack_corridor_with_limits(pt, diamond, sides, bounds, 0.90, max_perp)
 }
 
+fn boost_lane_projection(
+    pt: (i32, i32),
+    diamond: (i32, i32, i32, i32),
+    side: Side4,
+    bounds: (i32, i32, i32, i32),
+) -> Option<(f32, f32, f32)> {
+    let center = diamond_center(diamond);
+    let (es, ee) = edge_from_diamond(diamond, side, 0, bounds);
+    let mid = lerp_point(es, ee, 0.5);
+    let vx = (center.0 - mid.0) as f32;
+    let vy = (center.1 - mid.1) as f32;
+    let len2 = vx * vx + vy * vy;
+    if len2 < 1.0 {
+        return None;
+    }
+    let len = len2.sqrt();
+    let px = (pt.0 - mid.0) as f32;
+    let py = (pt.1 - mid.1) as f32;
+    let t = (px * vx + py * vy) / len2;
+    let signed_perp = (px * (-vy) + py * vx) / len;
+    let tc = t.clamp(0.0, 1.15);
+    let proj_x = mid.0 as f32 + vx * tc;
+    let proj_y = mid.1 as f32 + vy * tc;
+    let seg_dist = ((pt.0 as f32 - proj_x).powi(2) + (pt.1 as f32 - proj_y).powi(2)).sqrt();
+    Some((t, signed_perp, seg_dist))
+}
+
+fn owner_boost_lane(
+    pt: (i32, i32),
+    diamond: (i32, i32, i32, i32),
+    sides: &[Side4],
+    bounds: (i32, i32, i32, i32),
+) -> Option<(usize, f32, f32)> {
+    let mut best: Option<(usize, f32, f32, f32)> = None;
+    for (idx, &side) in sides.iter().enumerate() {
+        if let Some((t, signed_perp, seg_dist)) = boost_lane_projection(pt, diamond, side, bounds) {
+            if t < -0.05 {
+                continue;
+            }
+            let better = best.map_or(true, |(_, _, _, best_d)| seg_dist < best_d);
+            if better {
+                best = Some((idx, t, signed_perp, seg_dist));
+            }
+        }
+    }
+    best.map(|(idx, t, perp, _)| (idx, t, perp))
+}
+
+fn is_behind_prior_boost(
+    pt: (i32, i32),
+    used_points: &[(i32, i32, SpellGroup)],
+    diamond: (i32, i32, i32, i32),
+    sides: &[Side4],
+    bounds: (i32, i32, i32, i32),
+) -> bool {
+    if sides.is_empty() {
+        return false;
+    }
+    let Some((cand_lane, cand_t, cand_perp)) = owner_boost_lane(pt, diamond, sides, bounds) else {
+        return false;
+    };
+    used_points.iter().any(|&(ux, uy, ug)| {
+        if ug != SpellGroup::Boost {
+            return false;
+        }
+        let Some((prev_lane, prev_t, prev_perp)) = owner_boost_lane((ux, uy), diamond, sides, bounds) else {
+            return false;
+        };
+        prev_lane == cand_lane
+            && (cand_perp - prev_perp).abs() <= 165.0
+            && cand_t < prev_t + 0.04
+    })
+}
+
 fn fallback_boost_target(
     ctx: &SpellBattleContext,
     bounds: (i32, i32, i32, i32),
@@ -825,11 +931,14 @@ fn fallback_boost_target(
     } else {
         ctx.sides.clone()
     };
-    for depth in [0.38_f32, 0.56_f32] {
+    for depth in [0.38_f32, 0.56_f32, 0.76_f32, 0.92_f32] {
         for &side in &sides {
             let (es, ee) = edge_from_diamond(ctx.diamond, side, 0, bounds);
             let edge_mid = lerp_point(es, ee, 0.5);
             let pt = clamp_bounds(lerp_point(edge_mid, center, depth), bounds);
+            if is_behind_prior_boost(pt, &ctx.used_points, ctx.diamond, &sides, bounds) {
+                continue;
+            }
             let too_close = ctx.used_points.iter().any(|&(ux, uy, ug)| {
                 if ug != SpellGroup::Boost {
                     return false;
@@ -846,7 +955,7 @@ fn fallback_boost_target(
     None
 }
 
-fn has_mid_battle_spell(bar: &AttackBar) -> bool {
+pub fn has_mid_battle_spell(bar: &AttackBar) -> bool {
     bar.slots.iter().any(|s| {
         s.kind == UnitKind::Spell
             && s.amount > 0
@@ -1076,8 +1185,8 @@ pub async fn step_mid_battle_spells(
     let hits = detect_troop_health_bars(img, ctx.diamond, bounds);
     tracing::debug!("SmartFarm Spell ({}s): detected {} troop HP bars", elapsed.as_secs(), hits.len());
 
-    let mut cast_groups: Vec<SpellGroup> = Vec::with_capacity(2);
-    for pass in 0..2 {
+    let mut cast_groups: Vec<SpellGroup> = Vec::with_capacity(3);
+    for pass in 0..3 {
         if pass > 0 {
             sleep_control(Duration::from_millis(80)).await?;
         }
@@ -1227,10 +1336,25 @@ async fn try_cast_one_mid_battle_spell(
         }
     }
 
-    let boost_lead_px = tile_px * 1.5;
-    let boost_max_t = if elapsed < Duration::from_secs(14) { 0.68 } else { 0.88 };
+    let has_prior_boost = ctx
+        .used_points
+        .iter()
+        .any(|&(_, _, ug)| ug == SpellGroup::Boost);
+    let boost_lead_px = if elapsed < Duration::from_secs(12) {
+        tile_px * 1.15
+    } else {
+        tile_px * 0.65
+    };
+    let boost_min_t = if elapsed < Duration::from_secs(10) { 0.12 } else { 0.16 };
+    let boost_max_t = if has_prior_boost {
+        1.08
+    } else if elapsed < Duration::from_secs(14) {
+        0.64
+    } else {
+        0.78
+    };
     let boost_hits: Vec<HealthBarHit> = hits.iter().copied().filter(|h| {
-        is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.18, boost_max_t, boost_max_perp)
+        is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, boost_min_t, boost_max_t, boost_max_perp)
     }).collect();
 
     // 3. Jump spell for Ground / Mixed armies advancing into walls (only while troops are alive)
@@ -1258,17 +1382,23 @@ async fn try_cast_one_mid_battle_spell(
         }
     }
 
-    // 4. Rage or Haste: inner-biased cluster -> single bar (>=12s) -> geometric path (>=14s, only if troops alive)
+    // 4. Rage or Haste: main-pack cluster -> single bar (>=7s, or >=11s after prior boost) -> geometric path (>=14s)
     if group_ok(SpellGroup::Boost) && !hits.is_empty() {
+        let single_bar_wait = if has_prior_boost {
+            Duration::from_secs(11)
+        } else {
+            Duration::from_secs(7)
+        };
+        let boost_lane = Some((ctx.diamond, boost_sides.as_slice()));
         for kind in [SpellKind::Rage, SpellKind::Haste] {
             if let Some(s_idx) = find_spell_slot_idx(bar, kind) {
-                let target_opt = if let Some(cl) = find_best_troop_cluster_with_center(&boost_hits, &ctx.used_points, SpellGroup::Boost, min_bars, bounds, Some(center)) {
+                let target_opt = if let Some(cl) = find_best_troop_cluster_with_lane(&boost_hits, &ctx.used_points, SpellGroup::Boost, min_bars, bounds, Some(center), boost_lane) {
                     Some(push_toward_center((cl.x, cl.y), center, boost_lead_px, bounds))
-                } else if elapsed >= Duration::from_secs(12) {
+                } else if elapsed >= single_bar_wait {
                     let inner_hits: Vec<HealthBarHit> = boost_hits.iter().copied().filter(|h| {
-                        is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.24, boost_max_t, boost_max_perp)
+                        is_in_attack_corridor_range((h.x, h.y), ctx.diamond, &boost_sides, bounds, 0.18, boost_max_t, boost_max_perp)
                     }).collect();
-                    if let Some(cl) = find_best_troop_cluster_with_center(&inner_hits, &ctx.used_points, SpellGroup::Boost, 1, bounds, Some(center)) {
+                    if let Some(cl) = find_best_troop_cluster_with_lane(&inner_hits, &ctx.used_points, SpellGroup::Boost, 1, bounds, Some(center), boost_lane) {
                         Some(push_toward_center((cl.x, cl.y), center, boost_lead_px, bounds))
                     } else if (bar.total_troops() == 0 && elapsed >= Duration::from_secs(14)) || elapsed >= Duration::from_secs(16) {
                         let fb = fallback_boost_target(ctx, bounds);
@@ -1493,6 +1623,31 @@ mod tests {
     }
 
     #[test]
+    fn boost_cluster_prioritizes_larger_main_pack_over_lone_lead_pair() {
+        let bounds = (18, 1062, 58, 588);
+        let center = (500, 360);
+        let hits = vec![
+            // Gerombolan utama (3 unit, meski sudah kena hit) lebih belakang
+            HealthBarHit { x: 250, y: 230, damaged: true },
+            HealthBarHit { x: 265, y: 240, damaged: true },
+            HealthBarHit { x: 275, y: 250, damaged: true },
+            // 2 unit nyelonong di depan dekat center
+            HealthBarHit { x: 460, y: 335, damaged: false },
+            HealthBarHit { x: 472, y: 342, damaged: false },
+        ];
+        let cl = find_best_troop_cluster_with_center(
+            &hits,
+            &[],
+            SpellGroup::Boost,
+            2,
+            bounds,
+            Some(center),
+        )
+        .unwrap();
+        assert!(cl.x < 350, "expected main pack around x~263, got {}", cl.x);
+    }
+
+    #[test]
     fn earthquake_splits_across_two_sides_when_8_plus() {
         let diamond = (99, 903, 59, 672);
         let bounds = (18, 1062, 58, 588);
@@ -1614,5 +1769,63 @@ mod tests {
         ctx.group_last_cast.push((SpellGroup::Control, Instant::now()));
         assert!(!ctx.group_ready(SpellGroup::Control, Duration::from_secs(2)));
         assert!(ctx.group_ready(SpellGroup::Boost, Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn second_boost_places_ahead_of_first_boost_not_on_trailing_troops() {
+        let diamond = (99, 903, 59, 672);
+        let bounds = (18, 1062, 58, 588);
+        let center = diamond_center(diamond);
+        let sides = [Side4::TopLeft];
+        // Rage #1 already cast around t ~ 0.45 along TopLeft
+        let used_points = vec![(390, 280, SpellGroup::Boost)];
+        let hits = vec![
+            // Trailing troops >85px behind Rage #1
+            HealthBarHit { x: 315, y: 224, damaged: true },
+            HealthBarHit { x: 325, y: 232, damaged: true },
+            HealthBarHit { x: 335, y: 240, damaged: true },
+            // Advancing troops in the core ahead of Rage #1
+            HealthBarHit { x: 470, y: 342, damaged: false },
+            HealthBarHit { x: 485, y: 353, damaged: false },
+        ];
+        let boost_hits: Vec<HealthBarHit> = hits
+            .into_iter()
+            .filter(|h| is_in_attack_corridor_range((h.x, h.y), diamond, &sides, bounds, 0.12, 1.08, 185.0))
+            .collect();
+        let cl = find_best_troop_cluster_with_lane(
+            &boost_hits,
+            &used_points,
+            SpellGroup::Boost,
+            2,
+            bounds,
+            Some(center),
+            Some((diamond, &sides)),
+        )
+        .expect("should select forward core pack for 2nd boost");
+        assert!(cl.x > 420, "expected forward core pack, got ({},{})", cl.x, cl.y);
+    }
+
+    #[test]
+    fn second_boost_allows_other_side_in_multi_side_attack() {
+        let diamond = (99, 903, 59, 672);
+        let bounds = (18, 1062, 58, 588);
+        let center = diamond_center(diamond);
+        let sides = [Side4::TopLeft, Side4::TopRight];
+        let used_points = vec![(390, 280, SpellGroup::Boost)];
+        let hits = vec![
+            HealthBarHit { x: 615, y: 275, damaged: false },
+            HealthBarHit { x: 628, y: 285, damaged: false },
+        ];
+        let cl = find_best_troop_cluster_with_lane(
+            &hits,
+            &used_points,
+            SpellGroup::Boost,
+            2,
+            bounds,
+            Some(center),
+            Some((diamond, &sides)),
+        )
+        .expect("should allow boost on TopRight even if TopLeft had prior boost");
+        assert!(cl.x > 550);
     }
 }
