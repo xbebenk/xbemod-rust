@@ -76,6 +76,79 @@ pub async fn hide_window(paths: &MuMuPaths, index: u32) -> Result<()> {
     set_window_visible(paths, index, false).await
 }
 
+fn parse_hwnd_value(v: &serde_json::Value) -> Option<usize> {
+    match v {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+            if trimmed.is_empty() {
+                None
+            } else {
+                usize::from_str_radix(trimmed, 16).ok()
+            }
+        }
+        serde_json::Value::Number(n) => n.as_u64().map(|x| x as usize).filter(|&x| x != 0),
+        _ => None,
+    }
+}
+
+pub(crate) fn extract_main_wnd(value: &serde_json::Value, index: u32) -> Option<usize> {
+    let key = index.to_string();
+    let item = if value.get("main_wnd").is_some() || value.get("is_process_started").is_some() {
+        value
+    } else if let Some(sub) = value.get(&key) {
+        sub
+    } else {
+        value
+    };
+    if item.get("is_process_started").and_then(|v| v.as_bool()) == Some(false) {
+        return None;
+    }
+    item.get("main_wnd").and_then(parse_hwnd_value)
+}
+
+#[cfg(windows)]
+fn hwnd_is_visible(hwnd: usize) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsWindowVisible(h_wnd: *mut std::ffi::c_void) -> i32;
+    }
+    hwnd != 0 && unsafe { IsWindowVisible(hwnd as *mut std::ffi::c_void) != 0 }
+}
+
+#[cfg(not(windows))]
+fn hwnd_is_visible(_hwnd: usize) -> bool {
+    false
+}
+
+/// Check whether an instance's main emulator window is currently visible (`Some(true)`),
+/// hidden (`Some(false)`), or not running / unavailable (`None`).
+pub async fn is_window_visible(paths: &MuMuPaths, index: u32) -> Result<Option<bool>> {
+    let mut cmd = Command::new(&paths.mumu_manager);
+    cmd.arg("info").arg("-v").arg(index.to_string());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| anyhow!("failed to run MuMuManager info: {}", e))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let value: serde_json::Value = match serde_json::from_slice(&output.stdout) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    let Some(hwnd) = extract_main_wnd(&value, index) else {
+        return Ok(None);
+    };
+    if cfg!(windows) {
+        Ok(Some(hwnd_is_visible(hwnd)))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Show the emulator window for an instance.
 pub async fn show_window(paths: &MuMuPaths, index: u32) -> Result<()> {
     set_window_visible(paths, index, true).await
@@ -91,5 +164,26 @@ mod tests {
             serde_json::from_str(r#"{"height":720,"width":1080,"x":0,"y":0}"#).unwrap();
         let get = |k: &str| v.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
         assert_eq!((get("x") as i32, get("y") as i32, get("width") as u32, get("height") as u32), (0, 0, 1080, 720));
+    }
+
+    #[test]
+    fn extract_main_wnd_handles_direct_and_keyed_json() {
+        let direct: serde_json::Value = serde_json::from_str(
+            r#"{"index":"3","is_process_started":true,"main_wnd":"000300C4"}"#,
+        )
+        .unwrap();
+        assert_eq!(extract_main_wnd(&direct, 3), Some(0x0003_00C4));
+
+        let keyed: serde_json::Value = serde_json::from_str(
+            r#"{"3":{"index":"3","is_process_started":true,"main_wnd":"000300C4"}}"#,
+        )
+        .unwrap();
+        assert_eq!(extract_main_wnd(&keyed, 3), Some(0x0003_00C4));
+
+        let stopped: serde_json::Value = serde_json::from_str(
+            r#"{"index":"3","is_process_started":false,"main_wnd":"000300C4"}"#,
+        )
+        .unwrap();
+        assert_eq!(extract_main_wnd(&stopped, 3), None);
     }
 }

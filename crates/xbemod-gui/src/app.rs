@@ -451,7 +451,7 @@ impl ConfigApp {
         };
         let tray = crate::tray::TrayController::try_new(cc.egui_ctx.clone(), hwnd);
 
-        Self {
+        let mut app = Self {
             profile,
             config,
             active_tab: NAV_DASHBOARD,
@@ -522,7 +522,9 @@ impl ConfigApp {
             last_run_was_single_account: false,
             attack_report_filter_account: None,
             rt: tokio::runtime::Runtime::new().expect("failed to build tokio runtime"),
-        }
+        };
+        app.sync_emulator_visibility();
+        app
     }
 
     pub(crate) fn set_config_status(&mut self, msg: impl Into<String>, is_err: bool) {
@@ -835,6 +837,7 @@ impl ConfigApp {
                 apply_runtime_debug_flag(self.log_show_debug);
                 self.config = p.config.clone();
                 self.profile = Some(p);
+                self.sync_emulator_visibility();
                 let msg = format!("Loaded profile '{}'.", name);
                 self.add_log("INFO", &msg);
                 self.set_config_status(msg, false);
@@ -4158,6 +4161,27 @@ impl ConfigApp {
         });
     }
 
+    fn sync_emulator_visibility(&mut self) {
+        if xbemod_emulator::is_bluestacks_emulator(&self.config.general.emulator) {
+            self.emu_hidden = false;
+            return;
+        }
+        let Some(paths) = self.emu_paths() else {
+            return;
+        };
+        let Some(idx) = self.emu_index() else {
+            return;
+        };
+        if let Ok(Some(visible)) = self
+            .rt
+            .block_on(xbemod_emulator::is_window_visible(&paths, idx))
+        {
+            self.emu_hidden = !visible;
+        } else {
+            self.emu_hidden = false;
+        }
+    }
+
     fn toggle_emulator_visibility(&mut self) {
         let Some(paths) = self.emu_paths() else {
             self.emu.status = "Cannot detect MuMu paths.".to_string();
@@ -5069,7 +5093,10 @@ impl ConfigApp {
             if widgets::cta_button(ui, icons::STOP, "Stop", DANGER_SOLID).clicked() {
                 if let Some(idx) = self.emu_index() {
                     self.emu.status = match self.rt.block_on(stop_instance(&paths, idx)) {
-                        Ok(()) => format!("Instance {} stopped.", idx),
+                        Ok(()) => {
+                            self.emu_hidden = false;
+                            format!("Instance {} stopped.", idx)
+                        }
                         Err(e) => format!("Error: {}", e),
                     };
                 }
@@ -5084,6 +5111,7 @@ impl ConfigApp {
                         .rt
                         .block_on(get_window_rect(&paths, idx))
                         .unwrap_or(None);
+                    self.sync_emulator_visibility();
                 }
             }
             if ui

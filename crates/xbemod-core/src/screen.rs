@@ -627,6 +627,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "confirm_surrender_window", roi: (630, 465, 60, 60) },
     ScreenTemplateSpec { stage_key: "magic_item_window", roi: (1002, 137, 60, 60) },
     ScreenTemplateSpec { stage_key: "update_available", roi: (505, 465, 60, 60) },
+    ScreenTemplateSpec { stage_key: "middle_builder_tunnel", roi: (175, 260, 560, 350) },
 ];
 
 /// Return the placeholder ROI `(x, y, w, h)` configured for `stage_key`.
@@ -650,6 +651,9 @@ fn resolve_screens_templates_dir() -> PathBuf {
             .join("screens")
     }
 }
+
+/// ROI `(175, 260, 560, 350)` to detect the Builder Base stage-switch tunnel (`middle_builder_tunnel.png`).
+pub const MIDDLE_BUILDER_TUNNEL_ROI: Rect = (175, 260, 560, 350);
 
 fn loaded_screen_templates() -> &'static HashMap<String, Template> {
     static SCREEN_TEMPLATES: OnceLock<HashMap<String, Template>> = OnceLock::new();
@@ -797,6 +801,7 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::PostDefense => Some("post_defense"),
             ScreenStep::LiveReplay => None,
             ScreenStep::StarBonusPage => Some("star_bonus_page"),
+            ScreenStep::MiddleBuilderTunnel => Some("middle_builder_tunnel"),
             ScreenStep::MainScreen | ScreenStep::Unknown => None,
         },
     }
@@ -840,7 +845,7 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::ReturnHomeLose => &cfg.return_home_lose,
         ScreenStep::PostDefense => &cfg.post_defense,
         ScreenStep::StarBonusPage => &cfg.star_bonus_page,
-        ScreenStep::LiveReplay | ScreenStep::MainScreen | ScreenStep::Unknown => &[],
+        ScreenStep::LiveReplay | ScreenStep::MiddleBuilderTunnel | ScreenStep::MainScreen | ScreenStep::Unknown => &[],
     }
 }
 
@@ -962,6 +967,8 @@ pub enum ScreenStep {
     LiveReplay,
     /// Star Bonus reward popup.
     StarBonusPage,
+    /// Builder Base middle cave/tunnel switch button (middle_builder_tunnel.png).
+    MiddleBuilderTunnel,
     /// Main screen (ready).
     MainScreen,
     /// No known stage matched.
@@ -1790,6 +1797,7 @@ pub fn matching_screens(
     if is_problem_affect(analyzer, img, cfg) { hits.push(ScreenStep::Problem); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
     if is_live_replay(img) { hits.push(ScreenStep::LiveReplay); }
+    if is_middle_builder_tunnel(img, cfg) { hits.push(ScreenStep::MiddleBuilderTunnel); }
     if is_star_bonus_page(analyzer, img, cfg) { hits.push(ScreenStep::StarBonusPage); }
     if is_return_home(analyzer, img, cfg) {
         hits.push(ScreenStep::ReturnHome);
@@ -1857,7 +1865,7 @@ pub fn save_shield_debug_crops(img: &Image, cfg: &CoCScreenConfig) {
 }
 
 pub const VISION_DEBUG_DIR: &str = "Logs/vision_debug";
-pub const UNKNOWN_SAFE_CLICK_RECT: Rect = (300, 20, 500, 60);
+pub const UNKNOWN_SAFE_CLICK_RECT: Rect = (300, 5, 500, 10);
 pub const MAX_OBSTACLE_ATTEMPTS: usize = 18;
 
 /// Returns `true` if `err` was produced when obstacle/unknown recovery gave up after max attempts.
@@ -1927,6 +1935,15 @@ pub fn save_screen_debug_overlay_as(
         let (px, py, pw, ph) = cfg.problem_crop_rect;
         if pw > 0 && ph > 0 {
             crate::helpers::pixels::draw_rect(&mut overlay, px, py, pw, ph, (255, 220, 0, 255), 2);
+        }
+    }
+    if matches!(check, ScreenCheck::Main(MainKind::Builder)) {
+        let roi = screen_template_roi("middle_builder_tunnel").unwrap_or(MIDDLE_BUILDER_TUNNEL_ROI);
+        if let Some(m) = detect_middle_builder_tunnel(img, cfg) {
+            crate::helpers::pixels::draw_rect(&mut overlay, roi.0, roi.1, roi.2, roi.3, (255, 220, 0, 255), 2);
+            crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, (0, 255, 90, 255), 2);
+            let lbl = format!("tunnel {:.2}", m.confidence);
+            crate::helpers::pixels::draw_text_5x7(&mut overlay, m.x, (m.y - 10).max(2), &lbl, 1, (0, 255, 90, 255));
         }
     }
     if matches!(check, ScreenCheck::Obstacle(ScreenStep::LiveReplay)) {
@@ -2033,6 +2050,28 @@ pub fn inspect_screen(
     };
     let matches = matching_screens(&analyzer, img, cfg);
     (step, kind, matches)
+}
+
+/// Search `assets/templates/screens/middle_builder_tunnel.png` inside
+/// `MIDDLE_BUILDER_TUNNEL_ROI` `(175, 260, 560, 350)` and return the best match.
+pub fn detect_middle_builder_tunnel(
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> Option<xbemod_vision::Match> {
+    let tmpl = loaded_screen_templates().get("middle_builder_tunnel")?;
+    let roi = screen_template_roi("middle_builder_tunnel").unwrap_or(MIDDLE_BUILDER_TUNNEL_ROI);
+    match_template_in_rect(
+        img,
+        tmpl,
+        roi,
+        cfg.screen_template_confidence,
+        "middle_builder_tunnel",
+    )
+}
+
+/// Whether the Builder Base tunnel (`middle_builder_tunnel.png`) is visible in `MIDDLE_BUILDER_TUNNEL_ROI`.
+pub fn is_middle_builder_tunnel(img: &Image, cfg: &CoCScreenConfig) -> bool {
+    detect_middle_builder_tunnel(img, cfg).is_some()
 }
 
 /// Supercell logo stage.
@@ -2712,6 +2751,20 @@ pub async fn dismiss_screen_step_with_image(
         }
         ScreenStep::PostDefense => {
             tap_if_calibrated(emulator, "Post-defense screen", cfg.post_defense_ok).await
+        }
+        ScreenStep::MiddleBuilderTunnel => {
+            if let Some(frame) = img {
+                if let Some(m) = detect_middle_builder_tunnel(frame, cfg) {
+                    let rect = (m.x, m.y, m.w, m.h);
+                    tracing::info!(
+                        "MiddleBuilderTunnel terdeteksi conf={:.2} -> tap di {:?}",
+                        m.confidence,
+                        rect
+                    );
+                    return tap_if_calibrated(emulator, "Middle Builder Tunnel", rect).await;
+                }
+            }
+            Ok(false)
         }
         ScreenStep::LiveReplay => {
             tracing::info!("Live Replay: base sedang diserang, menunggu defense selesai...");
@@ -3711,6 +3764,14 @@ mod tests {
 
         let blank = ImageBuf::from_pixel(1080, 760, Rgba([20, 20, 20, 255]));
         assert!(!verify_template_in_rect(&blank, &tmpl, roi, 0.85, "attack_page"));
+    }
+
+    #[test]
+    fn middle_builder_tunnel_roi_matches_spec() {
+        assert_eq!(
+            screen_template_roi("middle_builder_tunnel"),
+            Some((175, 260, 560, 350))
+        );
     }
 
     #[test]

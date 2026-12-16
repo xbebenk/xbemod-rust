@@ -54,6 +54,7 @@ pub async fn converge_view(
     let mut prev_drag_from: Option<(i32, i32)> = None;
     let mut centered_tree_misses = 0usize;
     let mut stone_misses = 0usize;
+    let mut tunnel_taps = 0usize;
     let analyzer = ColorAnalyzer::new();
     let mut popup_retries = 0usize;
 
@@ -107,6 +108,34 @@ pub async fn converge_view(
             stone_misses += 1;
             let is_builder =
                 check_main_screen(&analyzer, &screen, &bot.screen_cfg) == Some(MainKind::Builder);
+
+            if is_builder && tunnel_taps < 2 {
+                if let Some(m) =
+                    crate::screen::detect_middle_builder_tunnel(&screen, &bot.screen_cfg)
+                {
+                    let (cx, cy) = m.center();
+                    if !dry_run {
+                        tracing::info!(
+                            "converge_view (iter {}/{}): [BB] middle_builder_tunnel terdeteksi di ({},{}) conf={:.2} -> tap & tunggu 2s...",
+                            i, max_iters, cx, cy, m.confidence
+                        );
+                        crate::helpers::click::tap_rect_random(
+                            &*bot.emulator,
+                            (m.x, m.y, m.w, m.h),
+                        )
+                        .await?;
+                        tunnel_taps += 1;
+                        stone_misses = 0;
+                        crate::control::sleep_control(std::time::Duration::from_millis(2000)).await?;
+                        continue;
+                    } else {
+                        tracing::info!(
+                            "converge_view (iter {}/{}): [BB] middle_builder_tunnel terdeteksi di ({},{}) conf={:.2} (dry-run)",
+                            i, max_iters, cx, cy, m.confidence
+                        );
+                    }
+                }
+            }
 
             if !dry_run {
                 if !is_builder || stone_misses == 1 {
