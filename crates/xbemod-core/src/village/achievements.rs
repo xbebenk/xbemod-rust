@@ -292,7 +292,7 @@ async fn run_achievements_impl(bot: &mut Bot, only_if_badge: bool) -> Result<u32
     }
 
     let mut claimed = 0u32;
-    let dbg = bot.config.advanced.debug_images;
+    let dbg = xbemod_common::save_debug_images(bot.config.advanced.debug_images);
 
     let should_scan_profile = !only_if_badge || has_profile_tab_badge || other_tab_badge_x.is_none();
     if should_scan_profile {

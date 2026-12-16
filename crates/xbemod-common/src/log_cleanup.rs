@@ -58,6 +58,7 @@ pub fn cleanup_logs_dir(logs_dir: &Path, cfg: &LogCleanupConfig) -> LogCleanupSu
         "village_crops",
         "vision_debug",
         "ocr_debug",
+        "image_debug",
     ] {
         prune_dir_tree(
             &logs_dir.join(sub),

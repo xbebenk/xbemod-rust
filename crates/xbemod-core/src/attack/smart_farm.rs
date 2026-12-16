@@ -1789,7 +1789,7 @@ pub(crate) async fn monitor_battle_with_spells(
                     tracing::info!("ReturnHome terdeteksi ({:?}), tunggu 5.6s untuk baca loot...", step);
                     sleep_control(Duration::from_millis(5600)).await?;
                     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
-                    let dbg = bot.config.advanced.debug_images;
+                    let dbg = xbemod_common::save_debug_images(bot.config.advanced.debug_images);
                     let ocr = bot.auto_upgrade_ocr.borrow();
                     let rh = read_return_home_loot(&settled, &ocr, &bot.attack_roi, is_victory_screen, dbg);
                     tracing::info!(
@@ -2223,7 +2223,7 @@ pub async fn run_smart_farm(
     bar: &mut AttackBar,
     target_loot: &LootInfo,
 ) -> Result<AttackSummary> {
-    let save_debug = bot.config.advanced.debug_images;
+    let save_debug = xbemod_common::save_debug_images(bot.config.advanced.debug_images);
 
     let initial_img =
         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;

@@ -11,7 +11,7 @@ use anyhow::{anyhow, Result};
 use num_format::{Locale, ToFormattedString};
 use clap::{Args, Parser, Subcommand};
 use std::future::Future;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tracing_appender::rolling;
@@ -326,9 +326,184 @@ fn main() -> Result<()> {
         }
     }
 
+    #[cfg(windows)]
+    fn enable_windows_vt_ansi() {
+        const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+        const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+        extern "system" {
+            fn GetStdHandle(nStdHandle: u32) -> isize;
+            fn GetConsoleMode(hConsoleHandle: isize, lpMode: *mut u32) -> i32;
+            fn SetConsoleMode(hConsoleHandle: isize, dwMode: u32) -> i32;
+        }
+        unsafe {
+            let h = GetStdHandle(STD_OUTPUT_HANDLE);
+            if h != 0 && h != -1 {
+                let mut mode = 0u32;
+                if GetConsoleMode(h, &mut mode) != 0 {
+                    let _ = SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    enable_windows_vt_ansi();
+    let use_ansi = io::stdout().is_terminal();
+
+    fn format_local_now() -> String {
+        #[cfg(windows)]
+        {
+            #[repr(C)]
+            struct SysTime {
+                year: u16,
+                month: u16,
+                day_of_week: u16,
+                day: u16,
+                hour: u16,
+                minute: u16,
+                second: u16,
+                milliseconds: u16,
+            }
+            extern "system" {
+                fn GetLocalTime(st: *mut SysTime);
+            }
+            let mut st = SysTime {
+                year: 0,
+                month: 0,
+                day_of_week: 0,
+                day: 0,
+                hour: 0,
+                minute: 0,
+                second: 0,
+                milliseconds: 0,
+            };
+            unsafe { GetLocalTime(&mut st) };
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+                st.year, st.month, st.day, st.hour, st.minute, st.second, st.milliseconds
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            String::new()
+        }
+    }
+
+    fn colorize_console_msg(level: &str, msg: &str) -> String {
+        const RESET: &str = "\x1b[0m";
+        let base = match level {
+            "ERROR" => "\x1b[91m",
+            "WARN" => "\x1b[93m",
+            "DEBUG" | "TRACE" => "\x1b[90m",
+            _ => "",
+        };
+        const TOKENS: &[(&str, &str)] = &[
+            ("[MISS]", "\x1b[1;91m"),
+            ("match=false", "\x1b[1;91m"),
+            ("-> false", "\x1b[1;91m"),
+            ("OUT_OF_BOUNDS", "\x1b[1;91m"),
+            ("OBSTACLE_STUCK", "\x1b[1;91m"),
+            ("OBSTACLE:", "\x1b[1;91m"),
+            ("UNKNOWN", "\x1b[1;91m"),
+            ("[LOW]", "\x1b[1;93m"),
+            ("[PROBE]", "\x1b[93m"),
+            ("near-miss", "\x1b[93m"),
+            ("COLLISION", "\x1b[1;93m"),
+            ("[HIT]", "\x1b[1;92m"),
+            ("[OK]", "\x1b[1;92m"),
+            ("match=true", "\x1b[1;92m"),
+            ("-> true", "\x1b[1;92m"),
+            ("MAIN SCREEN", "\x1b[1;92m"),
+            ("[IMAGE]", "\x1b[96m"),
+            ("[OCR]", "\x1b[96m"),
+            ("[PIXEL]", "\x1b[96m"),
+            ("[CLICK-RECT]", "\x1b[96m"),
+            ("[CLICK]", "\x1b[96m"),
+            ("[SCREEN-TMPL]", "\x1b[96m"),
+            ("(cached)", "\x1b[90m"),
+        ];
+
+        let mut out = String::with_capacity(msg.len() + 32);
+        let mut rest = msg;
+        while !rest.is_empty() {
+            let mut best: Option<(usize, usize, &str)> = None;
+            for &(pat, ansi) in TOKENS {
+                if let Some(pos) = rest.find(pat) {
+                    if best.map_or(true, |(bp, _, _)| pos < bp) {
+                        best = Some((pos, pat.len(), ansi));
+                    }
+                }
+            }
+            match best {
+                Some((pos, len, ansi)) => {
+                    if pos > 0 {
+                        if !base.is_empty() {
+                            out.push_str(base);
+                            out.push_str(&rest[..pos]);
+                            out.push_str(RESET);
+                        } else {
+                            out.push_str(&rest[..pos]);
+                        }
+                    }
+                    out.push_str(ansi);
+                    out.push_str(&rest[pos..pos + len]);
+                    out.push_str(RESET);
+                    rest = &rest[pos + len..];
+                }
+                None => {
+                    if !base.is_empty() {
+                        out.push_str(base);
+                        out.push_str(rest);
+                        out.push_str(RESET);
+                    } else {
+                        out.push_str(rest);
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    struct ConsoleColorLayer {
+        use_ansi: bool,
+    }
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ConsoleColorLayer {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut visitor = GuiLogVisitor(String::new());
+            event.record(&mut visitor);
+            let meta = event.metadata();
+            let lvl = meta.level().as_str();
+            let now = format_local_now();
+            let target = meta.target();
+            let msg = visitor.0.trim_end();
+
+            if self.use_ansi {
+                let lvl_colored = match lvl {
+                    "ERROR" => "\x1b[1;91mERROR\x1b[0m",
+                    "WARN" => "\x1b[1;93mWARN \x1b[0m",
+                    "INFO" => "\x1b[92mINFO \x1b[0m",
+                    "DEBUG" => "\x1b[94mDEBUG\x1b[0m",
+                    "TRACE" => "\x1b[95mTRACE\x1b[0m",
+                    _ => lvl,
+                };
+                let colored_msg = colorize_console_msg(lvl, msg);
+                let mut out = io::stdout().lock();
+                let _ = writeln!(out, "\x1b[90m{}\x1b[0m {} \x1b[90m{}:\x1b[0m {}", now, lvl_colored, target, colored_msg);
+            } else {
+                let mut out = io::stdout().lock();
+                let _ = writeln!(out, "{} {:>5} {}: {}", now, lvl, target, msg);
+            }
+        }
+    }
+
     tracing_subscriber::registry()
         .with(filter_layer)
-        .with(fmt::layer().with_timer(LocalTimer).with_writer(io::stdout))
+        .with(ConsoleColorLayer { use_ansi })
         .with(
             fmt::layer()
                 .with_timer(LocalTimer)

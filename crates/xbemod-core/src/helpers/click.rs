@@ -48,9 +48,6 @@ async fn tap_inner(emulator: &dyn EmulatorControl, x: i32, y: i32) -> Result<()>
 
 /// Tap at specific coordinates via emulator with standard delay (cooperative with Pause/Stop).
 pub async fn tap(emulator: &dyn EmulatorControl, x: i32, y: i32) -> Result<()> {
-    if xbemod_common::debug_flags().is_click() {
-        tracing::info!("[CLICK] tap ({}, {}) delay={}ms", x, y, TAP_DELAY_MS);
-    }
     tap_inner(emulator, x, y).await
 }
 
@@ -64,8 +61,6 @@ pub async fn click(
 ) -> Result<()> {
     if !message.is_empty() {
         tracing::info!("click ({}, {}) x{}: {}", x, y, count, message);
-    } else if xbemod_common::debug_flags().is_click() {
-        tracing::info!("[CLICK] click ({}, {}) x{}", x, y, count);
     }
     for _ in 0..count {
         tap_inner(emulator, x, y).await?;
@@ -79,8 +74,8 @@ pub async fn tap_rect_center(emulator: &dyn EmulatorControl, rect: Rect) -> Resu
     let (cx, cy) = rect_center(rect);
     if xbemod_common::debug_flags().is_click() {
         tracing::info!(
-            "[CLICK] tap_rect_center ({}, {}) in rect ({},{},{},{})",
-            cx, cy, rect.0, rect.1, rect.2, rect.3
+            "[CLICK-RECT] center in rect ({},{},{},{})",
+            rect.0, rect.1, rect.2, rect.3
         );
     }
     tap_inner(emulator, cx, cy).await
@@ -91,7 +86,7 @@ pub async fn tap_rect_random(emulator: &dyn EmulatorControl, rect: Rect) -> Resu
     let (x, y, w, h) = rect;
     if w == 0 || h == 0 {
         if xbemod_common::debug_flags().is_click() {
-            tracing::info!("[CLICK] tap_rect_random ({}, {}) [point]", x, y);
+            tracing::info!("[CLICK-RECT] point ({}, {})", x, y);
         }
         return tap_inner(emulator, x, y).await;
     }
@@ -102,8 +97,8 @@ pub async fn tap_rect_random(emulator: &dyn EmulatorControl, rect: Rect) -> Resu
 
     if xbemod_common::debug_flags().is_click() {
         tracing::info!(
-            "[CLICK] tap_rect_random ({}, {}) in rect ({},{},{},{})",
-            rx, ry, x, y, w, h
+            "[CLICK-RECT] random in rect ({},{},{},{})",
+            x, y, w, h
         );
     }
     tap_inner(emulator, rx, ry).await
@@ -124,12 +119,6 @@ pub async fn click_drag(
     ey: i32,
     stop_delay_ms: u32,
 ) {
-    if xbemod_common::debug_flags().is_click() {
-        tracing::info!(
-            "[CLICK] click_drag ({},{})->({},{}) stop_delay={}ms",
-            sx, sy, ex, ey, stop_delay_ms
-        );
-    }
     if let Err(e) = bot.emulator.swipe(sx, sy, ex, ey, stop_delay_ms).await {
         tracing::warn!("click_drag: gagal: {}", e);
     }

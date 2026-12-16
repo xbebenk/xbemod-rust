@@ -34,7 +34,7 @@ pub async fn run_attack_cycle(bot: &mut Bot) -> Result<Option<AttackSummary>> {
             crate::control::check_control().await?;
             let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
             crate::control::check_control().await?;
-            let save_debug = bot.config.advanced.debug_images;
+            let save_debug = xbemod_common::save_debug_images(bot.config.advanced.debug_images);
             let mut bar = {
                 let ocr = bot.auto_upgrade_ocr.borrow();
                 scan_attack_bar(

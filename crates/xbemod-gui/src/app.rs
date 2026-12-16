@@ -29,6 +29,70 @@ pub struct LogEntry {
     pub time: String,
 }
 
+fn build_colored_log_job(msg: &str, base_color: egui::Color32) -> egui::text::LayoutJob {
+    let font = egui::FontId::monospace(12.0);
+    let tokens: &[(&str, egui::Color32)] = &[
+        ("[MISS]", DANGER),
+        ("match=false", DANGER),
+        ("-> false", DANGER),
+        ("OUT_OF_BOUNDS", DANGER),
+        ("OBSTACLE_STUCK", DANGER),
+        ("OBSTACLE:", DANGER),
+        ("UNKNOWN", DANGER),
+        ("[LOW]", WARNING),
+        ("[PROBE]", WARNING),
+        ("near-miss", WARNING),
+        ("COLLISION", WARNING),
+        ("[HIT]", SUCCESS),
+        ("[OK]", SUCCESS),
+        ("match=true", SUCCESS),
+        ("-> true", SUCCESS),
+        ("MAIN SCREEN", SUCCESS),
+        ("[IMAGE]", INFO),
+        ("[OCR]", INFO),
+        ("[PIXEL]", INFO),
+        ("[CLICK-RECT]", INFO),
+        ("[CLICK]", INFO),
+        ("[SCREEN-TMPL]", INFO),
+        ("(cached)", TEXT_MUTED),
+    ];
+
+    let mut job = egui::text::LayoutJob::default();
+    let mut rest = msg;
+    while !rest.is_empty() {
+        let mut best: Option<(usize, usize, egui::Color32)> = None;
+        for &(pat, col) in tokens {
+            if let Some(pos) = rest.find(pat) {
+                if best.map_or(true, |(bp, _, _)| pos < bp) {
+                    best = Some((pos, pat.len(), col));
+                }
+            }
+        }
+        match best {
+            Some((pos, len, col)) => {
+                if pos > 0 {
+                    job.append(
+                        &rest[..pos],
+                        0.0,
+                        egui::TextFormat::simple(font.clone(), base_color),
+                    );
+                }
+                job.append(
+                    &rest[pos..pos + len],
+                    0.0,
+                    egui::TextFormat::simple(font.clone(), col),
+                );
+                rest = &rest[pos + len..];
+            }
+            None => {
+                job.append(rest, 0.0, egui::TextFormat::simple(font.clone(), base_color));
+                break;
+            }
+        }
+    }
+    job
+}
+
 static GLOBAL_LOGS: OnceLock<Arc<Mutex<Vec<LogEntry>>>> = OnceLock::new();
 static LOG_LEVEL_HANDLER: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
 
@@ -2516,11 +2580,42 @@ impl ConfigApp {
                                 s.add_log("INFO", "OCR Debug: Logs/ocr_debug sudah kosong.");
                             }
                         }
+                        if ui
+                            .button(format!("{}  Open Image", icons::FOLDER_OPEN))
+                            .on_hover_text("Buka folder Logs/image_debug di Explorer")
+                            .clicked()
+                        {
+                            let dir = PathBuf::from("Logs").join("image_debug");
+                            let _ = std::fs::create_dir_all(&dir);
+                            #[cfg(windows)]
+                            {
+                                let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+                            }
+                        }
+                        if ui
+                            .button(RichText::new(format!("{}  Clear Image", icons::TRASH)).color(DANGER))
+                            .on_hover_text("Hapus isi Logs/image_debug sebelum run live/test baru")
+                            .clicked()
+                        {
+                            let dir = PathBuf::from("Logs").join("image_debug");
+                            if dir.exists() {
+                                match std::fs::remove_dir_all(&dir) {
+                                    Ok(()) => {
+                                        s.add_log("INFO", "Image Debug: Logs/image_debug dibersihkan.");
+                                    }
+                                    Err(e) => {
+                                        s.add_log("WARN", &format!("Image Debug: gagal hapus Logs/image_debug: {}", e));
+                                    }
+                                }
+                            } else {
+                                s.add_log("INFO", "Image Debug: Logs/image_debug sudah kosong.");
+                            }
+                        }
                     });
                     if img_on {
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Image Debug ON: overlay tersimpan di Logs/vision_debug/screen_check_latest.png (+ Logs/attack_crops/ & Logs/screen_crops/)")
+                            RichText::new("Image Debug ON: hit template tersimpan di Logs/image_debug/<template>/ + overlay modul di Logs/vision_debug/, Logs/attack_crops/, & Logs/village_crops/")
                                 .size(11.5)
                                 .color(ACCENT),
                         );
@@ -3886,10 +3981,7 @@ impl ConfigApp {
                                         );
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(e.message.trim_end())
-                                                    .size(12.0)
-                                                    .monospace()
-                                                    .color(msg_color),
+                                                build_colored_log_job(e.message.trim_end(), msg_color),
                                             )
                                             .wrap_mode(wrap_mode),
                                         );

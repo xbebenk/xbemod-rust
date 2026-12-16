@@ -2,6 +2,10 @@
 //! Replaces ImgLoc SearchTile / SearchMultipleTiles / FindTile.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use crate::{Image, ImageBuf};
 use xbemod_common::Result;
 
@@ -29,6 +33,8 @@ impl Match {
 
 /// A reusable template image with precomputed pyramid + optional ORB features.
 pub struct Template {
+    /// Optional human-readable template label (auto-set from path in `Template::load`).
+    pub name: Option<String>,
     /// Preprocessed RGBA template (edge-enhanced).
     pub image: ImageBuf,
     /// Optional alpha mask (transparent regions ignored).
@@ -39,22 +45,46 @@ pub struct Template {
     pub orb_features: Option<Vec<(f32, f32, f32)>>, // (x, y, angle)
 }
 
+fn short_template_name(path: &Path) -> String {
+    let mut comps: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect();
+    if comps.len() >= 2 {
+        let last = comps.pop().unwrap();
+        let parent = comps.pop().unwrap();
+        format!("{}/{}", parent, last)
+    } else {
+        comps.pop().unwrap_or_else(|| path.display().to_string())
+    }
+}
+
 impl Template {
     /// Load a template from a PNG file path (disk override -> embedded fallback).
     pub fn load(path: &std::path::Path) -> Result<Self> {
         let img = crate::assets::load_image(path)?;
-        Ok(Self::from_image(img))
+        Ok(Self::from_image(img).with_name(short_template_name(path)))
     }
 
     /// Build a template from an in-memory RGBA buffer.
     pub fn from_image(image: ImageBuf) -> Self {
         let scales = vec![0.8, 0.9, 1.0, 1.1, 1.2];
         Self {
+            name: None,
             image,
             mask: None,
             scales,
             orb_features: None,
         }
+    }
+
+    /// Set a human-readable template name for `[IMAGE]` debug logs & overlays.
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     /// Set an alpha mask (luma image where 255 = keep, 0 = ignore).
@@ -419,11 +449,7 @@ impl TemplateMatcher {
             scale: 1.0,
         });
         if xbemod_common::debug_flags().is_image() {
-            tracing::info!(
-                "[IMAGE] find_best_cached roi=({},{} {}x{}) tmpl={}x{} min={:.2} -> {:?}",
-                cache.xs, cache.ys, cache.roi_w, cache.roi_h, n_w, n_h, self.min_confidence,
-                out.as_ref().map(|m| format!("({},{}) conf={:.3}", m.x, m.y, m.confidence))
-            );
+            log_image_cache_result("find_best_cached", cache, needle, self.min_confidence, out.as_slice());
         }
         out
     }
@@ -442,12 +468,7 @@ impl TemplateMatcher {
             }
         }
         if xbemod_common::debug_flags().is_image() {
-            let (tw, th) = needle.image.dimensions();
-            let top = kept.first().map(|m| format!("({},{}) conf={:.3}", m.x, m.y, m.confidence));
-            tracing::info!(
-                "[IMAGE] find_all_cached roi=({},{} {}x{}) tmpl={}x{} min={:.2} hits={} top={:?}",
-                cache.xs, cache.ys, cache.roi_w, cache.roi_h, tw, th, self.min_confidence, kept.len(), top
-            );
+            log_image_cache_result("find_all_cached", cache, needle, self.min_confidence, &kept);
         }
         kept
     }
@@ -477,12 +498,7 @@ impl TemplateMatcher {
             }
         }
         if xbemod_common::debug_flags().is_image() {
-            let (tw, th) = needle.image.dimensions();
-            tracing::info!(
-                "[IMAGE] find_best hay={}x{} tmpl={}x{} min={:.2} -> {:?}",
-                haystack.width(), haystack.height(), tw, th, self.min_confidence,
-                best.as_ref().map(|m| format!("({},{}) s={:.2} conf={:.3}", m.x, m.y, m.scale, m.confidence))
-            );
+            log_image_haystack_result("find_best", haystack, needle, self.min_confidence, best.as_slice());
         }
         best
     }
@@ -501,6 +517,9 @@ impl TemplateMatcher {
             }
         }
 
+        if xbemod_common::debug_flags().is_image() {
+            log_image_haystack_result("find_all", haystack, needle, self.min_confidence, &kept);
+        }
         kept
     }
 
@@ -525,12 +544,7 @@ impl TemplateMatcher {
         let mut matches = find_all_single_scale_cached(cache, needle, self.min_confidence);
         remove_duplicates_by_y(&mut matches, DUPLICATE_Y_DISTANCE);
         if xbemod_common::debug_flags().is_image() {
-            let (tw, th) = needle.image.dimensions();
-            let top = matches.first().map(|m| format!("({},{}) conf={:.3}", m.x, m.y, m.confidence));
-            tracing::info!(
-                "[IMAGE] find_all_region_cached roi=({},{} {}x{}) tmpl={}x{} min={:.2} hits={} top={:?}",
-                cache.xs, cache.ys, cache.roi_w, cache.roi_h, tw, th, self.min_confidence, matches.len(), top
-            );
+            log_image_cache_result("find_all_region_cached", cache, needle, self.min_confidence, &matches);
         }
         matches
     }
@@ -539,12 +553,7 @@ impl TemplateMatcher {
     pub fn find_best_region_cached(&self, cache: &RegionCache, needle: &Template) -> Option<Match> {
         let out = find_best_single_scale_cached(cache, needle, self.min_confidence);
         if xbemod_common::debug_flags().is_image() {
-            let (tw, th) = needle.image.dimensions();
-            tracing::info!(
-                "[IMAGE] find_best_region_cached roi=({},{} {}x{}) tmpl={}x{} min={:.2} -> {:?}",
-                cache.xs, cache.ys, cache.roi_w, cache.roi_h, tw, th, self.min_confidence,
-                out.as_ref().map(|m| format!("({},{}) conf={:.3}", m.x, m.y, m.confidence))
-            );
+            log_image_cache_result("find_best_region_cached", cache, needle, self.min_confidence, out.as_slice());
         }
         out
     }
@@ -910,6 +919,287 @@ fn iou(a: &Match, b: &Match) -> f32 {
     inter / union
 }
 
+static IMAGE_DEBUG_SEQ: AtomicU64 = AtomicU64::new(1);
+static IMAGE_DEBUG_RECENT: OnceLock<Mutex<VecDeque<(u64, String, u64, PathBuf)>>> = OnceLock::new();
+
+fn sanitize_tmpl_dir_name(name: &str) -> String {
+    let trimmed = name.strip_suffix(".png").unwrap_or(name);
+    let mut out = String::with_capacity(trimmed.len().min(64));
+    for ch in trimmed.chars() {
+        if out.chars().count() >= 64 {
+            break;
+        }
+        let mapped = match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => ch,
+            _ => '_',
+        };
+        out.push(mapped);
+    }
+    let clean = out.trim_matches('_');
+    if clean.is_empty() {
+        "mem".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+fn hash_image_hit(tmpl_label: &str, crop: &ImageBuf, matches: &[Match]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&mut h, tmpl_label.as_bytes());
+    mix(&mut h, &crop.width().to_le_bytes());
+    mix(&mut h, &crop.height().to_le_bytes());
+    for m in matches {
+        mix(&mut h, &m.x.to_le_bytes());
+        mix(&mut h, &m.y.to_le_bytes());
+        mix(&mut h, &m.w.to_le_bytes());
+        mix(&mut h, &m.h.to_le_bytes());
+    }
+    mix(&mut h, crop.as_raw());
+    h
+}
+
+fn draw_box_outline(img: &mut ImageBuf, x: i32, y: i32, w: u32, h: u32, col: image::Rgba<u8>) {
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    if iw == 0 || ih == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let x0 = x;
+    let y0 = y;
+    let x1 = x + w as i32 - 1;
+    let y1 = y + h as i32 - 1;
+    for px in x0..=x1 {
+        for off in 0..2 {
+            if px >= 0 && px < iw {
+                if y0 + off >= 0 && y0 + off < ih {
+                    img.put_pixel(px as u32, (y0 + off) as u32, col);
+                }
+                if y1 - off >= 0 && y1 - off < ih {
+                    img.put_pixel(px as u32, (y1 - off) as u32, col);
+                }
+            }
+        }
+    }
+    for py in y0..=y1 {
+        for off in 0..2 {
+            if py >= 0 && py < ih {
+                if x0 + off >= 0 && x0 + off < iw {
+                    img.put_pixel((x0 + off) as u32, py as u32, col);
+                }
+                if x1 - off >= 0 && x1 - off < iw {
+                    img.put_pixel((x1 - off) as u32, py as u32, col);
+                }
+            }
+        }
+    }
+}
+
+fn region_cache_to_image(cache: &RegionCache) -> ImageBuf {
+    let mut buf = ImageBuf::from_pixel(
+        cache.roi_w as u32,
+        cache.roi_h as u32,
+        image::Rgba([0, 0, 0, 255]),
+    );
+    for (dst, src) in buf.as_mut().chunks_exact_mut(4).zip(cache.hay_roi.chunks_exact(4)) {
+        dst[0] = src[0].round().clamp(0.0, 255.0) as u8;
+        dst[1] = src[1].round().clamp(0.0, 255.0) as u8;
+        dst[2] = src[2].round().clamp(0.0, 255.0) as u8;
+        dst[3] = 255;
+    }
+    buf
+}
+
+fn save_image_debug_hit_in(
+    base_dir: &Path,
+    tmpl_label: &str,
+    mut overlay_crop: ImageBuf,
+    local_matches: &[Match],
+) -> Option<(u64, PathBuf, bool)> {
+    let top_conf = local_matches
+        .iter()
+        .map(|m| m.confidence)
+        .fold(0.0f32, f32::max);
+    let hash = hash_image_hit(tmpl_label, &overlay_crop, local_matches);
+    let cache = IMAGE_DEBUG_RECENT.get_or_init(|| Mutex::new(VecDeque::with_capacity(32)));
+    if let Ok(guard) = cache.lock() {
+        if let Some((_, _, seq, prev_path)) = guard
+            .iter()
+            .rev()
+            .find(|(h, lbl, _, p)| *h == hash && lbl == tmpl_label && p.is_file())
+        {
+            return Some((*seq, prev_path.clone(), true));
+        }
+    }
+
+    for m in local_matches {
+        draw_box_outline(
+            &mut overlay_crop,
+            m.x,
+            m.y,
+            m.w,
+            m.h,
+            image::Rgba([0, 230, 118, 255]),
+        );
+    }
+
+    let seq = IMAGE_DEBUG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = base_dir.join(sanitize_tmpl_dir_name(tmpl_label));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let file = dir.join(format!("{:04}_HIT_{:.2}.png", seq, top_conf));
+    if overlay_crop.save(&file).is_err() {
+        return None;
+    }
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 32 {
+            guard.pop_front();
+        }
+        guard.push_back((hash, tmpl_label.to_string(), seq, file.clone()));
+    }
+    Some((seq, file, false))
+}
+
+fn log_image_cache_result(
+    op: &str,
+    cache: &RegionCache,
+    needle: &Template,
+    min_conf: f32,
+    matches: &[Match],
+) {
+    let tmpl_label = needle.name.as_deref().unwrap_or("<mem>");
+    let (tw, th) = needle.image.dimensions();
+    if matches.is_empty() {
+        tracing::info!(
+            "[IMAGE] [MISS] {} tmpl={:?} roi=({},{} {}x{}) tmpl_sz={}x{} min={:.2}",
+            op, tmpl_label, cache.xs, cache.ys, cache.roi_w, cache.roi_h, tw, th, min_conf
+        );
+        return;
+    }
+    if min_conf < 0.30 && matches[0].confidence < 0.50 {
+        let top = &matches[0];
+        tracing::info!(
+            "[IMAGE] [PROBE] {} tmpl={:?} roi=({},{} {}x{}) tmpl_sz={}x{} min={:.2} top=({},{}) conf={:.3}",
+            op, tmpl_label, cache.xs, cache.ys, cache.roi_w, cache.roi_h, tw, th, min_conf,
+            top.x, top.y, top.confidence
+        );
+        return;
+    }
+    let crop = region_cache_to_image(cache);
+    let local_matches: Vec<Match> = matches
+        .iter()
+        .map(|m| Match {
+            x: m.x - cache.xs as i32,
+            y: m.y - cache.ys as i32,
+            w: m.w,
+            h: m.h,
+            confidence: m.confidence,
+            scale: m.scale,
+        })
+        .collect();
+    let saved = save_image_debug_hit_in(
+        Path::new("Logs").join("image_debug").as_path(),
+        tmpl_label,
+        crop,
+        &local_matches,
+    );
+    let file_note = match &saved {
+        Some((seq, path, cached)) => {
+            let suffix = if *cached { " (cached)" } else { "" };
+            format!(" #{:04} file={}{}", seq, path.display(), suffix)
+        }
+        None => String::new(),
+    };
+    let top = &matches[0];
+    tracing::info!(
+        "[IMAGE] [HIT]{} {} tmpl={:?} roi=({},{} {}x{}) tmpl_sz={}x{} min={:.2} hits={} top=({},{}) conf={:.3}",
+        file_note, op, tmpl_label, cache.xs, cache.ys, cache.roi_w, cache.roi_h, tw, th, min_conf,
+        matches.len(), top.x, top.y, top.confidence
+    );
+}
+
+fn log_image_haystack_result(
+    op: &str,
+    haystack: &Image,
+    needle: &Template,
+    min_conf: f32,
+    matches: &[Match],
+) {
+    let tmpl_label = needle.name.as_deref().unwrap_or("<mem>");
+    let (tw, th) = needle.image.dimensions();
+    if matches.is_empty() {
+        tracing::info!(
+            "[IMAGE] [MISS] {} tmpl={:?} hay={}x{} tmpl_sz={}x{} min={:.2}",
+            op, tmpl_label, haystack.width(), haystack.height(), tw, th, min_conf
+        );
+        return;
+    }
+    if min_conf < 0.30 && matches[0].confidence < 0.50 {
+        let top = &matches[0];
+        tracing::info!(
+            "[IMAGE] [PROBE] {} tmpl={:?} hay={}x{} tmpl_sz={}x{} min={:.2} top=({},{}) s={:.2} conf={:.3}",
+            op, tmpl_label, haystack.width(), haystack.height(), tw, th, min_conf,
+            top.x, top.y, top.scale, top.confidence
+        );
+        return;
+    }
+    let (hw, hh) = (haystack.width() as i32, haystack.height() as i32);
+    let mut x0 = hw;
+    let mut y0 = hh;
+    let mut x1 = 0i32;
+    let mut y1 = 0i32;
+    for m in matches {
+        x0 = x0.min(m.x);
+        y0 = y0.min(m.y);
+        x1 = x1.max(m.x + m.w as i32);
+        y1 = y1.max(m.y + m.h as i32);
+    }
+    let margin = 40i32;
+    let cx0 = (x0 - margin).clamp(0, (hw - 1).max(0)) as u32;
+    let cy0 = (y0 - margin).clamp(0, (hh - 1).max(0)) as u32;
+    let cx1 = (x1 + margin).clamp(0, hw) as u32;
+    let cy1 = (y1 + margin).clamp(0, hh) as u32;
+    let cw = cx1.saturating_sub(cx0).max(1);
+    let ch = cy1.saturating_sub(cy0).max(1);
+    let crop = image::imageops::crop_imm(haystack, cx0, cy0, cw, ch).to_image();
+    let local_matches: Vec<Match> = matches
+        .iter()
+        .map(|m| Match {
+            x: m.x - cx0 as i32,
+            y: m.y - cy0 as i32,
+            w: m.w,
+            h: m.h,
+            confidence: m.confidence,
+            scale: m.scale,
+        })
+        .collect();
+    let saved = save_image_debug_hit_in(
+        Path::new("Logs").join("image_debug").as_path(),
+        tmpl_label,
+        crop,
+        &local_matches,
+    );
+    let file_note = match &saved {
+        Some((seq, path, cached)) => {
+            let suffix = if *cached { " (cached)" } else { "" };
+            format!(" #{:04} file={}{}", seq, path.display(), suffix)
+        }
+        None => String::new(),
+    };
+    let top = &matches[0];
+    tracing::info!(
+        "[IMAGE] [HIT]{} {} tmpl={:?} hay={}x{} tmpl_sz={}x{} min={:.2} hits={} top=({},{}) s={:.2} conf={:.3}",
+        file_note, op, tmpl_label, haystack.width(), haystack.height(), tw, th, min_conf,
+        matches.len(), top.x, top.y, top.scale, top.confidence
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -964,5 +1254,34 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].x, hits[0].y), (23, 21));
         assert!(hits[0].confidence > 0.99);
+    }
+
+    #[test]
+    fn image_debug_hit_saves_overlay_and_deduplicates() {
+        let crop = ImageBuf::from_pixel(40, 40, image::Rgba([30, 50, 70, 255]));
+        let matches = vec![Match {
+            x: 10,
+            y: 12,
+            w: 16,
+            h: 16,
+            confidence: 0.94,
+            scale: 1.0,
+        }];
+        let root = std::env::temp_dir().join(format!("xbemod_img_dbg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let (_, file1, cached1) =
+            save_image_debug_hit_in(&root, "builderbase/boat_to_builder.png", crop.clone(), &matches)
+                .expect("should save image hit");
+        assert!(!cached1);
+        assert!(file1.exists());
+
+        let (_, file2, cached2) =
+            save_image_debug_hit_in(&root, "builderbase/boat_to_builder.png", crop, &matches)
+                .expect("should deduplicate");
+        assert!(cached2);
+        assert_eq!(file1, file2);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

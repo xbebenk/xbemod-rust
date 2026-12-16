@@ -1225,7 +1225,7 @@ async fn try_cast_one_mid_battle_spell(
 ) -> Result<Option<SpellGroup>> {
     let bounds = bot.attack_roi.deploy_bounds;
     let center = diamond_center(ctx.diamond);
-    let save_debug = bot.config.advanced.debug_images;
+    let save_debug = xbemod_common::save_debug_images(bot.config.advanced.debug_images);
     let min_bars = if ctx.initial_troops <= 12 { 1 } else { 2 };
     let same_group_cd = Duration::from_millis(1800);
     let group_ok = |grp: SpellGroup| !blocked_groups.contains(&grp) && ctx.group_ready(grp, same_group_cd);

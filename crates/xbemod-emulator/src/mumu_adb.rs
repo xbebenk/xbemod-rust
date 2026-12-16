@@ -137,6 +137,9 @@ impl MuMuAdbControl {
 #[async_trait]
 impl EmulatorControl for MuMuAdbControl {
     async fn tap(&self, x: i32, y: i32) -> anyhow::Result<()> {
+        if xbemod_common::debug_flags().is_click() {
+            tracing::info!("[CLICK] tap ({}, {})", x, y);
+        }
         let use_legacy = self.touch_backend == TouchBackend::LegacyAdb
             || self.minitouch_fallback_legacy.load(Ordering::Relaxed);
         if use_legacy {
@@ -167,6 +170,9 @@ impl EmulatorControl for MuMuAdbControl {
         y2: i32,
         duration_ms: u32,
     ) -> anyhow::Result<()> {
+        if xbemod_common::debug_flags().is_click() {
+            tracing::info!("[CLICK] swipe ({}, {}) -> ({}, {}) dur={}ms", x1, y1, x2, y2, duration_ms);
+        }
         let use_legacy = self.touch_backend == TouchBackend::LegacyAdb
             || self.minitouch_fallback_legacy.load(Ordering::Relaxed);
         if use_legacy {
@@ -202,6 +208,9 @@ impl EmulatorControl for MuMuAdbControl {
     }
 
     async fn zoom_out(&self, fine: bool) -> anyhow::Result<()> {
+        if xbemod_common::debug_flags().is_click() {
+            tracing::info!("[CLICK] zoom_out (fine={})", fine);
+        }
         if self.bs_target.is_some() {
             return self.minitouch.pinch_zoom_out(fine).await;
         }
@@ -230,6 +239,9 @@ impl EmulatorControl for MuMuAdbControl {
     }
 
     async fn zoom_in(&self, fine: bool) -> anyhow::Result<()> {
+        if xbemod_common::debug_flags().is_click() {
+            tracing::info!("[CLICK] zoom_in (fine={})", fine);
+        }
         self.minitouch.pinch_zoom_in(fine).await
     }
 
@@ -240,6 +252,9 @@ impl EmulatorControl for MuMuAdbControl {
     }
 
     async fn key_event(&self, keycode: i32) -> anyhow::Result<()> {
+        if xbemod_common::debug_flags().is_click() {
+            tracing::info!("[CLICK] key_event code={}", keycode);
+        }
         self.adb_shell(&format!("input keyevent {}", keycode)).await?;
         Ok(())
     }
