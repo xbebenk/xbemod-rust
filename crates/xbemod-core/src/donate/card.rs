@@ -11,20 +11,26 @@ const SIEGES_DIR: &str = "assets/templates/donate/sieges";
 const REQUESTED_DIR: &str = "assets/templates/donate/requested";
 
 pub const KNOWN_DONATE_TROOPS: &[&str] = &[
-    "AppWard", "Arch", "BabyD", "Ball", "Barb", "Bowl", "Drag", "Druid", "EDrag", "ETitan",
-    "Furn", "Giant", "Gobl", "Gole", "Heal", "Hogs", "Hunt", "IceG", "Lava", "Mine", "Mini",
-    "Pekk", "RBall", "RDrag", "RootR", "SArch", "SBabyD", "SBarb", "SBowl", "SDrag", "SGiant",
-    "SGobl", "SHogs", "Slava", "Smine", "SMini", "SValk", "SWall", "SWitc", "SWiza", "Valk",
-    "Wall", "Witc", "Wiza", "Yeti",
+    "ApprenticeWarden", "Archer", "BabyDragon", "Balloon", "Barbarian", "Bowler", "Dragon",
+    "DragonRider", "Druid", "ElectroDragon", "ElectroTitan", "Furnace", "Giant", "Goblin",
+    "Golem", "Headhunter", "Healer", "HogRider", "IceGolem", "IceHound", "InfernoDragon",
+    "LavaHound", "MeteorGolem", "Miner", "Minion", "Pekka", "RocketBalloon", "RootRider",
+    "SneakyGoblin", "SuperArcher", "SuperBarbarian", "SuperBowler", "SuperDragon", "SuperGiant",
+    "SuperHogRider", "SuperMiner", "SuperMinion", "SuperValkyrie", "SuperWallBreaker",
+    "SuperWitch", "SuperWizard", "SuperYeti", "Thrower", "Valkyrie", "WallBreaker", "Witch",
+    "Wizard", "Yeti",
 ];
 
 pub const KNOWN_DONATE_SPELLS: &[&str] = &[
-    "BSpell", "CSpell", "EQSpell", "FSpell", "HaSpell", "HSpell", "ISpell", "JSpell", "LSpell",
-    "OSpell", "PSpell", "RevSpell", "RSpell", "SkSpell", "TotSpell",
+    "AngrySpell", "BatSpell", "CloneSpell", "EarthquakeSpell", "FreezeSpell", "HasteSpell",
+    "HealSpell", "IceBlockSpell", "InvisibilitySpell", "JumpSpell", "LightningSpell",
+    "OverGrowthSpell", "PoisonSpell", "RageSpell", "RecallSpell", "ReviveSpell", "SkeletonSpell",
+    "TotemSpell",
 ];
 
 pub const KNOWN_DONATE_SIEGES: &[&str] = &[
-    "BattleB", "BattleD", "FlameF", "LogL", "SiegeB", "StoneS", "TroopL", "WallW",
+    "BattleBlimp", "BattleDrill", "FlameFlinger", "LogLauncher", "SiegeBarracks",
+    "StoneSlammer", "TroopLauncher", "WallWrecker",
 ];
 
 pub const KNOWN_EVENT_TROOPS: &[&str] = &[
@@ -33,8 +39,8 @@ pub const KNOWN_EVENT_TROOPS: &[&str] = &[
 
 const SIEGE_NAMES: &[&str] = KNOWN_DONATE_SIEGES;
 
-/// Strip trailing `+` and `_<digits>` variant suffixes (e.g. `Ball_2` -> `Ball`).
-pub fn canonical_donate_stem(stem: &str) -> &str {
+/// Strip trailing `+` and `_<digits>` variant suffixes (e.g. `Balloon_2` -> `Balloon`).
+pub fn strip_donate_variant_suffix(stem: &str) -> &str {
     let base = stem.trim_end_matches('+');
     if let Some((head, tail)) = base.rsplit_once('_') {
         if !head.is_empty() && !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
@@ -42,6 +48,89 @@ pub fn canonical_donate_stem(stem: &str) -> &str {
         }
     }
     base
+}
+
+/// Normalize shortnames (`Arch`, `LSpell`, `Ball_2`) and long names (`Archer`, `LightningSpell`)
+/// into a single canonical stem so `requested/` and `troops/spells/sieges/` always match.
+pub fn canonical_donate_stem(stem: &str) -> &str {
+    let base = strip_donate_variant_suffix(stem);
+    match base.to_ascii_lowercase().as_str() {
+        "appward" | "apprenticewarden" => "ApprenticeWarden",
+        "arch" | "archer" => "Archer",
+        "babyd" | "babydragon" => "BabyDragon",
+        "ball" | "balloon" => "Balloon",
+        "barb" | "barbarian" => "Barbarian",
+        "bowl" | "bowler" => "Bowler",
+        "drag" | "dragon" => "Dragon",
+        "druid" => "Druid",
+        "edrag" | "electrodragon" => "ElectroDragon",
+        "etitan" | "electrotitan" => "ElectroTitan",
+        "furn" | "furnace" => "Furnace",
+        "giant" => "Giant",
+        "gobl" | "goblin" => "Goblin",
+        "gole" | "golem" => "Golem",
+        "heal" | "healer" => "Healer",
+        "hogs" | "hogrider" => "HogRider",
+        "hunt" | "headhunter" => "Headhunter",
+        "iceg" | "icegolem" => "IceGolem",
+        "lava" | "lavahound" => "LavaHound",
+        "meteorgolem" => "MeteorGolem",
+        "mine" | "miner" => "Miner",
+        "mini" | "minion" => "Minion",
+        "pekk" | "pekka" => "Pekka",
+        "rball" | "rocketballoon" => "RocketBalloon",
+        "rdrag" | "dragr" | "dragonrider" => "DragonRider",
+        "rootr" | "rootrider" => "RootRider",
+        "sarch" | "superarcher" => "SuperArcher",
+        "sbabyd" | "infernodragon" => "InfernoDragon",
+        "sbarb" | "superbarbarian" => "SuperBarbarian",
+        "sbowl" | "superbowler" => "SuperBowler",
+        "sdrag" | "superdragon" => "SuperDragon",
+        "sgiant" | "supergiant" => "SuperGiant",
+        "sgobl" | "sneakygoblin" => "SneakyGoblin",
+        "shogs" | "superhogrider" => "SuperHogRider",
+        "slava" | "icehound" => "IceHound",
+        "smine" | "superminer" => "SuperMiner",
+        "smini" | "superminion" => "SuperMinion",
+        "svalk" | "supervalkyrie" => "SuperValkyrie",
+        "swall" | "superwallbreaker" => "SuperWallBreaker",
+        "switc" | "superwitch" => "SuperWitch",
+        "swiza" | "superwizard" => "SuperWizard",
+        "superyeti" => "SuperYeti",
+        "thrower" => "Thrower",
+        "valk" | "valkyrie" => "Valkyrie",
+        "wall" | "wallbreaker" => "WallBreaker",
+        "witc" | "witch" => "Witch",
+        "wiza" | "wizard" => "Wizard",
+        "yeti" => "Yeti",
+        "angryspell" => "AngrySpell",
+        "bspell" | "batspell" => "BatSpell",
+        "cspell" | "clonespell" => "CloneSpell",
+        "eqspell" | "espell" | "earthquakespell" => "EarthquakeSpell",
+        "fspell" | "freezespell" => "FreezeSpell",
+        "haspell" | "hastespell" => "HasteSpell",
+        "hspell" | "healspell" => "HealSpell",
+        "iceblockspell" => "IceBlockSpell",
+        "ispell" | "invisibilityspell" => "InvisibilitySpell",
+        "jspell" | "jumpspell" => "JumpSpell",
+        "lspell" | "lightningspell" => "LightningSpell",
+        "ospell" | "overgrowthspell" => "OverGrowthSpell",
+        "pspell" | "poisonspell" => "PoisonSpell",
+        "revspell" | "revivespell" => "ReviveSpell",
+        "rspell" | "ragespell" => "RageSpell",
+        "recallspell" => "RecallSpell",
+        "skspell" | "skeletonspell" => "SkeletonSpell",
+        "totspell" | "totemspell" => "TotemSpell",
+        "battleb" | "battleblimp" => "BattleBlimp",
+        "battled" | "battledrill" => "BattleDrill",
+        "flamef" | "flameflinger" => "FlameFlinger",
+        "logl" | "loglauncher" => "LogLauncher",
+        "siegeb" | "siegebarracks" => "SiegeBarracks",
+        "stones" | "stoneslammer" => "StoneSlammer",
+        "troopl" | "trooplauncher" => "TroopLauncher",
+        "wallw" | "wallwrecker" => "WallWrecker",
+        _ => base,
+    }
 }
 
 pub fn is_siege_stem(stem: &str) -> bool {
@@ -858,20 +947,20 @@ pub fn audit_donate_templates() -> DonateAuditReport {
     }
 
     for &k in KNOWN_DONATE_TROOPS {
-        if !troop_stems.iter().any(|s| s.eq_ignore_ascii_case(k)) {
+        if !troop_stems.iter().any(|s| canonical_donate_stem(s).eq_ignore_ascii_case(k)) {
             warnings.push(format!("donate/troops/{}.png belum ada", k));
         }
-        if !req_stems.iter().any(|s| s.eq_ignore_ascii_case(k)) {
+        if !req_stems.iter().any(|s| canonical_donate_stem(s).eq_ignore_ascii_case(k)) {
             warnings.push(format!("donate/requested/{}.png belum ada", k));
         }
     }
     for &k in KNOWN_DONATE_SPELLS {
-        if !spell_stems.iter().any(|s| s.eq_ignore_ascii_case(k)) {
+        if !spell_stems.iter().any(|s| canonical_donate_stem(s).eq_ignore_ascii_case(k)) {
             warnings.push(format!("donate/spells/{}.png belum ada", k));
         }
     }
     for &k in KNOWN_DONATE_SIEGES {
-        if !siege_stems.iter().any(|s| s.eq_ignore_ascii_case(k)) {
+        if !siege_stems.iter().any(|s| canonical_donate_stem(s).eq_ignore_ascii_case(k)) {
             warnings.push(format!("donate/sieges/{}.png belum ada", k));
         }
     }
@@ -952,6 +1041,16 @@ mod tests {
             plan.record_click("Giant", false);
         }
         assert!(plan.all_requested_done());
+    }
+
+    #[test]
+    fn canonical_donate_stem_normalizes_short_and_long_names() {
+        assert_eq!(canonical_donate_stem("SBarb"), "SuperBarbarian");
+        assert_eq!(canonical_donate_stem("SuperBarbarian"), "SuperBarbarian");
+        assert_eq!(canonical_donate_stem("OSpell"), "OverGrowthSpell");
+        assert_eq!(canonical_donate_stem("BattleD"), "BattleDrill");
+        assert_eq!(canonical_donate_stem("Ball_2"), "Balloon");
+        assert_eq!(canonical_donate_stem("Balloon_2+"), "Balloon");
     }
 
     #[test]
