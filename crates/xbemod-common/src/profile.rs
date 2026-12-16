@@ -125,7 +125,6 @@ pub fn list_profiles(base: impl AsRef<Path>) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     #[test]
     fn list_profiles_empty_when_missing() {

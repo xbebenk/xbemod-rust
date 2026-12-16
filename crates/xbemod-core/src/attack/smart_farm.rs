@@ -1,7 +1,7 @@
 //! SmartFarm deployment (collector-side scoring, inner/outer diamond, tank-first waves)
 //! and live battle monitor.
 
-use crate::attack::bar::{merge_post_event_bar, refresh_remaining_bar, sync_hero_positions};
+use crate::attack::bar::{merge_post_event_bar, sync_hero_positions};
 use crate::attack::models::{AttackBar, AttackSummary, LootInfo, UnitKind};
 use crate::attack::roi::AttackRoiConfig;
 use crate::attack::search::{

@@ -1,4 +1,4 @@
-﻿//! Launch, boot-wait, ADB connect/verify, and shutdown for a MuMu instance.
+//! Launch, boot-wait, ADB connect/verify, and shutdown for a MuMu instance.
 
 use crate::detect::{get_adb_serial, list_mumu_instances};
 use crate::mumu_adb::MuMuAdbControl;
@@ -258,15 +258,21 @@ pub async fn verify_adb_ready(
                             .arg("pm path android")
                             .output()
                             .await;
-                        if let Ok(pm) = pm_out {
-                            let pm_txt = String::from_utf8_lossy(&pm.stdout);
-                            if pm.status.success() && pm_txt.contains("package:") {
-                                return Ok(());
+                        match pm_out {
+                            Ok(pm) => {
+                                let pm_txt = String::from_utf8_lossy(&pm.stdout);
+                                if pm.status.success() && pm_txt.contains("package:") {
+                                    return Ok(());
+                                }
+                                last_err = format!("package manager not ready: {:?}", pm_txt.trim());
                             }
-                            last_err = format!("package manager not ready: {:?}", pm_txt.trim());
+                            Err(e) => {
+                                last_err = format!("adb shell pm error: {}", e);
+                            }
                         }
+                    } else {
+                        last_err = format!("sys.boot_completed={:?}", val);
                     }
-                    last_err = format!("sys.boot_completed={:?}", val);
                 }
                 Ok(out) => {
                     last_err = format!(

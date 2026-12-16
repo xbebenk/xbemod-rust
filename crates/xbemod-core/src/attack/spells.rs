@@ -803,6 +803,7 @@ fn is_in_attack_corridor_with_limits(
     is_in_attack_corridor_range(pt, diamond, sides, bounds, 0.05, max_t, max_perp)
 }
 
+#[cfg(test)]
 fn is_in_attack_corridor(
     pt: (i32, i32),
     diamond: (i32, i32, i32, i32),

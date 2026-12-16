@@ -331,6 +331,7 @@ pub fn is_slot_active(screen: &Image, hit: &Match, tmpl: &Template) -> bool {
     true
 }
 
+#[allow(dead_code)]
 fn find_first_category_match<'a>(
     screen: &Image,
     items: &'a [(String, Vec<Template>)],

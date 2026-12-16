@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use crate::{Image, ImageBuf};
-use xbemod_common::{Result, XbeModError};
+use xbemod_common::Result;
 
 /// Result of a single template match.
 #[derive(Debug, Clone)]

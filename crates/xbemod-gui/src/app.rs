@@ -437,7 +437,7 @@ impl ConfigApp {
             .map(|p| p.name.clone())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| config.general.profile_name.clone());
-        let prefs_dir_input = Self::default_prefs_dir(&profiles_dir, &active_name)
+        let _prefs_dir_input = Self::default_prefs_dir(&profiles_dir, &active_name)
             .to_string_lossy()
             .to_string();
         let log_show_debug = config.general.debug_log;
@@ -780,6 +780,7 @@ impl ConfigApp {
         list_profiles(&self.profiles_dir).unwrap_or_default()
     }
 
+    #[allow(dead_code)]
     fn set_debug_log_enabled(&mut self, enabled: bool) {
         self.log_show_debug = enabled;
         self.config.general.debug_log = enabled;
@@ -850,6 +851,7 @@ impl ConfigApp {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn card(
         &mut self,
         ui: &mut egui::Ui,

@@ -19,7 +19,7 @@ use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, Env
 use xbemod_common::{list_profiles, Profile};
 use xbemod_core::village::collect_resources;
 use xbemod_core::village::objects::{
-    audit_scenery_templates, check_scenery_calibration, find_stone, find_stone_with_scope,
+    audit_scenery_templates, check_scenery_calibration, find_stone_with_scope,
     find_tree,
 };
 use xbemod_core::village::report::{run_village_report, VillageConfig};

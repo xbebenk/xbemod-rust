@@ -468,7 +468,7 @@ fn is_bb_attack_page(
 }
 
 fn safe_bb_point(pt: (i32, i32), bounds: (i32, i32, i32, i32)) -> (i32, i32) {
-    let mut x = pt.0.clamp(bounds.0, bounds.1);
+    let x = pt.0.clamp(bounds.0, bounds.1);
     let mut y = pt.1.clamp(bounds.2, bounds.3);
     // Avoid the purple Boost Heroes button around (155..335, 535..595) during scouting.
     if (155..=335).contains(&x) && (535..=595).contains(&y) {

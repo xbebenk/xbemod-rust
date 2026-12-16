@@ -138,9 +138,6 @@ fn digits(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
-fn read_number(ocr: &SymbolOcr, img: &Image, r: Region, font: &str, invert: bool) -> u64 {
-    read_number_chars(ocr, img, r, font, invert).0
-}
 
 fn read_number_chars(
     ocr: &SymbolOcr,

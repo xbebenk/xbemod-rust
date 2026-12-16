@@ -2225,7 +2225,7 @@ pub fn is_battle_card_choice(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScr
 
 /// Detect whether card `rect` shows a red `"Full!"` ribbon at its top-left corner.
 fn is_battle_card_full(img: &Image, rect: Rect, victory_variant: bool) -> bool {
-    let (rx, ry, _, _) = rect;
+    let (rx, _ry, _, _) = rect;
     let (iw, ih) = img.dimensions();
     let x0 = (rx - 20).max(0) as u32;
     let x1 = (rx + 90).min(iw as i32).max(0) as u32;

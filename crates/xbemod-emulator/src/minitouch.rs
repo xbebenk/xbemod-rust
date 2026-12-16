@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 /// Default on-device path for the minitouch binary.
 pub const MINITOUCH_REMOTE_PATH: &str = "/data/local/tmp/minitouch";
 /// Default on-device directory for script files.
+#[allow(dead_code)]
 pub const MINITOUCH_REMOTE_DIR: &str = "/data/local/tmp";
 /// Default local path to minitouch binary.
 pub const DEFAULT_LOCAL_MINITOUCH: &str = "tools/minitouch/minitouch";
@@ -77,6 +78,7 @@ pub fn build_drag_script_for_swipe(
     s
 }
 
+#[allow(dead_code)]
 pub fn build_drag_script_with_delay(
     sx: i32,
     sy: i32,
@@ -90,6 +92,7 @@ pub fn build_drag_script_with_delay(
 }
 
 /// Bangun script drag single-finger dengan stop delay standar MyBot (1000 ms).
+#[allow(dead_code)]
 #[inline]
 pub fn build_drag_script(sx: i32, sy: i32, ex: i32, ey: i32) -> String {
     build_drag_script_with_delay(sx, sy, ex, ey, 1000)
@@ -161,6 +164,7 @@ pub async fn push_binary(adb: &Path, serial: &str, local_bin: &Path) -> Result<(
 }
 
 /// Push a script file to the device and run minitouch with `-i -f`.
+#[allow(dead_code)]
 pub async fn run_script(
     adb: &Path,
     serial: &str,

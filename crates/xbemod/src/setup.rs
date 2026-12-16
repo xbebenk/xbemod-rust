@@ -11,6 +11,7 @@ use xbemod_emulator::{
 use xbemod_vision::{Image, SymbolOcr};
 
 /// OCR font paths.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct OcrFonts {
     pub coc_ms: PathBuf,
@@ -19,6 +20,7 @@ pub struct OcrFonts {
     pub coc_upgrademenu_cost: PathBuf,
 }
 
+#[allow(dead_code)]
 impl OcrFonts {
     pub fn default() -> Self {
         let base = PathBuf::from("assets").join("ocr_symbols");

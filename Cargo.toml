@@ -16,9 +16,6 @@ default-members = ["crates/xbemod"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
-repository = "https://github.com/xbebenk/xbemod-rust"
-authors = ["xbebenk"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -31,12 +28,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 image = "0.25"
-imageproc = "0.24"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 egui = "0.28"
 eframe = "0.28"
-directories = "5"
 
 [profile.release]
 lto = true

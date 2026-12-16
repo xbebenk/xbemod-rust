@@ -6,7 +6,6 @@ use std::path::Path;
 use xbemod_vision::{Image, ImageBuf, Match, SymbolOcr, Template, TemplateMatcher};
 
 pub const COC_DONATE_FONT: &str = "coc-donate";
-const TROOPS_DIR: &str = "assets/templates/donate/troops";
 const SPELLS_DIR: &str = "assets/templates/donate/spells";
 const SIEGES_DIR: &str = "assets/templates/donate/sieges";
 const REQUESTED_DIR: &str = "assets/templates/donate/requested";

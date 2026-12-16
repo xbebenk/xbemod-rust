@@ -30,6 +30,7 @@ impl InstanceManager {
 }
 
 pub struct InstanceLock {
+    #[allow(dead_code)]
     pipe_name: String,
 }
 

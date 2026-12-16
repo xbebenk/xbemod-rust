@@ -5,9 +5,7 @@ description = "Convert listSymbols_xxx/ PNG folders into embedded FontSymbols as
 edition.workspace = true
 
 [dependencies]
-serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 image = { workspace = true }
