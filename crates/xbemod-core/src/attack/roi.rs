@@ -229,7 +229,7 @@ impl Default for AttackRoiConfig {
 
             // TODO: calibrate Win Bonus OCR regions (x, y, w, h) on ReturnHome Victory 1080x760
             win_bonus_gold: (820, 375, 105, 22),
-            win_bonus_elixir: (820, 375, 105, 22),
+            win_bonus_elixir: (820, 412, 105, 22),
             win_bonus_dark: (845, 450, 77, 22),
             win_bonus_font: "coc-winbonus".to_string(),
             win_bonus_invert: false,

@@ -586,9 +586,22 @@ pub fn refresh_remaining_bar(
     ocr: &SymbolOcr,
     roi: &AttackRoiConfig,
 ) {
+    refresh_remaining_bar_with_troop_rescan(screen, bar, ocr, roi, false);
+}
+
+/// Like [`refresh_remaining_bar`], but when `rescan_zero_troops` is `true`, still checks
+/// active `Troop` slots whose `amount` was decremented to `0` so leftover troops that missed
+/// a red-zone/lagged tap can be detected and swept immediately after the main wave.
+pub fn refresh_remaining_bar_with_troop_rescan(
+    screen: &Image,
+    bar: &mut AttackBar,
+    ocr: &SymbolOcr,
+    roi: &AttackRoiConfig,
+    rescan_zero_troops: bool,
+) {
     let analyzer = ColorAnalyzer::new();
     for slot in &mut bar.slots {
-        if slot.amount == 0 {
+        if slot.amount == 0 && !(rescan_zero_troops && slot.kind == UnitKind::Troop) {
             continue;
         }
         let Some((hx, hy, expected_color)) = slot.header_pixel else {
@@ -614,7 +627,7 @@ pub fn refresh_remaining_bar(
                 slot.amount = 0;
             } else {
                 let rem = ocr_slot_amount(screen, ocr, r, &roi.bar_font, None);
-                if rem > 0 && rem <= slot.amount {
+                if rem > 0 && (slot.amount == 0 || rem <= slot.amount) {
                     slot.amount = rem;
                 }
             }

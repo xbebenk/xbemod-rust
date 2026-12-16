@@ -1256,7 +1256,7 @@ pub(crate) async fn sweep_leftover_troops(
 
         {
             let ocr = bot.auto_upgrade_ocr.borrow();
-            refresh_remaining_bar(&img, bar, &ocr, &bot.attack_roi);
+            crate::attack::bar::refresh_remaining_bar_with_troop_rescan(&img, bar, &ocr, &bot.attack_roi, true);
         }
 
         let leftover_indices: Vec<usize> = bar
@@ -1290,6 +1290,7 @@ pub(crate) async fn sweep_leftover_troops(
                     None,
                 )
                 .await?;
+                bar.slots[idx].amount = bar.slots[idx].amount.saturating_sub(n);
                 total += n;
                 sleep_control(Duration::from_millis(120)).await?;
             }
@@ -1755,7 +1756,7 @@ pub(crate) async fn monitor_battle_with_spells(
 
                 let (rem_units, cur_loot, cur_pct) = {
                     let ocr = bot.auto_upgrade_ocr.borrow();
-                    refresh_remaining_bar(&img, bar, &ocr, &bot.attack_roi);
+            crate::attack::bar::refresh_remaining_bar_with_troop_rescan(&img, bar, &ocr, &bot.attack_roi, true);
                     let loot_now = read_enemy_loot(&img, &ocr, &bot.attack_roi, false);
                     let pct_now = read_damage_pct(&img, &ocr, &bot.attack_roi);
                     (bar.total_remaining(), loot_now, pct_now)

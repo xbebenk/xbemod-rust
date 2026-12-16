@@ -610,6 +610,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "battle_card_choice", roi: (280, 90, 60, 60) },
     ScreenTemplateSpec { stage_key: "battle_card_choice_victory", roi: (615, 175, 60, 60) }, 
     ScreenTemplateSpec { stage_key: "attack_page", roi: (0, 580, 80, 60) }, //done
+    ScreenTemplateSpec { stage_key: "attack_page_surrender", roi: (0, 580, 80, 60) },
     ScreenTemplateSpec { stage_key: "return_home", roi: (450, 600, 200, 100) }, //done
     ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "post_defense", roi: (20, 635, 80, 80) },
@@ -848,13 +849,29 @@ fn verify_optional_stage_template(img: &Image, cfg: &CoCScreenConfig, stage_key:
     if !cfg.use_screen_templates {
         return true;
     }
-    let Some(tmpl) = loaded_screen_templates().get(stage_key) else {
+    let templates = loaded_screen_templates();
+    let Some(tmpl) = templates.get(stage_key) else {
         return true;
     };
     let Some(roi) = screen_template_roi(stage_key) else {
         return true;
     };
-    verify_template_in_rect(img, tmpl, roi, cfg.screen_template_confidence, stage_key)
+    if verify_template_in_rect(img, tmpl, roi, cfg.screen_template_confidence, stage_key) {
+        return true;
+    }
+    if stage_key == "attack_page" {
+        if let Some(surrender_tmpl) = templates.get("attack_page_surrender") {
+            let surrender_roi = screen_template_roi("attack_page_surrender").unwrap_or(roi);
+            return verify_template_in_rect(
+                img,
+                surrender_tmpl,
+                surrender_roi,
+                cfg.screen_template_confidence,
+                "attack_page_surrender",
+            );
+        }
+    }
+    false
 }
 
 #[inline]
