@@ -358,6 +358,7 @@ pub struct ConfigApp {
     pub vision_donate_status: String,
     pub vision_scenery: String,
     pub vision_all_sceneries: bool,
+    pub vision_category: usize,
     vision_pending: bool,
     vision_control: Option<Arc<Mutex<RunState>>>,
     vision_rx: Option<std::sync::mpsc::Receiver<VisionTaskOutcome>>,
@@ -554,6 +555,7 @@ impl ConfigApp {
             vision_donate_status: String::new(),
             vision_scenery: String::new(),
             vision_all_sceneries: true,
+            vision_category: 0,
             vision_pending: false,
             vision_control: None,
             vision_rx: None,
@@ -1390,6 +1392,118 @@ impl ConfigApp {
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
+        }
+
+        let dbg = xbemod_common::debug_flags();
+        let active_cnt = [dbg.is_image(), dbg.is_pixel(), dbg.is_ocr(), dbg.is_click()]
+            .into_iter()
+            .filter(|&b| b)
+            .count();
+        let dbg_label = if active_cnt > 0 {
+            format!("{}  Debug ({})", icons::BUG, active_cnt)
+        } else {
+            format!("{}  Debug", icons::BUG)
+        };
+        ui.scope(|ui| {
+            if active_cnt > 0 {
+                let st = &mut ui.style_mut().visuals.widgets;
+                st.inactive.bg_fill = ACCENT.linear_multiply(0.28);
+                st.inactive.bg_stroke = Stroke::new(1.0_f32, WARNING);
+                st.inactive.fg_stroke = Stroke::new(1.0_f32, WARNING);
+                st.hovered.bg_fill = ACCENT.linear_multiply(0.45);
+                st.hovered.bg_stroke = Stroke::new(1.0_f32, WARNING);
+            }
+            ui.menu_button(dbg_label, |ui| {
+                ui.set_min_width(250.0);
+                self.render_debug_popover_menu(ui);
+            })
+            .response
+            .on_hover_text("Granular debug toggles (Image / Pixel / OCR / Click) — aktif real-time di live bot & Vision Tester");
+        });
+    }
+
+    fn open_logs_subdir(&self, sub: Option<&str>) {
+        let dir = match sub {
+            Some(s) => PathBuf::from("Logs").join(s),
+            None => PathBuf::from("Logs"),
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+        }
+    }
+
+    fn clear_logs_subdir(&mut self, sub: &str, label: &str) {
+        let dir = PathBuf::from("Logs").join(sub);
+        if dir.exists() {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => self.add_log("INFO", &format!("{}: Logs/{} dibersihkan.", label, sub)),
+                Err(e) => self.add_log("WARN", &format!("{}: gagal hapus Logs/{}: {}", label, sub, e)),
+            }
+        } else {
+            self.add_log("INFO", &format!("{}: Logs/{} sudah kosong.", label, sub));
+        }
+    }
+
+    fn render_debug_popover_menu(&mut self, ui: &mut egui::Ui) {
+        let dbg = xbemod_common::debug_flags();
+        let img_on = dbg.is_image();
+        let px_on = dbg.is_pixel();
+        let ocr_on = dbg.is_ocr();
+        let clk_on = dbg.is_click();
+
+        ui.label(
+            RichText::new("Live & Vision Debug Toggles")
+                .size(12.0)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if widgets::subtab_pill(ui, "", "Image", img_on).clicked() {
+                dbg.set_image(!img_on);
+            }
+            if widgets::subtab_pill(ui, "", "Pixel", px_on).clicked() {
+                dbg.set_pixel(!px_on);
+            }
+            if widgets::subtab_pill(ui, "", "OCR", ocr_on).clicked() {
+                dbg.set_ocr(!ocr_on);
+            }
+            if widgets::subtab_pill(ui, "", "Click", clk_on).clicked() {
+                dbg.set_click(!clk_on);
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if widgets::subtab_pill(ui, "", "All", img_on && px_on && ocr_on && clk_on).clicked() {
+                dbg.set_all(true);
+            }
+            if widgets::subtab_pill(ui, "", "Off", !dbg.any()).clicked() {
+                dbg.set_all(false);
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("OCR:").size(11.5).color(TEXT_MUTED));
+            if ui.button(format!("{} Open", icons::FOLDER_OPEN)).clicked() {
+                self.open_logs_subdir(Some("ocr_debug"));
+            }
+            if ui.button(RichText::new(format!("{} Clear", icons::TRASH)).color(DANGER)).clicked() {
+                self.clear_logs_subdir("ocr_debug", "OCR Debug");
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Image:").size(11.5).color(TEXT_MUTED));
+            if ui.button(format!("{} Open", icons::FOLDER_OPEN)).clicked() {
+                self.open_logs_subdir(Some("image_debug"));
+            }
+            if ui.button(RichText::new(format!("{} Clear", icons::TRASH)).color(DANGER)).clicked() {
+                self.clear_logs_subdir("image_debug", "Image Debug");
+            }
+        });
+        if ui.button(format!("{}  Open Logs/", icons::FOLDER_OPEN)).clicked() {
+            self.open_logs_subdir(None);
         }
     }
 
@@ -2513,125 +2627,132 @@ impl ConfigApp {
             });
             ui.add_space(6.0);
         }
-        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-            self.card_with_icon(
-                ui,
-                icons::BUG,
-                "Granular Debug Toggles",
-                Some("Filter log & debug overlay secara spesifik saat live bot maupun Vision Tester"),
-                |s, ui| {
-                    let dbg = xbemod_common::debug_flags();
-                    let img_on = dbg.is_image();
-                    let px_on = dbg.is_pixel();
-                    let ocr_on = dbg.is_ocr();
-                    let clk_on = dbg.is_click();
+        // Sticky Debug Bar + Category Filter (tetap terlihat di atas saat ScrollArea di-scroll)
+        egui::Frame::none()
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .rounding(Rounding::same(10.0))
+            .inner_margin(Margin::symmetric(12.0, 8.0))
+            .show(ui, |ui| {
+                let dbg = xbemod_common::debug_flags();
+                let img_on = dbg.is_image();
+                let px_on = dbg.is_pixel();
+                let ocr_on = dbg.is_ocr();
+                let clk_on = dbg.is_click();
+                let active_cnt = [img_on, px_on, ocr_on, clk_on]
+                    .into_iter()
+                    .filter(|&b| b)
+                    .count();
 
-                    ui.horizontal_wrapped(|ui| {
-                        if widgets::subtab_pill(ui, "", "Image", img_on).clicked() {
-                            dbg.set_image(!img_on);
-                        }
-                        if widgets::subtab_pill(ui, "", "Pixel", px_on).clicked() {
-                            dbg.set_pixel(!px_on);
-                        }
-                        if widgets::subtab_pill(ui, "", "OCR", ocr_on).clicked() {
-                            dbg.set_ocr(!ocr_on);
-                        }
-                        if widgets::subtab_pill(ui, "", "Click", clk_on).clicked() {
-                            dbg.set_click(!clk_on);
-                        }
-                        ui.separator();
-                        if widgets::subtab_pill(ui, "", "All", img_on && px_on && ocr_on && clk_on)
-                            .clicked()
-                        {
-                            dbg.set_all(true);
-                        }
-                        if widgets::subtab_pill(ui, "", "Off", !dbg.any()).clicked() {
-                            dbg.set_all(false);
-                        }
-                        ui.separator();
-                        if ui
-                            .button(format!("{}  Open OCR", icons::FOLDER_OPEN))
-                            .on_hover_text("Buka folder Logs/ocr_debug di Explorer")
-                            .clicked()
-                        {
-                            let dir = PathBuf::from("Logs").join("ocr_debug");
-                            let _ = std::fs::create_dir_all(&dir);
-                            #[cfg(windows)]
-                            {
-                                let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-                            }
-                        }
-                        if ui
-                            .button(RichText::new(format!("{}  Clear OCR", icons::TRASH)).color(DANGER))
-                            .on_hover_text("Hapus isi Logs/ocr_debug sebelum run live/test baru")
-                            .clicked()
-                        {
-                            let dir = PathBuf::from("Logs").join("ocr_debug");
-                            if dir.exists() {
-                                match std::fs::remove_dir_all(&dir) {
-                                    Ok(()) => {
-                                        s.add_log("INFO", "OCR Debug: Logs/ocr_debug dibersihkan.");
-                                    }
-                                    Err(e) => {
-                                        s.add_log("WARN", &format!("OCR Debug: gagal hapus Logs/ocr_debug: {}", e));
-                                    }
-                                }
-                            } else {
-                                s.add_log("INFO", "OCR Debug: Logs/ocr_debug sudah kosong.");
-                            }
-                        }
-                        if ui
-                            .button(format!("{}  Open Image", icons::FOLDER_OPEN))
-                            .on_hover_text("Buka folder Logs/image_debug di Explorer")
-                            .clicked()
-                        {
-                            let dir = PathBuf::from("Logs").join("image_debug");
-                            let _ = std::fs::create_dir_all(&dir);
-                            #[cfg(windows)]
-                            {
-                                let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-                            }
-                        }
-                        if ui
-                            .button(RichText::new(format!("{}  Clear Image", icons::TRASH)).color(DANGER))
-                            .on_hover_text("Hapus isi Logs/image_debug sebelum run live/test baru")
-                            .clicked()
-                        {
-                            let dir = PathBuf::from("Logs").join("image_debug");
-                            if dir.exists() {
-                                match std::fs::remove_dir_all(&dir) {
-                                    Ok(()) => {
-                                        s.add_log("INFO", "Image Debug: Logs/image_debug dibersihkan.");
-                                    }
-                                    Err(e) => {
-                                        s.add_log("WARN", &format!("Image Debug: gagal hapus Logs/image_debug: {}", e));
-                                    }
-                                }
-                            } else {
-                                s.add_log("INFO", "Image Debug: Logs/image_debug sudah kosong.");
-                            }
-                        }
-                    });
-                    if img_on {
-                        ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(icons::BUG).color(if active_cnt > 0 { WARNING } else { ACCENT }));
+                    if widgets::subtab_pill(ui, "", "Image", img_on).clicked() {
+                        dbg.set_image(!img_on);
+                    }
+                    if widgets::subtab_pill(ui, "", "Pixel", px_on).clicked() {
+                        dbg.set_pixel(!px_on);
+                    }
+                    if widgets::subtab_pill(ui, "", "OCR", ocr_on).clicked() {
+                        dbg.set_ocr(!ocr_on);
+                    }
+                    if widgets::subtab_pill(ui, "", "Click", clk_on).clicked() {
+                        dbg.set_click(!clk_on);
+                    }
+                    ui.separator();
+                    if widgets::subtab_pill(ui, "", "All", img_on && px_on && ocr_on && clk_on).clicked() {
+                        dbg.set_all(true);
+                    }
+                    if widgets::subtab_pill(ui, "", "Off", !dbg.any()).clicked() {
+                        dbg.set_all(false);
+                    }
+                    if active_cnt > 0 {
                         ui.label(
-                            RichText::new("Image Debug ON: hit template tersimpan di Logs/image_debug/<template>/ + overlay modul di Logs/vision_debug/, Logs/attack_crops/, & Logs/village_crops/")
+                            RichText::new(format!("{} active", active_cnt))
                                 .size(11.5)
-                                .color(ACCENT),
+                                .strong()
+                                .color(WARNING),
                         );
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("OCR:").size(11.5).color(TEXT_MUTED));
+                    if ui
+                        .button(format!("{} Open", icons::FOLDER_OPEN))
+                        .on_hover_text("Buka Logs/ocr_debug")
+                        .clicked()
+                    {
+                        self.open_logs_subdir(Some("ocr_debug"));
+                    }
+                    if ui
+                        .button(RichText::new(format!("{} Clear", icons::TRASH)).color(DANGER))
+                        .on_hover_text("Hapus isi Logs/ocr_debug")
+                        .clicked()
+                    {
+                        self.clear_logs_subdir("ocr_debug", "OCR Debug");
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Image:").size(11.5).color(TEXT_MUTED));
+                    if ui
+                        .button(format!("{} Open", icons::FOLDER_OPEN))
+                        .on_hover_text("Buka Logs/image_debug")
+                        .clicked()
+                    {
+                        self.open_logs_subdir(Some("image_debug"));
+                    }
+                    if ui
+                        .button(RichText::new(format!("{} Clear", icons::TRASH)).color(DANGER))
+                        .on_hover_text("Hapus isi Logs/image_debug")
+                        .clicked()
+                    {
+                        self.clear_logs_subdir("image_debug", "Image Debug");
+                    }
+                    ui.separator();
+                    if ui
+                        .button(format!("{} Logs/", icons::FOLDER_OPEN))
+                        .on_hover_text("Buka folder Logs/")
+                        .clicked()
+                    {
+                        self.open_logs_subdir(None);
+                    }
+                });
+
+                if img_on || ocr_on {
+                    ui.add_space(3.0);
+                    let mut notes = Vec::new();
+                    if img_on {
+                        notes.push("Image -> Logs/image_debug/<tmpl>/ + *_crops/");
                     }
                     if ocr_on {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("OCR Debug ON: setiap OCR live/test menyimpan raw.png + bin.png + overlay.png (hijau=ok, kuning=split, merah=miss) + glyph PNG di Logs/ocr_debug/<font>/<seq>_<STATUS>_<text>/")
-                                .size(11.5)
-                                .color(ACCENT),
-                        );
+                        notes.push("OCR -> Logs/ocr_debug/<font>/<seq>_<STATUS>_<text>/");
                     }
-                },
-            );
-            ui.add_space(10.0);
+                    ui.label(RichText::new(notes.join("  |  ")).size(11.0).color(ACCENT));
+                }
+            });
 
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Section:").size(12.0).color(TEXT_MUTED));
+            for (idx, label) in [
+                (0usize, "All"),
+                (1, "Screen"),
+                (2, "Village"),
+                (3, "Builder Base"),
+                (4, "Attack"),
+                (5, "Upgrade"),
+                (6, "Donate"),
+            ] {
+                if widgets::subtab_pill(ui, "", label, self.vision_category == idx).clicked() {
+                    self.vision_category = idx;
+                }
+            }
+        });
+        ui.add_space(8.0);
+
+        let cat = self.vision_category;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if cat == 0 || cat == 1 {
             self.card_with_icon(
                 ui,
                 icons::MONITOR,
@@ -2785,6 +2906,8 @@ impl ConfigApp {
                 },
             );
 
+            }
+            if cat == 0 || cat == 2 {
             self.card_with_icon(
                 ui,
                 icons::EYE,
@@ -3139,6 +3262,8 @@ impl ConfigApp {
                 },
             );
 
+            }
+            if cat == 0 || cat == 3 {
             self.card_with_icon(
                 ui,
                 icons::COMPASS,
@@ -3317,6 +3442,8 @@ impl ConfigApp {
                 },
             );
 
+            }
+            if cat == 0 || cat == 4 {
             self.card_with_icon(
                 ui,
                 icons::SWORD,
@@ -3533,6 +3660,8 @@ impl ConfigApp {
                 },
             );
 
+            }
+            if cat == 0 || cat == 5 {
             self.card_with_icon(
                 ui,
                 icons::HAMMER,
@@ -3636,6 +3765,8 @@ impl ConfigApp {
                 },
             );
 
+            }
+            if cat == 0 || cat == 6 {
             self.card_with_icon(
                 ui,
                 icons::SHIELD,
@@ -3815,6 +3946,7 @@ impl ConfigApp {
                     }
                 },
             );
+            }
         });
     }
 
@@ -5349,6 +5481,7 @@ mod tests {
             vision_donate_status: String::new(),
             vision_scenery: String::new(),
             vision_all_sceneries: true,
+            vision_category: 0,
             vision_pending: false,
             vision_control: None,
             vision_rx: None,
