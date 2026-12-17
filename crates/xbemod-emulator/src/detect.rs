@@ -23,12 +23,16 @@ pub fn detect_mumu_paths(install_dir: &str, adb_path: &str) -> Result<MuMuPaths>
         ));
     }
     let adb = if adb_path.is_empty() {
-        resolve_adb_in_dir(&install_dir).ok_or_else(|| {
-            anyhow!(
-                "adb.exe not found under {} (checked shell/adb.exe, nx_main/adb.exe, nx_device/*/shell/adb.exe)",
-                install_dir.display()
-            )
-        })?
+        if let Some(shared) = crate::resolve_shared_adb_exe() {
+            shared
+        } else {
+            resolve_adb_in_dir(&install_dir).ok_or_else(|| {
+                anyhow!(
+                    "adb.exe not found under {} (checked shell/adb.exe, nx_main/adb.exe, nx_device/*/shell/adb.exe)",
+                    install_dir.display()
+                )
+            })?
+        }
     } else {
         let custom = PathBuf::from(adb_path);
         if !custom.exists() {

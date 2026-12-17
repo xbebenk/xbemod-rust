@@ -114,6 +114,8 @@ pub fn detect_bluestacks_paths(install_dir: &str, adb_path: &str) -> Result<Blue
 
     let adb = if !adb_path.trim().is_empty() && Path::new(adb_path.trim()).exists() {
         PathBuf::from(adb_path.trim())
+    } else if let Some(shared) = crate::resolve_shared_adb_exe() {
+        shared
     } else if resolved_install.join("HD-Adb.exe").exists() {
         resolved_install.join("HD-Adb.exe")
     } else if resolved_install.join("adb.exe").exists() {

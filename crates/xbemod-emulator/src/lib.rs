@@ -39,9 +39,16 @@ pub use window::{get_window_rect, hide_window, is_window_visible, set_window_vis
 /// Dedicated ADB server port used by `xbemod-rust` so its daemon never collides
 /// with port 5037 used by other tools (e.g. MyBot.run or older adb binaries).
 pub const DEFAULT_ADB_SERVER_PORT: &str = "5039";
+/// Isolated ADB server port used when falling back to BlueStacks `HD-Adb.exe`
+/// so it never collides with MuMu's `adb.exe` on port 5039.
+pub const BLUESTACKS_ADB_SERVER_PORT: &str = "5041";
 
-/// Return the ADB server port (`XBEMOD_ADB_SERVER_PORT`, else `ANDROID_ADB_SERVER_PORT`, else `5039`).
+/// Return the default ADB server port (`XBEMOD_ADB_SERVER_PORT`, else `ANDROID_ADB_SERVER_PORT`, else `5039`).
 pub fn adb_server_port() -> String {
+    env_adb_server_port().unwrap_or_else(|| DEFAULT_ADB_SERVER_PORT.to_string())
+}
+
+fn env_adb_server_port() -> Option<String> {
     std::env::var("XBEMOD_ADB_SERVER_PORT")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -50,22 +57,69 @@ pub fn adb_server_port() -> String {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         })
-        .unwrap_or_else(|| DEFAULT_ADB_SERVER_PORT.to_string())
 }
 
-/// Build an async `tokio::process::Command` for `adb` bound to our isolated ADB server port.
+fn default_port_for_adb_path(adb: &Path) -> &'static str {
+    let file_lower = adb
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let full_lower = adb.to_string_lossy().to_ascii_lowercase();
+    if file_lower == "hd-adb.exe" || full_lower.contains("bluestacks") {
+        BLUESTACKS_ADB_SERVER_PORT
+    } else {
+        DEFAULT_ADB_SERVER_PORT
+    }
+}
+
+/// Return the ADB server port for a specific `adb` binary path.
+/// Honors `XBEMOD_ADB_SERVER_PORT` / `ANDROID_ADB_SERVER_PORT` if set; otherwise isolates
+/// BlueStacks `HD-Adb.exe` on `5041` and uses `5039` for MuMu / shared Google SDK `adb.exe`.
+pub fn adb_server_port_for(adb: &std::ffi::OsStr) -> String {
+    env_adb_server_port().unwrap_or_else(|| default_port_for_adb_path(Path::new(adb)).to_string())
+}
+
+/// Locate a shared standard Google SDK `adb.exe` (when present) in explicit safe locations:
+/// 1. `<CWD>/tools/adb/adb.exe`
+/// 2. `<exe_dir>/tools/adb/adb.exe`
+/// 3. `%LOCALAPPDATA%/Android/Sdk/platform-tools/adb.exe`
+pub fn resolve_shared_adb_exe() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) { "adb.exe" } else { "adb" };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    candidates.push(PathBuf::from("tools").join("adb").join(exe_name));
+    if let Ok(cur_exe) = std::env::current_exe() {
+        if let Some(dir) = cur_exe.parent() {
+            candidates.push(dir.join("tools").join("adb").join(exe_name));
+        }
+    }
+    if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(local_app)
+                .join("Android")
+                .join("Sdk")
+                .join("platform-tools")
+                .join(exe_name),
+        );
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Build an async `tokio::process::Command` for `adb` bound to its isolated ADB server port.
 pub fn adb_command(adb: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(adb);
-    cmd.env("ANDROID_ADB_SERVER_PORT", adb_server_port());
+    let adb_ref = adb.as_ref();
+    let mut cmd = tokio::process::Command::new(adb_ref);
+    cmd.env("ANDROID_ADB_SERVER_PORT", adb_server_port_for(adb_ref));
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     cmd
 }
 
-/// Build a sync `std::process::Command` for `adb` bound to our isolated ADB server port.
+/// Build a sync `std::process::Command` for `adb` bound to its isolated ADB server port.
 pub fn adb_std_command(adb: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    let mut cmd = std::process::Command::new(adb);
-    cmd.env("ANDROID_ADB_SERVER_PORT", adb_server_port());
+    let adb_ref = adb.as_ref();
+    let mut cmd = std::process::Command::new(adb_ref);
+    cmd.env("ANDROID_ADB_SERVER_PORT", adb_server_port_for(adb_ref));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -209,6 +263,26 @@ mod tests {
         };
         assert_eq!(info.screen_size, (1080, 760));
         assert!(info.is_running);
+    }
+
+    #[test]
+    fn isolates_bluestacks_adb_server_port() {
+        assert_eq!(
+            default_port_for_adb_path(Path::new(r"C:\Program Files\BlueStacks_nxt\HD-Adb.exe")),
+            BLUESTACKS_ADB_SERVER_PORT
+        );
+        assert_eq!(
+            default_port_for_adb_path(Path::new(r"C:\Program Files\BlueStacks_nxt\adb.exe")),
+            BLUESTACKS_ADB_SERVER_PORT
+        );
+        assert_eq!(
+            default_port_for_adb_path(Path::new(r"C:\bot\tools\adb\adb.exe")),
+            DEFAULT_ADB_SERVER_PORT
+        );
+        assert_eq!(
+            default_port_for_adb_path(Path::new(r"C:\Program Files\Netease\MuMu\shell\adb.exe")),
+            DEFAULT_ADB_SERVER_PORT
+        );
     }
 }
 

@@ -309,7 +309,7 @@ impl EmulatorControl for MuMuAdbControl {
                     tracing::warn!(
                         "BlueStacks5 ADB connection to {} lost on port {}; reconnecting...",
                         self.serial,
-                        crate::adb_server_port()
+                        crate::adb_server_port_for(self.adb_path.as_os_str())
                     );
                     let compat = bs_paths.as_mumu_paths();
                     if let Err(e) = crate::verify_adb_ready(
@@ -347,7 +347,7 @@ impl EmulatorControl for MuMuAdbControl {
                     tracing::warn!(
                         "ADB connection to {} lost on port {}; reconnecting...",
                         self.serial,
-                        crate::adb_server_port()
+                        crate::adb_server_port_for(self.adb_path.as_os_str())
                     );
                     if let Err(e) = crate::verify_adb_ready(
                         &paths,
