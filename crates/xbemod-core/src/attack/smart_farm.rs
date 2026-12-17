@@ -781,6 +781,24 @@ fn take_recent_battle_card_dismissal(max_age: Duration) -> Option<Instant> {
     None
 }
 
+fn is_battle_card_victory_variant(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &crate::screen::CoCScreenConfig,
+) -> bool {
+    let mut any = false;
+    for p in &cfg.battle_card_choice_victory {
+        if !p.is_calibrated() {
+            continue;
+        }
+        any = true;
+        if !analyzer.color_at(img, p.x, p.y, p.color, cfg.tolerance) {
+            return false;
+        }
+    }
+    any
+}
+
 fn battle_card_choice_calibrated(cfg: &crate::screen::CoCScreenConfig) -> bool {
     cfg.battle_card_choice.iter().any(|p| p.is_calibrated())
         || cfg
@@ -842,6 +860,7 @@ async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bo
         return Ok(true);
     }
 
+    let victory_variant = is_battle_card_victory_variant(&analyzer, &settled, &bot.screen_cfg);
     let mut acted = dismiss_screen_step_with_image(
         &*bot.emulator,
         ScreenStep::BattleCardChoice,
@@ -850,8 +869,11 @@ async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bo
     )
     .await?;
     if !acted {
-        wait_battle_card_auto_timeout(bot, Duration::from_secs(12)).await?;
-        return Ok(true);
+        let closed = wait_battle_card_auto_timeout(bot, Duration::from_secs(35)).await?;
+        if closed && !victory_variant {
+            record_battle_card_dismissed();
+        }
+        return Ok(closed);
     }
 
     for attempt in 1u8..=3u8 {
@@ -861,7 +883,9 @@ async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bo
         if detect_screen_in_context(&analyzer, &verify_img, &bot.screen_cfg, ScreenContext::Attack)
             != ScreenStep::BattleCardChoice
         {
-            record_battle_card_dismissed();
+            if !victory_variant {
+                record_battle_card_dismissed();
+            }
             return Ok(true);
         }
         tracing::info!(
@@ -877,15 +901,20 @@ async fn dismiss_battle_card_from_image(bot: &mut Bot, img: &Image) -> Result<bo
         )
         .await?;
         if !acted {
-            wait_battle_card_auto_timeout(bot, Duration::from_secs(12)).await?;
-            return Ok(true);
+            let closed = wait_battle_card_auto_timeout(bot, Duration::from_secs(35)).await?;
+            if closed && !victory_variant {
+                record_battle_card_dismissed();
+            }
+            return Ok(closed);
         }
     }
 
     // Jika setelah 3x tap masih tampil (misal ke-3 kartu tak bisa diklik / animasi), tunggu auto-timeout CoC
-    wait_battle_card_auto_timeout(bot, Duration::from_secs(12)).await?;
-    record_battle_card_dismissed();
-    Ok(true)
+    let closed = wait_battle_card_auto_timeout(bot, Duration::from_secs(35)).await?;
+    if closed && !victory_variant {
+        record_battle_card_dismissed();
+    }
+    Ok(closed)
 }
 
 async fn dismiss_battle_card_if_present(bot: &mut Bot) -> Result<bool> {
@@ -1013,6 +1042,16 @@ async fn scan_and_deploy_event_grants(
         }
     }
     if updated_indices.is_empty() {
+        let active_summary: Vec<String> = bar
+            .slots
+            .iter()
+            .filter(|s| s.amount > 0)
+            .map(|s| format!("{}x{}", s.name, s.amount))
+            .collect();
+        tracing::info!(
+            "SmartFarm (post-event): tidak ada troop/spell baru/bertambah di attack bar (sisa={:?})",
+            active_summary
+        );
         return Ok(0);
     }
 
@@ -1620,8 +1659,13 @@ fn own_has_dark_storage(analyzer: &ColorAnalyzer, img: &Image) -> bool {
         .unwrap_or(true)
 }
 
-fn own_storage_is_full(analyzer: &ColorAnalyzer, img: &Image, roi: &AttackRoiConfig) -> bool {
-    let has_dark = own_has_dark_storage(analyzer, img);
+fn own_storage_is_full_with_dark(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    roi: &AttackRoiConfig,
+    known_has_dark: Option<bool>,
+) -> (bool, bool) {
+    let has_dark = known_has_dark.unwrap_or_else(|| own_has_dark_storage(analyzer, img));
     let mut calibrated = 0usize;
     for (idx, p) in roi.own_storage_full.iter().enumerate() {
         if idx == 2 && !has_dark {
@@ -1631,11 +1675,36 @@ fn own_storage_is_full(analyzer: &ColorAnalyzer, img: &Image, roi: &AttackRoiCon
             continue;
         }
         calibrated += 1;
-        if !analyzer.color_at(img, p.x, p.y, p.color, 25) {
-            return false;
+        if !analyzer.color_at(img, p.x, p.y, p.color, 20) {
+            return (false, has_dark);
         }
     }
-    calibrated > 0
+    (calibrated > 0, has_dark)
+}
+
+fn own_storage_is_full(analyzer: &ColorAnalyzer, img: &Image, roi: &AttackRoiConfig) -> bool {
+    own_storage_is_full_with_dark(analyzer, img, roi, None).0
+}
+
+fn format_own_storage_debug(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    roi: &AttackRoiConfig,
+    has_dark: bool,
+    cached_has_dark: Option<bool>,
+) -> String {
+    let labels = ["G", "E", "D"];
+    let mut parts = Vec::with_capacity(3);
+    for (idx, p) in roi.own_storage_full.iter().enumerate() {
+        let hit = p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 20);
+        let hex = analyzer
+            .pixel_color(img, p.x, p.y)
+            .map(|c| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]))
+            .unwrap_or_else(|| "OOB".to_string());
+        parts.push(format!("{}{}={}", labels[idx], if hit { "+" } else { "" }, hex));
+    }
+    let src = if cached_has_dark.is_some() { "main" } else { "battle" };
+    format!("{} has_dark={}({})", parts.join(" "), has_dark, src)
 }
 
 /// Inspect battle EBO sensors (damage %, stars, own storage full) for Vision Tester.
@@ -1662,7 +1731,7 @@ pub fn inspect_battle_ebo(
     let mut storage_hits = [false; 3];
     let mut debug_parts = Vec::new();
     for (idx, p) in roi.own_storage_full.iter().enumerate() {
-        let hit = p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 25);
+        let hit = p.is_calibrated() && analyzer.color_at(img, p.x, p.y, p.color, 20);
         storage_hits[idx] = hit;
         let hex = analyzer
             .pixel_color(img, p.x, p.y)
@@ -1764,8 +1833,13 @@ pub(crate) async fn monitor_battle_with_spells(
     let mut gain_loot = LootInfo::default();
     let mut bonus_loot = LootInfo::default();
     let mut event_rescan_at: Option<Instant> =
-        take_recent_battle_card_dismissal(Duration::from_secs(15))
+        take_recent_battle_card_dismissal(Duration::from_secs(45))
             .map(|ts| ts + Duration::from_millis(7500));
+    if event_rescan_at.is_some() {
+        tracing::info!(
+            "Battle monitor: BattleCardChoice ditutup saat deploy, jadwal scan event troop dalam 7.5s..."
+        );
+    }
     let mut hero_sync_at: Option<Instant> =
         event_rescan_at.map(|_| Instant::now() + Duration::from_millis(1200));
 
@@ -1818,13 +1892,22 @@ pub(crate) async fn monitor_battle_with_spells(
                 break;
             }
             ScreenStep::BattleCardChoice => {
+                let is_victory_card =
+                    is_battle_card_victory_variant(&analyzer, &img, &bot.screen_cfg);
                 if dismiss_battle_card_from_image(bot, &img).await? {
-                    let _ = take_recent_battle_card_dismissal(Duration::from_secs(30));
-                    event_rescan_at = Some(Instant::now() + Duration::from_millis(7500));
-                    hero_sync_at = Some(Instant::now() + Duration::from_millis(1200));
-                    tracing::info!(
-                        "Battle monitor: BattleCardChoice ditutup, jadwal scan event troop dalam 7.5s (non-blocking)..."
-                    );
+                    let _ = take_recent_battle_card_dismissal(Duration::from_secs(45));
+                    if is_victory_card {
+                        event_rescan_at = None;
+                        tracing::info!(
+                            "Battle monitor: BattleCardChoice (victory) selesai, tunggu battle berakhir..."
+                        );
+                    } else {
+                        event_rescan_at = Some(Instant::now() + Duration::from_millis(7500));
+                        hero_sync_at = Some(Instant::now() + Duration::from_millis(1200));
+                        tracing::info!(
+                            "Battle monitor: BattleCardChoice ditutup, jadwal scan event troop dalam 7.5s (non-blocking)..."
+                        );
+                    }
                     last_loot_change = Instant::now();
                     last_pct_change = Instant::now();
                     continue;
@@ -1946,8 +2029,16 @@ pub(crate) async fn monitor_battle_with_spells(
                         max_battle.as_secs().saturating_sub(elapsed.as_secs())
                     ),
                 };
-                let storage_full_now =
-                    ebo.stop_when_storage_full && own_storage_is_full(&analyzer, &img, &bot.attack_roi);
+                let (storage_full_now, used_has_dark) = if ebo.stop_when_storage_full {
+                    own_storage_is_full_with_dark(
+                        &analyzer,
+                        &img,
+                        &bot.attack_roi,
+                        bot.has_dark_storage,
+                    )
+                } else {
+                    (false, false)
+                };
                 let pct_str = cur_pct
                     .map(|p| format!("{}%", p))
                     .unwrap_or_else(|| "-".to_string());
@@ -2036,7 +2127,14 @@ pub(crate) async fn monitor_battle_with_spells(
                     }
                 }
                 if storage_full_now {
-                    tracing::info!("Battle EBO: storage penuh -> End Battle");
+                    let dbg = format_own_storage_debug(
+                        &analyzer,
+                        &img,
+                        &bot.attack_roi,
+                        used_has_dark,
+                        bot.has_dark_storage,
+                    );
+                    tracing::info!("Battle EBO: storage penuh -> End Battle ({})", dbg);
                     end_reason = "Full".to_string();
                     let rh = end_battle_and_return_home_with_report(bot).await?;
                     gain_loot = rh.gain;

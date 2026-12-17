@@ -120,6 +120,8 @@ pub struct Bot {
     pub upgrade_interval: Duration,
     /// Cached village diamond (left, right, top, bottom) dari scenery hasil converge_view.
     pub village_diamond: Option<(i32, i32, i32, i32)>,
+    /// Cached whether the active account has Dark Elixir storage (from MainScreen).
+    pub has_dark_storage: Option<bool>,
     pub switch_accounts: Vec<u32>, // misal: vec![1, 2, 3, 4], kosong = nonaktif
     account_cursor: usize,
     account_timers: HashMap<u32, AccountState>,
@@ -309,6 +311,7 @@ impl Bot {
             collect_interval,
             upgrade_interval,
             village_diamond: None,
+            has_dark_storage: None,
             switch_accounts,
             account_cursor: initial_cursor,
             account_timers: HashMap::new(),
@@ -483,7 +486,16 @@ impl Bot {
         .await
         {
             let analyzer = xbemod_vision::ColorAnalyzer::new();
-            return check_main_screen(&analyzer, &img, &self.screen_cfg) == Some(MainKind::Normal);
+            if check_main_screen(&analyzer, &img, &self.screen_cfg) == Some(MainKind::Normal) {
+                let vcfg = VillageConfig::default();
+                let hd = vcfg
+                    .has_dark
+                    .map(|p| p.is_calibrated() && analyzer.color_at(&img, p.x, p.y, p.color, vcfg.tolerance))
+                    .unwrap_or(true);
+                self.has_dark_storage = Some(hd);
+                return true;
+            }
+            return false;
         }
         false
     }
@@ -602,6 +614,9 @@ impl Bot {
         )
         .await?;
         let status = detect_main_storage_full(&frame, &vcfg, &self.screen_cfg);
+        if status.is_normal_main {
+            self.has_dark_storage = Some(status.has_dark);
+        }
         Ok((should_halt_attack(&status, halt_when), status))
     }
 
@@ -729,6 +744,9 @@ impl Bot {
                 return Ok((did_attack, mid_halted, Some(cont)));
             }
 
+            if self.has_dark_storage.is_none() {
+                let _ = self.inspect_main_storage_status().await;
+            }
             self.set_telemetry_step(&format!("Attack {}/{}", idx + 1, max_attacks));
             let Some(summary) = crate::attack::run_attack_cycle(self).await? else {
                 tracing::info!(
@@ -997,6 +1015,7 @@ impl Bot {
         self.visit_attacks_done = 0;
         self.needs_converge = true;
         self.village_diamond = None;
+        self.has_dark_storage = None;
         self.just_switched_account = true;
 
         if let Some(cont) = self.check_abort() {

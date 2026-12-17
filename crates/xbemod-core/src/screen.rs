@@ -209,12 +209,21 @@ pub struct CoCScreenConfig {
     /// Rect of End Battle / close button on Attack page.
     pub attack_page_close: Rect,
 
+    /// Builder Base live attack / scouting page (End Battle at y=554..588).
+    pub attack_page_bb: [PixelPoint; 2],
+    /// Rect of the Builder Base "End Battle" button.
+    pub attack_page_bb_close: Rect,
+
     /// Post-battle / visit screen with "Return Home" button.
     pub return_home: [PixelPoint; 2],
     /// Rect of the "Return Home" button.
     pub return_home_ok: Rect,
     /// Post-battle defeat screen ("Defeat" + "Return Home" button).
     pub return_home_lose: [PixelPoint; 2],
+    /// Builder Base post-battle Return Home screen.
+    pub return_home_bb: [PixelPoint; 2],
+    /// Rect of the Builder Base "Return Home" button.
+    pub return_home_bb_ok: Rect,
 
     /// Post-defense summary ("While you were away!") screen.
     pub post_defense: [PixelPoint; 2],
@@ -465,6 +474,11 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(1065, 31, 0xFF, 0xFF, 0x3E), // yellow gold icon
             ],
             attack_page_close: (20, 580, 120, 40),
+            attack_page_bb: [
+                PixelPoint::rgb(30, 580, 0xCF, 0x0D, 0x0D), // CF0D0D
+                PixelPoint::rgb(130, 580, 0xCF, 0x0D, 0x0D), // CF0D0D
+            ],
+            attack_page_bb_close: (18, 554, 120, 34),
 
             return_home: [
                 PixelPoint::rgb(590, 675, 0x6D, 0xBB, 0x20), // hijau di button return home
@@ -475,6 +489,11 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(590, 675, 0x6D, 0xBB, 0x20), // hijau di button return home
                 PixelPoint::rgb(478, 209, 0xFF, 0x61, 0x33), // huruf D merah pada Defeat FF6133
             ],
+            return_home_bb: [
+                PixelPoint::rgb(470, 645, 0x88, 0xD4, 0x3B), // 8BD43B
+                PixelPoint::rgb(786, 470, 0xFF, 0xDB, 0x47), // FFDB47
+            ],
+            return_home_bb_ok: (465, 610, 145, 60),
 
             post_defense: [
                 PixelPoint::rgb(25, 640, 0xD3, 0xC6, 0x96),
@@ -611,11 +630,15 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "battle_card_choice_victory", roi: (610, 190, 40, 40) }, 
     ScreenTemplateSpec { stage_key: "attack_page", roi: (0, 580, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "attack_page_surrender", roi: (0, 580, 80, 60) },
+    ScreenTemplateSpec { stage_key: "attack_page_bb", roi: (85, 550, 45, 35) },
+    ScreenTemplateSpec { stage_key: "attack_page_bb_surrender", roi: (85, 550, 45, 35) },
+    ScreenTemplateSpec { stage_key: "attack_page_bb_2", roi: (85, 550, 45, 35) },
     ScreenTemplateSpec { stage_key: "return_home", roi: (450, 600, 200, 100) }, //done
     ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
+    ScreenTemplateSpec { stage_key: "return_home_bb", roi: (775, 495, 50, 50) }, // done
     ScreenTemplateSpec { stage_key: "post_defense", roi: (20, 635, 80, 80) },
     ScreenTemplateSpec { stage_key: "live_replay", roi: (960, 330, 70, 70) }, //done
-    ScreenTemplateSpec { stage_key: "star_bonus_page", roi: (515, 585, 60, 60) },
+    ScreenTemplateSpec { stage_key: "star_bonus_page", roi: (520, 570, 80, 50) },
     ScreenTemplateSpec { stage_key: "builder_menu", roi: (1020, 15, 60, 60) },
     ScreenTemplateSpec { stage_key: "upgrade_window", roi: (980, 60, 60, 60) },
     ScreenTemplateSpec { stage_key: "upgrade_window_bb_lab", roi: (580, 30, 60, 50) }, //done
@@ -627,7 +650,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "confirm_attack_window", roi: (630, 465, 60, 60) },
     ScreenTemplateSpec { stage_key: "confirm_surrender_window", roi: (600, 230, 60, 60) }, //done
     ScreenTemplateSpec { stage_key: "magic_item_window", roi: (245, 145, 50, 50) },
-    ScreenTemplateSpec { stage_key: "update_available", roi: (505, 465, 60, 60) },
+    ScreenTemplateSpec { stage_key: "update_available", roi: (535, 225, 85, 70) },
     ScreenTemplateSpec { stage_key: "middle_builder_tunnel", roi: (175, 260, 560, 350) },
 ];
 
@@ -797,8 +820,10 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ChatDrawer => Some("chat_drawer"),
             ScreenStep::BattleCardChoice => Some("battle_card_choice"),
             ScreenStep::AttackPage => Some("attack_page"),
+            ScreenStep::AttackPageBb => Some("attack_page_bb"),
             ScreenStep::ReturnHome => Some("return_home"),
             ScreenStep::ReturnHomeLose => Some("return_home_lose"),
+            ScreenStep::ReturnHomeBb => Some("return_home_bb"),
             ScreenStep::PostDefense => Some("post_defense"),
             ScreenStep::LiveReplay => Some("live_replay"),
             ScreenStep::StarBonusPage => Some("star_bonus_page"),
@@ -842,8 +867,10 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::ChatDrawer => &cfg.chat_drawer,
         ScreenStep::BattleCardChoice => &cfg.battle_card_choice,
         ScreenStep::AttackPage => &cfg.attack_page,
+        ScreenStep::AttackPageBb => &cfg.attack_page_bb,
         ScreenStep::ReturnHome => &cfg.return_home,
         ScreenStep::ReturnHomeLose => &cfg.return_home_lose,
+        ScreenStep::ReturnHomeBb => &cfg.return_home_bb,
         ScreenStep::PostDefense => &cfg.post_defense,
         ScreenStep::StarBonusPage => &cfg.star_bonus_page,
         ScreenStep::LiveReplay | ScreenStep::MiddleBuilderTunnel | ScreenStep::MainScreen | ScreenStep::Unknown => &[],
@@ -877,6 +904,7 @@ fn verify_optional_stage_template(img: &Image, cfg: &CoCScreenConfig, stage_key:
             );
         }
     }
+    if stage_key == "attack_page_bb" {         for alt_key in ["attack_page_bb_surrender", "attack_page_bb_2"] {             if let Some(alt_tmpl) = templates.get(alt_key) {                 let alt_roi = screen_template_roi(alt_key).unwrap_or(roi);                 if verify_template_in_rect(                     img,                     alt_tmpl,                     alt_roi,                     cfg.screen_template_confidence,                     alt_key,                 ) {                     return true;                 }             }         }     }
     false
 }
 
@@ -958,10 +986,14 @@ pub enum ScreenStep {
     BattleCardChoice,
     /// Live attack / scouting page (End Battle).
     AttackPage,
+    /// Builder Base live attack / scouting page (End Battle at y=554..588).
+    AttackPageBb,
     /// Post-battle / visit screen with Return Home button (Victory / bonus badge).
     ReturnHome,
     /// Post-battle defeat screen with Return Home button (no bonus badge).
     ReturnHomeLose,
+    /// Builder Base post-battle Return Home screen (green button at 425,644).
+    ReturnHomeBb,
     /// Post-defense summary ("While you were away!").
     PostDefense,
     /// Live Replay screen when switching into an account currently under attack.
@@ -1382,6 +1414,8 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "battle_card_choice", &cfg.battle_card_choice, cfg.tolerance);
     log_stage(analyzer, img, "battle_card_victory", &cfg.battle_card_choice_victory, cfg.tolerance);
     log_stage(analyzer, img, "attack_page", &cfg.attack_page, cfg.tolerance);
+    log_stage(analyzer, img, "attack_page_bb", &cfg.attack_page_bb, cfg.tolerance);
+    log_stage(analyzer, img, "return_home_bb", &cfg.return_home_bb, cfg.tolerance);
     log_stage(analyzer, img, "main", &cfg.main, cfg.tolerance);
     log_stage(analyzer, img, "main_corners", &[cfg.main_top_right, cfg.main_bottom_right], cfg.tolerance);
     log_stage(analyzer, img, "main_village_atk", &cfg.main_village_attack, cfg.tolerance);
@@ -1679,6 +1713,8 @@ pub fn check_obstacles_in_context(
         ScreenStep::ReturnHome
     } else if allow_attack && is_return_home_lose(analyzer, img, cfg) {
         ScreenStep::ReturnHomeLose
+    } else if allow_attack && !is_main_screen(analyzer, img, cfg) && is_return_home_bb(analyzer, img, cfg) {
+        ScreenStep::ReturnHomeBb
     } else if allow_village && is_update_available(analyzer, img, cfg) {
         ScreenStep::UpdateAvailable
     } else if allow_village && is_supercell_drawer(analyzer, img, cfg) {
@@ -1711,6 +1747,8 @@ pub fn check_obstacles_in_context(
         ScreenStep::BattleCardChoice
     } else if allow_attack && is_attack_page(analyzer, img, cfg) {
         ScreenStep::AttackPage
+    } else if allow_attack && !is_main_screen(analyzer, img, cfg) && is_attack_page_bb(analyzer, img, cfg) {
+        ScreenStep::AttackPageBb
     } else if allow_village && is_live_replay(img) && verify_optional_stage_template(img, cfg, "live_replay") {
         ScreenStep::LiveReplay
     } else if allow_village && is_army_overview_window(analyzer, img, cfg) {
@@ -1805,6 +1843,9 @@ pub fn matching_screens(
     } else if is_return_home_lose(analyzer, img, cfg) {
         hits.push(ScreenStep::ReturnHomeLose);
     }
+    if !is_main_screen(analyzer, img, cfg) && is_return_home_bb(analyzer, img, cfg) {
+        hits.push(ScreenStep::ReturnHomeBb);
+    }
     if is_update_available(analyzer, img, cfg) { hits.push(ScreenStep::UpdateAvailable); }
     if is_welcome_page(analyzer, img, cfg) { hits.push(ScreenStep::Welcome); }
     if is_goldpass_page(analyzer, img, cfg) { hits.push(ScreenStep::GoldPass); }
@@ -1837,6 +1878,7 @@ pub fn matching_screens(
     if is_chat_drawer(analyzer, img, cfg) { hits.push(ScreenStep::ChatDrawer); }
     if is_battle_card_choice(analyzer, img, cfg) { hits.push(ScreenStep::BattleCardChoice); }
     if is_attack_page(analyzer, img, cfg) { hits.push(ScreenStep::AttackPage); }
+    if !is_main_screen(analyzer, img, cfg) && is_attack_page_bb(analyzer, img, cfg) { hits.push(ScreenStep::AttackPageBb); }
     if is_main_screen(analyzer, img, cfg) { hits.push(ScreenStep::MainScreen); }
     if is_loading(analyzer, img, cfg) { hits.push(ScreenStep::Loading); }
     if is_logo(analyzer, img, cfg) { hits.push(ScreenStep::Logo); }
@@ -2253,6 +2295,71 @@ pub fn is_attack_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     stage_match(analyzer, img, cfg, &cfg.attack_page, "attack_page")
 }
 
+fn is_attack_page_bb_fallback(img: &Image) -> bool {
+    let (iw, ih) = img.dimensions();
+    if iw < 140 || ih < 590 {
+        return false;
+    }
+    let mut red_px = 0usize;
+    for y in (554u32..588).step_by(2) {
+        for x in (18u32..138).step_by(2) {
+            let p = img.get_pixel(x, y).0;
+            if p[0] >= 175 && p[1] <= 55 && p[2] <= 55 {
+                red_px += 1;
+                if red_px >= 60 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Builder Base live attack / scouting page.
+/// Uses `cfg.attack_page_bb` + `attack_page_bb.png` once calibrated, else falls back to red End Battle rect.
+pub fn is_attack_page_bb(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    if cfg.attack_page_bb.iter().any(|p| p.is_calibrated()) {
+        stage_match(analyzer, img, cfg, &cfg.attack_page_bb, "attack_page_bb")
+    } else {
+        is_attack_page_bb_fallback(img)
+            && verify_optional_stage_template(img, cfg, "attack_page_bb")
+    }
+}
+
+fn is_return_home_bb_fallback(img: &Image) -> bool {
+    if is_attack_page_bb_fallback(img) {
+        return false;
+    }
+    let (iw, ih) = img.dimensions();
+    if iw < 590 || ih < 700 {
+        return false;
+    }
+    let mut green_px = 0usize;
+    for y in (644u32..698).step_by(2) {
+        for x in (425u32..585).step_by(2) {
+            let p = img.get_pixel(x, y).0;
+            if p[1] >= 155 && p[1] >= p[0].saturating_add(40) && p[1] >= p[2].saturating_add(70) {
+                green_px += 1;
+                if green_px >= 150 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Builder Base post-battle Return Home screen.
+/// Uses `cfg.return_home_bb` + `return_home_bb.png` once calibrated, else falls back to green Return Home rect.
+pub fn is_return_home_bb(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    if cfg.return_home_bb.iter().any(|p| p.is_calibrated()) {
+        stage_match(analyzer, img, cfg, &cfg.return_home_bb, "return_home_bb")
+    } else {
+        is_return_home_bb_fallback(img)
+            && verify_optional_stage_template(img, cfg, "return_home_bb")
+    }
+}
+
 /// Return Home screen after battle/visit (Victory / bonus badge).
 pub fn is_return_home(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     stage_match(analyzer, img, cfg, &cfg.return_home, "return_home")
@@ -2423,6 +2530,9 @@ pub fn is_bb_post_battle_modal_green_btn(img: &Image) -> bool {
 
 /// Star Bonus reward popup (Home Village gold or Builder Base blue theme).
 pub fn is_star_bonus_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    if !is_main_screen(analyzer, img, cfg) && is_return_home_bb(analyzer, img, cfg) {
+        return false;
+    }
     stage_match(analyzer, img, cfg, &cfg.star_bonus_page, "star_bonus_page")
         || is_star_bonus_page_bb(img)
         || is_bb_post_battle_modal_green_btn(img)
@@ -2791,8 +2901,14 @@ pub async fn dismiss_screen_step_with_image(
         ScreenStep::AttackPage => {
             tap_if_calibrated(emulator, "Attack page", cfg.attack_page_close).await
         }
+        ScreenStep::AttackPageBb => {
+            tap_if_calibrated(emulator, "Builder Base Attack page", cfg.attack_page_bb_close).await
+        }
         ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
             tap_if_calibrated(emulator, "Return Home screen", cfg.return_home_ok).await
+        }
+        ScreenStep::ReturnHomeBb => {
+            tap_if_calibrated(emulator, "Builder Base Return Home screen", cfg.return_home_bb_ok).await
         }
         ScreenStep::PostDefense => {
             tap_if_calibrated(emulator, "Post-defense screen", cfg.post_defense_ok).await
@@ -3977,5 +4093,79 @@ mod surrender_and_bb_bonus_tests {
         }
         assert!(is_bb_post_battle_modal_green_btn(&img));
         assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::StarBonusPage);
+    }
+
+    #[test]
+    fn detects_bb_attack_page_and_bb_return_home() {
+        let mut cfg = CoCScreenConfig::default();
+        cfg.use_screen_templates = false;
+        let analyzer = ColorAnalyzer::new();
+
+        let mut atk = RgbaImage::from_pixel(1080, 760, Rgba([30, 40, 30, 255]));
+        for y in 556..584 {
+            for x in 22..132 {
+                atk.put_pixel(x, y, Rgba([0xD0, 0x0D, 0x0D, 255]));
+            }
+        }
+        atk.put_pixel(30, 580, Rgba([0xCF, 0x0D, 0x0D, 255]));
+        atk.put_pixel(566, 51, Rgba([0xFF, 0xFF, 0xFF, 255]));
+        assert_eq!(detect_screen(&analyzer, &atk, &cfg), ScreenStep::AttackPageBb);
+
+        let mut rh = RgbaImage::from_pixel(1080, 760, Rgba([20, 25, 35, 255]));
+        for y in 648..692 {
+            for x in 430..580 {
+                rh.put_pixel(x, y, Rgba([0x6D, 0xBB, 0x20, 255]));
+            }
+        }
+        rh.put_pixel(470, 645, Rgba([0x88, 0xD4, 0x3B, 255]));
+        rh.put_pixel(786, 470, Rgba([0xFF, 0xDB, 0x47, 255]));
+        assert_eq!(detect_screen(&analyzer, &rh, &cfg), ScreenStep::ReturnHomeBb);
+
+        // Fallback path when BB stage pixels are uncalibrated.
+        let mut cfg_fb = cfg;
+        cfg_fb.attack_page_bb = [PixelPoint::todo(0, 0); 2];
+        cfg_fb.return_home_bb = [PixelPoint::todo(0, 0); 2];
+
+        let mut atk_fb = RgbaImage::from_pixel(1080, 760, Rgba([30, 40, 30, 255]));
+        for y in 556..584 {
+            for x in 22..132 {
+                atk_fb.put_pixel(x, y, Rgba([0xD0, 0x0D, 0x0D, 255]));
+            }
+        }
+        assert_eq!(detect_screen(&analyzer, &atk_fb, &cfg_fb), ScreenStep::AttackPageBb);
+
+        let mut rh_fb = RgbaImage::from_pixel(1080, 760, Rgba([20, 25, 35, 255]));
+        for y in 648..692 {
+            for x in 430..580 {
+                rh_fb.put_pixel(x, y, Rgba([0x6D, 0xBB, 0x20, 255]));
+            }
+        }
+        assert_eq!(detect_screen(&analyzer, &rh_fb, &cfg_fb), ScreenStep::ReturnHomeBb);
+    }
+
+    #[test]
+    fn return_home_bb_does_not_collide_with_star_bonus() {
+        let mut cfg = CoCScreenConfig::default();
+        cfg.use_screen_templates = false;
+        let analyzer = ColorAnalyzer::new();
+
+        let mut rh = RgbaImage::from_pixel(1080, 760, Rgba([22, 36, 73, 255]));
+        for y in 690..760 {
+            for x in 0..1080 {
+                rh.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+        }
+        for y in 625..670 {
+            for x in 460..620 {
+                rh.put_pixel(x, y, Rgba([0x8B, 0xD4, 0x3B, 255]));
+            }
+        }
+        rh.put_pixel(470, 645, Rgba([0x8B, 0xD4, 0x3B, 255]));
+        rh.put_pixel(786, 470, Rgba([0xFF, 0xDB, 0x47, 255]));
+
+        assert_eq!(detect_screen(&analyzer, &rh, &cfg), ScreenStep::ReturnHomeBb);
+        let hits = matching_screens(&analyzer, &rh, &cfg);
+        assert!(hits.contains(&ScreenStep::ReturnHomeBb));
+        assert!(!hits.contains(&ScreenStep::StarBonusPage));
     }
 }

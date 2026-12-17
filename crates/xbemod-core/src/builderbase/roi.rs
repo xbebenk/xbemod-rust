@@ -162,7 +162,7 @@ impl Default for BuilderBaseRoiConfig {
             bb_bar_min_confidence: 0.74,
             bb_end_battle_btn: (18, 554, 120, 34),
             bb_surrender_ok_btn: (580, 450, 170, 70),
-            bb_return_home_btn: (425, 644, 160, 54),
+            bb_return_home_btn: (465, 610, 145, 60),
             bb_stars: [(907, 605), (939, 605), (971, 605)],
             bb_deploy_bounds: (24, 1056, 52, 620),
             bb_max_battle_secs: 120,

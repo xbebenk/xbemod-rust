@@ -576,7 +576,11 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
             }
             ScreenStep::ArmyOverviewWindow => {
                 if !clicked_overview {
-                    tracing::info!("Search: ArmyOverviewWindow terdeteksi, tap Attack!");
+                    tracing::info!("Search: ArmyOverviewWindow terdeteksi, cek Request CC...");
+                    if let Err(e) = crate::donate::try_request_cc_in_army_overview(bot).await {
+                        tracing::warn!("Search: error saat cek Request CC di ArmyOverview: {}", e);
+                    }
+                    tracing::info!("Search: ArmyOverviewWindow -> tap Attack!");
                     tap_rect_random(&*bot.emulator, bot.attack_roi.army_overview_attack_btn).await?;
                     clicked_overview = true;
                     sleep_control(Duration::from_millis(600)).await?;
@@ -777,14 +781,18 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                             .await?;
                     let next_step = detect_screen_in_context(&analyzer, &after, &bot.screen_cfg, ScreenContext::Attack);
                     if matches!(next_step, ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow | ScreenStep::AttackPage) {
-                        tracing::info!("Attack: tap confirm Surrender OK");
+                        tracing::info!("Attack: tap confirm Surrender OK (tunggu 5s)...");
                         tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
+                        deadline += sleep_control(Duration::from_secs(5)).await?;
+                        continue;
                     }
                 }
             }
             ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow => {
-                tracing::info!("Attack: {:?} terdeteksi -> tap confirm Surrender OK", step);
+                tracing::info!("Attack: {:?} terdeteksi -> tap confirm Surrender OK (tunggu 5s)...", step);
                 tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
+                deadline += sleep_control(Duration::from_secs(5)).await?;
+                continue;
             }
             other => {
                 dismiss_screen_step_with_image(&*bot.emulator, other, Some(&img), &bot.screen_cfg)

@@ -28,6 +28,8 @@ pub struct AttackRoiConfig {
     pub multiplayer_find_match_btn: Rect,
     /// Green "Attack!" button inside ArmyOverviewWindow (normal village).
     pub army_overview_attack_btn: Rect,
+    /// Search bounds `(x1, y1, x2, y2)` for the CC Request button inside `ArmyOverviewWindow`.
+    pub army_overview_request_btn_search_rect: crate::helpers::image_search::RectBounds,
     /// Green "OK" button on ConfirmAttackWindow (Break Shield / confirm).
     pub confirm_attack_ok_btn: Rect,
     /// "Next" button on AttackPage while scouting.
@@ -146,6 +148,7 @@ impl Default for AttackRoiConfig {
             main_attack_btn: (20, 640, 100, 100),
             multiplayer_find_match_btn: (50, 500, 240, 65),
             army_overview_attack_btn: (835, 580, 170, 32),
+            army_overview_request_btn_search_rect: (920, 510, 1010, 570),
             confirm_attack_ok_btn: (825, 580, 175, 35),
             next_btn: (895, 545, 170, 70),
             surrender_ok_btn: (580, 450, 170, 70),

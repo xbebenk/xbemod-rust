@@ -177,19 +177,25 @@ pub async fn close_clan_chat(bot: &mut Bot) -> Result<()> {
     Ok(())
 }
 
-/// Run CC Request inside an already-open ChatDrawer. Returns `true` if a request was sent.
-pub async fn run_request_cc_in_open_chat(bot: &mut Bot) -> Result<bool> {
+/// Reusable helper: locate `request_btn.png` in `search_bounds`, check active/grey, tap, and confirm Send.
+pub async fn try_submit_cc_request_in_region(
+    bot: &mut Bot,
+    search_bounds: crate::helpers::image_search::RectBounds,
+    source_label: &str,
+) -> Result<bool> {
     let roi = bot.donate_roi.clone();
     let Some(req_tmpl) = load_button_template("request_btn") else {
         tracing::warn!(
-            "request: template {}/request_btn.png belum ada, lewati request",
+            "request ({}): template {}/request_btn.png belum ada, lewati request",
+            source_label,
             BUTTONS_DIR
         );
         return Ok(false);
     };
     let Some(send_tmpl) = load_button_template("send_request_btn") else {
         tracing::warn!(
-            "request: template {}/send_request_btn.png belum ada, lewati request",
+            "request ({}): template {}/send_request_btn.png belum ada, lewati request",
+            source_label,
             BUTTONS_DIR
         );
         return Ok(false);
@@ -199,32 +205,30 @@ pub async fn run_request_cc_in_open_chat(bot: &mut Bot) -> Result<bool> {
     let m = matcher_with_conf(bot.config.advanced.template_confidence);
 
     if let Some(made_tmpl) = load_button_template("request_made") {
-        if m.find_best_region(&screen, &made_tmpl, roi.request_btn_search_rect)
-            .is_some()
-        {
-            tracing::info!("request: Request CC masih cooldown / sudah dibuat");
+        if m.find_best_region(&screen, &made_tmpl, search_bounds).is_some() {
+            tracing::info!("request ({}): Request CC masih cooldown / sudah dibuat", source_label);
             return Ok(false);
         }
     }
 
-    let Some(req_match) = m.find_best_region(&screen, &req_tmpl, roi.request_btn_search_rect)
-    else {
+    let Some(req_match) = m.find_best_region(&screen, &req_tmpl, search_bounds) else {
         tracing::info!(
-            "request: tombol Request tidak tersedia (cooldown/CC penuh/tidak dalam clan)"
+            "request ({}): tombol Request tidak tersedia (cooldown/CC penuh/tidak dalam clan)",
+            source_label
         );
         return Ok(false);
     };
     if !is_slot_active(&screen, &req_match, &req_tmpl) {
         let ((pl, pc), (tl, tc)) = slot_luma_chroma(&screen, &req_match, &req_tmpl);
         tracing::info!(
-            "request: tombol Request berwarna abu-abu (CC sudah penuh), skip (luma={:.0}/{:.0}, chroma={:.1}/{:.1})",
-            pl, tl, pc, tc
+            "request ({}): tombol Request berwarna abu-abu (CC sudah penuh), skip (luma={:.0}/{:.0}, chroma={:.1}/{:.1})",
+            source_label, pl, tl, pc, tc
         );
         return Ok(false);
     }
 
     let (rx, ry) = req_match.center();
-    tracing::info!("request: klik tombol Request di ({}, {})", rx, ry);
+    tracing::info!("request ({}): klik tombol Request di ({}, {})", source_label, rx, ry);
     tap(&*bot.emulator, rx, ry).await?;
 
     for _ in 0..10 {
@@ -233,20 +237,49 @@ pub async fn run_request_cc_in_open_chat(bot: &mut Bot) -> Result<bool> {
         if let Some(send_match) = m.find_best_region(&s, &send_tmpl, roi.send_request_btn_rect) {
             let (sx, sy) = send_match.center();
             tracing::info!(
-                "request: tombol Send terdeteksi di ({}, {}) conf={:.2} -> klik rect {:?}",
+                "request ({}): tombol Send terdeteksi di ({}, {}) conf={:.2} -> klik rect {:?}",
+                source_label,
                 sx,
                 sy,
                 send_match.confidence,
                 roi.send_request_click_rect
             );
             tap_rect_center(&*bot.emulator, roi.send_request_click_rect).await?;
-            crate::control::sleep_control(Duration::from_millis(500)).await?;
+            crate::control::sleep_control(Duration::from_millis(600)).await?;
             return Ok(true);
         }
     }
 
-    tracing::warn!("request: popup Send Request tidak muncul");
+    tracing::warn!("request ({}): popup Send Request tidak muncul", source_label);
     Ok(false)
+}
+
+/// Run CC Request inside an already-open ChatDrawer. Returns `true` if a request was sent.
+pub async fn run_request_cc_in_open_chat(bot: &mut Bot) -> Result<bool> {
+    try_submit_cc_request_in_region(bot, bot.donate_roi.request_btn_search_rect, "chat").await
+}
+
+/// Try CC Request from `ArmyOverviewWindow` before attacking if request is enabled and due.
+pub async fn try_request_cc_in_army_overview(bot: &mut Bot) -> Result<bool> {
+    let donate_cfg = bot.config.donate.clone();
+    if !donate_cfg.request_enabled {
+        return Ok(false);
+    }
+    let request_due = bot
+        .last_request
+        .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.request_interval_secs))
+        .unwrap_or(true);
+    if !request_due {
+        tracing::debug!("request (ArmyOverview): cooldown belum habis, lewati");
+        return Ok(false);
+    }
+
+    let bounds = bot.attack_roi.army_overview_request_btn_search_rect;
+    let sent = try_submit_cc_request_in_region(bot, bounds, "ArmyOverview").await?;
+    if sent {
+        bot.last_request = Some(Instant::now());
+    }
+    Ok(sent)
 }
 
 /// Open chat, try requesting CC, then close chat.

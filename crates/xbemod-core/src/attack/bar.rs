@@ -755,7 +755,7 @@ fn merge_scanned_slots(bar: &mut AttackBar, scanned_slots: Vec<AttackSlot>) -> V
                 existing.ocr_y = cand.ocr_y;
                 existing.header_pixel = cand.header_pixel;
                 if (existing.amount == 0 && !existing.kind.is_special())
-                    || (existing.kind == UnitKind::Spell && cand.amount > existing.amount)
+                    || (!existing.kind.is_special() && cand.amount > existing.amount)
                 {
                     existing.amount = cand.amount;
                     updated_indices.push(pos);

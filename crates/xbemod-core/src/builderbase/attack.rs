@@ -19,7 +19,11 @@ use crate::screen::{
     check_main_screen, detect_screen, dismiss_screen_step_with_image, wait_main_screen_kind,
     MainKind, ScreenStep,
 };
-use crate::village::scenery::{expand_diamond_tiles, get_scenery_ref, resolve_ref_1080, ScanScope};
+use crate::village::objects::find_tree_with_probe;
+use crate::village::scenery::{
+    compute_dynamic_diamond, expand_diamond_tiles, get_scenery_ref, resolve_ref_1080, ScanScope,
+    BUILDER_SCENERIES,
+};
 use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
 use std::path::Path;
@@ -548,6 +552,7 @@ fn is_bb_attack_page(
             | ScreenStep::ConfirmAttackWindow
             | ScreenStep::ReturnHome
             | ScreenStep::ReturnHomeLose
+            | ScreenStep::ReturnHomeBb
             | ScreenStep::Problem
             | ScreenStep::Loading
             | ScreenStep::Logo
@@ -570,8 +575,27 @@ fn safe_bb_point(pt: (i32, i32), bounds: (i32, i32, i32, i32)) -> (i32, i32) {
     (x, y)
 }
 
+fn resolve_bb_diamond_from_tree(img: &Image) -> Option<(&'static str, (i32, i32), f32, f32, (i32, i32, i32, i32))> {
+    let mut best: Option<(&'static str, crate::village::objects::TreeResult, f32)> = None;
+    for &code in BUILDER_SCENERIES {
+        let (tree, probe) = find_tree_with_probe(img, code);
+        if tree.template.is_empty() {
+            continue;
+        }
+        let zoom = probe.map(|p| p.4).filter(|&s| s > 0.0).unwrap_or(1.0);
+        if best.as_ref().map_or(true, |b| tree.confidence > b.1.confidence) {
+            best = Some((code, tree, zoom));
+        }
+    }
+    let (code, tree, zoom) = best?;
+    let r = get_scenery_ref(code)?;
+    let diamond = compute_dynamic_diamond(r, (tree.x, tree.y), tree.reference, zoom);
+    Some((code, (tree.x, tree.y), tree.confidence, zoom, diamond))
+}
+
 async fn resolve_bb_enemy_diamond(bot: &mut Bot) -> Result<(i32, i32, i32, i32)> {
     // BB opponent always starts zoomed-in -> force zoom-out before measuring BL/BH diamond.
+    let mut last_img: Option<Image> = None;
     for z_attempt in 1..=2 {
         check_control().await?;
         tracing::info!("BB Attack: zoom_out enemy base ({}/2)...", z_attempt);
@@ -592,6 +616,24 @@ async fn resolve_bb_enemy_diamond(bot: &mut Bot) -> Result<(i32, i32, i32, i32)>
                 );
                 return Ok(d);
             }
+        }
+        last_img = Some(img);
+    }
+
+    // Saat scouting BB, stoneBL/stoneBH sering ketutupan tombol Boost Heroes di kiri-bawah.
+    // Pakai treeBL/treeBH di pojok kanan-atas yang bersih untuk deteksi BL vs BH & geser diamond.
+    if let Some(ref img) = last_img {
+        if let Some((code, pos, conf, zoom, d)) = resolve_bb_diamond_from_tree(img) {
+            tracing::info!(
+                "BB Attack: stone ketutupan HUD -> scenery={} terukur via tree ({},{}) conf={:.3} zoom={:.3} diamond={:?}",
+                code,
+                pos.0,
+                pos.1,
+                conf,
+                zoom,
+                d
+            );
+            return Ok(d);
         }
     }
 
@@ -630,6 +672,7 @@ async fn surrender_and_return_home_bb(bot: &mut Bot, roi: &BuilderBaseRoiConfig)
         match step {
             ScreenStep::ReturnHome
             | ScreenStep::ReturnHomeLose
+            | ScreenStep::ReturnHomeBb
             | ScreenStep::StarBonusPage
             | ScreenStep::PostDefense => {
                 dismiss_screen_step_with_image(&*bot.emulator, step, Some(&img), &bot.screen_cfg)
@@ -796,7 +839,7 @@ pub async fn run_builder_base_attack(
 
     // 2. Tap Find Now! and wait for BB AttackPage (15s per attempt; auto Cancel + retry if clouds stall)
     const MAX_SEARCH_ATTEMPTS: usize = 2;
-    const SEARCH_ATTEMPT_SECS: u64 = 15;
+    const SEARCH_ATTEMPT_SECS: u64 = 25;
     const BB_CLOUD_CANCEL_BTN: Rect = (475, 596, 130, 38);
 
     let mut found_opponent = false;
@@ -828,6 +871,10 @@ pub async fn run_builder_base_attack(
                 tap_rect_random(&*bot.emulator, roi.bb_find_now_btn).await?;
             }
             if tokio::time::Instant::now() >= search_deadline {
+                if is_bb_end_battle_visible(&s, roi) || is_bb_scout_timer_visible(&s) {
+                    found_opponent = true;
+                    break;
+                }
                 attempt_timed_out = true;
                 if is_bb_searching_clouds(&s) {
                     tracing::warn!(
@@ -1025,7 +1072,7 @@ pub async fn run_builder_base_attack(
         if is_bb_return_home(&img, roi)
             || matches!(
                 detect_screen(&analyzer, &img, &cfg),
-                ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose
+                ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose | ScreenStep::ReturnHomeBb
             )
         {
             tracing::info!("BB Attack: battle selesai (ReturnHome)");

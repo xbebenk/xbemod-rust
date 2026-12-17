@@ -30,7 +30,7 @@ pub struct DonateRoiConfig {
 impl Default for DonateRoiConfig {
     fn default() -> Self {
         Self {
-            donate_btn_search_rect: (240, 75, 455, 650),
+            donate_btn_search_rect: (240, 175, 430, 680),
             request_btn_search_rect: (340, 700, 420, 750),
             send_request_btn_rect: (630, 475, 720, 550),
             send_request_click_rect: (580, 475, 200, 70),
