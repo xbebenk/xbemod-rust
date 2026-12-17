@@ -35,21 +35,36 @@ impl VillageSizeResult {
 
 /// Hitung ukuran desa sendiri (memakai `ScanScope::HomeVillage` ketat agar super cepat).
 pub fn get_village_size(screen: &Image) -> VillageSizeResult {
-    let res = get_village_size_inner(screen, ScanScope::HomeVillage, true);
+    let res = get_village_size_inner(screen, ScanScope::HomeVillage, true, false);
     if res.scenery == "DS_FALLBACK" {
-        return get_village_size_inner(screen, ScanScope::AllSceneries, true);
+        return get_village_size_inner(screen, ScanScope::AllSceneries, true, false);
     }
     res
+}
+
+/// Hitung ukuran desa sendiri di seluruh scenery secara ketat (tanpa menyimpan `unknown_sceneries`).
+pub fn get_village_size_strict_all(screen: &Image) -> VillageSizeResult {
+    get_village_size_inner(screen, ScanScope::AllSceneries, true, false)
 }
 
 /// Hitung ukuran desa (stone + tree + rasio zoom + batas DiamondInner 1080x760).
 /// Jika scenery tidak ditemukan saat `AllSceneries` (attack), otomatis fallback ke Classic (`DS`)
 /// dan menyimpan screenshot ke `Logs/unknown_sceneries/` untuk bahan template baru.
 pub fn get_village_size_with_scope(screen: &Image, scope: ScanScope) -> VillageSizeResult {
-    get_village_size_inner(screen, scope, scope != ScanScope::AllSceneries)
+    get_village_size_inner(
+        screen,
+        scope,
+        scope != ScanScope::AllSceneries,
+        scope == ScanScope::AllSceneries,
+    )
 }
 
-fn get_village_size_inner(screen: &Image, scope: ScanScope, strict_stone_conf: bool) -> VillageSizeResult {
+fn get_village_size_inner(
+    screen: &Image,
+    scope: ScanScope,
+    strict_stone_conf: bool,
+    save_unknown: bool,
+) -> VillageSizeResult {
     let candidates = if strict_stone_conf {
         find_stone_candidates_strict_with_scope(screen, scope, 0.85, 3)
     } else {
@@ -57,7 +72,7 @@ fn get_village_size_inner(screen: &Image, scope: ScanScope, strict_stone_conf: b
     };
 
     if candidates.is_empty() {
-        if scope == ScanScope::AllSceneries {
+        if save_unknown {
             let dbg = Path::new("Logs").join("unknown_sceneries");
             let _ = std::fs::create_dir_all(&dbg);
             let ts = SystemTime::now()

@@ -1,6 +1,6 @@
 //! Village landmark detection: find stone & tree templates by scenery scope.
 
-use crate::village::scenery::{get_scenery_ref, ScanScope, BUILDER_SCENERIES, HOME_SCENERIES, VILLAGE_REF_SIZE};
+use crate::village::scenery::{get_scenery_ref, ScanScope, BUILDER_SCENERIES, HOME_SCENERIES, NORMAL_SCENERIES, VILLAGE_REF_SIZE};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use xbemod_vision::{Image, Template, TemplateMatcher};
@@ -84,6 +84,7 @@ fn load_templates(
         }
 
         match scope {
+            ScanScope::NormalVillage if !NORMAL_SCENERIES.contains(&code.as_str()) => continue,
             ScanScope::HomeVillage if !HOME_SCENERIES.contains(&code.as_str()) => continue,
             ScanScope::BuilderBase if !BUILDER_SCENERIES.contains(&code.as_str()) => continue,
             _ => {}
@@ -245,7 +246,7 @@ pub fn find_stone_with_scope(screen: &Image, scope: ScanScope) -> StoneResult {
     StoneResult::default()
 }
 pub fn find_stone_candidates_with_scope(screen: &Image, scope: ScanScope, min_conf: f32, top_n: usize) -> Vec<StoneResult> {
-    let respect_expected = matches!(scope, ScanScope::HomeVillage | ScanScope::BuilderBase);
+    let respect_expected = matches!(scope, ScanScope::NormalVillage | ScanScope::HomeVillage | ScanScope::BuilderBase);
     find_stone_candidates_with_options(screen, scope, min_conf, top_n, respect_expected)
 }
 
@@ -698,5 +699,30 @@ mod tests {
             "Scenery template/calibration mismatch:\n{}",
             report.errors.join("\n")
         );
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn normal_and_builder_scopes_isolate_templates() {
+        let dir = resolve_villagesize_dir().join("stone");
+        let normal: Vec<String> = load_templates(&dir, "stone", ScanScope::NormalVillage)
+            .into_iter()
+            .map(|(c, _, _, _)| c)
+            .collect();
+        let builder: Vec<String> = load_templates(&dir, "stone", ScanScope::BuilderBase)
+            .into_iter()
+            .map(|(c, _, _, _)| c)
+            .collect();
+
+        assert!(!normal.is_empty());
+        assert!(normal.iter().all(|c| NORMAL_SCENERIES.contains(&c.as_str())));
+        assert!(!normal.iter().any(|c| c == "BL" || c == "BH" || c == "MA"));
+
+        assert!(!builder.is_empty());
+        assert!(builder.iter().all(|c| BUILDER_SCENERIES.contains(&c.as_str())));
     }
 }

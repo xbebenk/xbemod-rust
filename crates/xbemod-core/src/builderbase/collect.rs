@@ -7,7 +7,8 @@ use crate::helpers::image_search::{match_in_rect, rect_bounds};
 use crate::helpers::pixels::grab_screen;
 use crate::screen::{detect_screen, ScreenStep};
 use crate::village::scenery::is_inside_diamond;
-use crate::village::size::get_village_size;
+use crate::village::scenery::ScanScope;
+use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
 use std::path::Path;
 use std::time::Duration;
@@ -318,7 +319,7 @@ pub async fn collect_builder_base(
     let (scenery, diamond) = match bot.village_diamond {
         Some(d) => ("cached".to_string(), Some(d)),
         None => {
-            let vs = get_village_size(&screen);
+            let vs = get_village_size_with_scope(&screen, ScanScope::BuilderBase);
             if let Some(d) = vs.diamond {
                 bot.village_diamond = Some(d);
             }

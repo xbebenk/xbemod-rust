@@ -3,6 +3,7 @@
 /// Skala default resolusi 1080x760 terhadap referensi lama 860x732 (diukur dari DS: 675.36 / 592.24).
 pub const DEFAULT_RES_SCALE: f32 = 675.36 / 592.24;
 
+pub(crate) const NORMAL_SCENERIES: &[&str] = &["DS", "DM", "CS", "JS", "MS"];
 pub(crate) const HOME_SCENERIES: &[&str] = &["DS", "DM", "CS", "JS", "MS", "BL", "BH"];
 pub(crate) const BUILDER_SCENERIES: &[&str] = &["BL", "BH"];
 
@@ -175,6 +176,8 @@ pub fn compute_dynamic_diamond(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanScope {
+    /// Hanya 5 scenery gratis bawaan Normal Village (DS, DM, CS, JS, MS).
+    NormalVillage,
     /// Hanya scenery gratis bawaan CoC (Classic, Jungle, Magic, Builder Base) untuk desa sendiri.
     HomeVillage,
     /// Khusus Builder Base (BL & BH).

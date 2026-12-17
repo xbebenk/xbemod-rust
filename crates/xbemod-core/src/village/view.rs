@@ -4,7 +4,6 @@ use crate::helpers::click::random_center_drag;
 use crate::screen::{check_main_screen, detect_screen, dismiss_screen_step_with_image, MainKind, ScreenStep};
 use crate::village::objects::StoneResult;
 use crate::village::scenery::{diamond_center, get_scenery_ref, resolve_stone_ref_1080};
-use crate::village::size::get_village_size;
 use xbemod_vision::ColorAnalyzer;
 
 
@@ -130,7 +129,12 @@ pub async fn converge_view(
         let vs = if is_builder {
             crate::village::size::get_village_size_with_scope(&screen, crate::village::scenery::ScanScope::BuilderBase)
         } else {
-            get_village_size(&screen)
+            let res = crate::village::size::get_village_size_with_scope(&screen, crate::village::scenery::ScanScope::NormalVillage);
+            if res.scenery == "DS_FALLBACK" && stone_misses >= 2 {
+                crate::village::size::get_village_size_strict_all(&screen)
+            } else {
+                res
+            }
         };
         let stone = vs.stone.clone();
 

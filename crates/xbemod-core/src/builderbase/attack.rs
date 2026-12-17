@@ -581,7 +581,7 @@ async fn resolve_bb_enemy_diamond(bot: &mut Bot) -> Result<(i32, i32, i32, i32)>
         sleep_control(Duration::from_millis(650)).await?;
 
         let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let vs = get_village_size_with_scope(&img, ScanScope::HomeVillage);
+        let vs = get_village_size_with_scope(&img, ScanScope::BuilderBase);
         if vs.is_measured() {
             if let Some(d) = vs.diamond {
                 tracing::info!(
