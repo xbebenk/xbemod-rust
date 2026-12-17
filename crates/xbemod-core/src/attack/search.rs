@@ -776,14 +776,14 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
                             .await?;
                     let next_step = detect_screen_in_context(&analyzer, &after, &bot.screen_cfg, ScreenContext::Attack);
-                    if matches!(next_step, ScreenStep::ConfirmSurrenderWindow | ScreenStep::AttackPage) {
+                    if matches!(next_step, ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow | ScreenStep::AttackPage) {
                         tracing::info!("Attack: tap confirm Surrender OK");
                         tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
                     }
                 }
             }
-            ScreenStep::ConfirmSurrenderWindow => {
-                tracing::info!("Attack: ConfirmSurrenderWindow terdeteksi -> tap confirm Surrender OK");
+            ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow => {
+                tracing::info!("Attack: {:?} terdeteksi -> tap confirm Surrender OK", step);
                 tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
             }
             other => {

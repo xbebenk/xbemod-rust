@@ -130,6 +130,7 @@ pub struct Bot {
     pub attack_report: crate::attack::report::SessionLootReport,
     pub last_village_report: Option<crate::village::report::VillageReport>,
     visit_attacks_done: u8,
+    last_log_cleanup: Instant,
 }
 
 impl Bot {
@@ -318,6 +319,7 @@ impl Bot {
             attack_report: crate::attack::report::SessionLootReport::default(),
             last_village_report: None,
             visit_attacks_done: 0,
+            last_log_cleanup: Instant::now(),
         };
         bot.sync_account_th_to_runtime(None);
         bot
@@ -1006,6 +1008,7 @@ impl Bot {
     /// Enter the main bot loop. Runs until stopped.
     pub async fn run(&mut self) -> Result<()> {
         tracing::info!("Bot started for profile {}", self.profile.name);
+        let _sleep_guard = xbemod_common::SleepInhibitorGuard::new();
         self.state = BotState::Running;
         if let Ok(mut t) = self.telemetry.lock() {
             t.adb_serial = self.emulator.serial().to_string();
@@ -1023,6 +1026,18 @@ impl Bot {
                     continue;
                 }
                 RunState::Running => {}
+            }
+
+            if self.last_log_cleanup.elapsed() >= Duration::from_secs(6 * 3600) {
+                let cleaned = xbemod_common::cleanup_default_logs();
+                if cleaned.removed_files > 0 {
+                    tracing::info!(
+                        "Logs cleanup (periodic): removed {} old/debug file(s) ({:.2} MB freed)",
+                        cleaned.removed_files,
+                        cleaned.freed_bytes as f64 / (1024.0 * 1024.0)
+                    );
+                }
+                self.last_log_cleanup = Instant::now();
             }
 
             let ctrl = self.control.clone();

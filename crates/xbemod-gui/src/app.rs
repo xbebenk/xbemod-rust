@@ -647,6 +647,7 @@ impl ConfigApp {
             .eq_ignore_ascii_case("SharedFolder");
         sess_cfg.use_shared_folder_capture = use_shared;
         sess_cfg.skip_disk_screenshot = !use_shared;
+        sess_cfg.headless = self.config.advanced.headless;
         sess_cfg
     }
 
@@ -4968,6 +4969,7 @@ impl ConfigApp {
                         if self.running {
                             if step == "Bot running." {
                                 self.set_config_status("Bot is Running", false);
+                                self.sync_emulator_visibility();
                             } else {
                                 self.set_config_status(step, false);
                             }

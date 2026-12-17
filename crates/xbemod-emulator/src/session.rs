@@ -41,6 +41,7 @@ pub struct EmulatorSessionConfig {
     pub input_mode: InputMode,
     pub skip_disk_screenshot: bool,
     pub use_shared_folder_capture: bool,
+    pub headless: bool,
     pub minitouch_bin: PathBuf,
     pub expected_width: u32,
     pub expected_height: u32,
@@ -61,6 +62,7 @@ impl From<&GeneralConfig> for EmulatorSessionConfig {
             input_mode: cfg.input_mode,
             skip_disk_screenshot: true,
             use_shared_folder_capture: false,
+            headless: false,
             minitouch_bin: PathBuf::from(DEFAULT_LOCAL_MINITOUCH),
             expected_width: REQUIRED_SCREEN_WIDTH,
             expected_height: REQUIRED_SCREEN_HEIGHT,
@@ -364,6 +366,13 @@ pub async fn connect_mumu_session_with_progress(
         report(&format!("Starting MuMu instance {} & waiting for ADB...", index));
     }
     let mut info = launch_mumu(&paths, index, true).await?;
+
+    if cfg.headless {
+        report("Headless mode: menyembunyikan window MuMu...");
+        if let Err(e) = crate::window::hide_window(&paths, index).await {
+            tracing::warn!("Headless mode: gagal hide_window instance {}: {}", index, e);
+        }
+    }
 
     if cfg.enforce_display_settings {
         info.screen_size = (cfg.expected_width, cfg.expected_height);

@@ -68,6 +68,7 @@ pub async fn setup_bot(
 ) -> Result<Bot> {
     let profile = Profile::load(profiles_dir.join(&profile_name))?;
     let mut sess_cfg = EmulatorSessionConfig::from(&profile.config.general);
+    sess_cfg.headless = profile.config.advanced.headless;
     if let Some(ov) = instance_override {
         sess_cfg.instance = ov;
     }
@@ -96,6 +97,7 @@ pub async fn capture_fresh_screen(
 ) -> Result<Image> {
     let profile = Profile::load(profiles_dir.join(&profile_name))?;
     let mut sess_cfg = EmulatorSessionConfig::from(&profile.config.general);
+    sess_cfg.headless = profile.config.advanced.headless;
     if let Some(ov) = instance_override {
         sess_cfg.instance = ov;
     }

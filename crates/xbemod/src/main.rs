@@ -1010,7 +1010,7 @@ async fn run_headless(
     instance_override: Option<String>,
 ) -> Result<()> {
     tracing::info!("Starting headless bot for profile '{}'", profile_name);
-    let mut bot = crate::setup::setup_bot(profile_name, profiles_dir, instance_override).await?;
+    let mut bot = crate::setup::setup_bot(profile_name.clone(), profiles_dir.clone(), instance_override.clone()).await?;
 
     tracing::info!(
         "Instance {:?} running at {}",
@@ -1037,8 +1037,24 @@ async fn run_headless(
 
     tracing::info!("Game '{}' is running and in foreground", bot.package);
 
+    let mumu_target = crate::setup::resolve_target(
+        profile_name.clone(),
+        profiles_dir.clone(),
+        instance_override.clone(),
+    )
+    .await
+    .ok()
+    .and_then(|(p, paths, idx, _)| {
+        (!xbemod_emulator::is_bluestacks_emulator(&p.config.general.emulator))
+            .then_some((paths, idx))
+    });
+
     let control = Arc::new(Mutex::new(RunState::Running));
-    spawn_cli_commands(Arc::clone(&control));
+    spawn_cli_commands(
+        Arc::clone(&control),
+        tokio::runtime::Handle::current(),
+        mumu_target,
+    );
     let ctrl_c_control = Arc::clone(&control);
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
@@ -1057,8 +1073,12 @@ async fn run_headless(
 
 /// Spawn a thread that reads interactive commands from stdin and applies them
 /// to the shared bot control state.
-fn spawn_cli_commands(control: Arc<Mutex<RunState>>) {
-    println!("[cmd] interactive mode: type /help for commands (/pause, /resume, /stop, /status)");
+fn spawn_cli_commands(
+    control: Arc<Mutex<RunState>>,
+    rt_handle: tokio::runtime::Handle,
+    mumu_target: Option<(xbemod_emulator::MuMuPaths, u32)>,
+) {
+    println!("[cmd] interactive mode: type /help for commands (/pause, /resume, /stop, /show, /hide, /status)");
     std::thread::spawn(move || {
         let stdin = io::stdin();
         let mut stdout = io::stdout();
@@ -1098,6 +1118,26 @@ fn spawn_cli_commands(control: Arc<Mutex<RunState>>) {
                     }
                     println!("[cmd] bot stopping");
                 }
+                "show" => {
+                    if let Some((ref paths, idx)) = mumu_target {
+                        match rt_handle.block_on(xbemod_emulator::show_window(paths, idx)) {
+                            Ok(()) => println!("[cmd] emulator instance {} shown", idx),
+                            Err(e) => println!("[cmd] failed to show emulator: {}", e),
+                        }
+                    } else {
+                        println!("[cmd] show/hide only supported on MuMu instances");
+                    }
+                }
+                "hide" => {
+                    if let Some((ref paths, idx)) = mumu_target {
+                        match rt_handle.block_on(xbemod_emulator::hide_window(paths, idx)) {
+                            Ok(()) => println!("[cmd] emulator instance {} hidden", idx),
+                            Err(e) => println!("[cmd] failed to hide emulator: {}", e),
+                        }
+                    } else {
+                        println!("[cmd] show/hide only supported on MuMu instances");
+                    }
+                }
                 "status" => {
                     if let Ok(state) = control.lock() {
                         println!("[cmd] state = {:?}", *state);
@@ -1108,6 +1148,8 @@ fn spawn_cli_commands(control: Arc<Mutex<RunState>>) {
                     println!("  /start, /resume  - resume the bot loop");
                     println!("  /pause           - pause actions (loop stays alive)");
                     println!("  /stop, /quit     - stop the bot and exit");
+                    println!("  /show            - show MuMu emulator window");
+                    println!("  /hide            - hide MuMu emulator window");
                     println!("  /status          - show current state");
                     println!("  /help            - show this help");
                 }

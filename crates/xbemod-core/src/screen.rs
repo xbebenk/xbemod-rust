@@ -2383,10 +2383,49 @@ pub fn is_star_bonus_page_bb(img: &Image) -> bool {
     false
 }
 
+/// Builder Base post-battle / Star Bonus / result modal variant with solid black bottom bar
+/// (`y=695..745`) and centered green `Okay` / `Return Home` button at `(455..625, 622..672)`.
+pub fn is_bb_post_battle_modal_green_btn(img: &Image) -> bool {
+    let (iw, ih) = img.dimensions();
+    if iw < 980 || ih < 750 {
+        return false;
+    }
+
+    let mut black_samples = 0usize;
+    let mut black_hits = 0usize;
+    for y in (695u32..745).step_by(5) {
+        for x in (120u32..960).step_by(30) {
+            let p = img.get_pixel(x, y).0;
+            black_samples += 1;
+            if p[0] <= 12 && p[1] <= 12 && p[2] <= 12 {
+                black_hits += 1;
+            }
+        }
+    }
+    if black_samples == 0 || black_hits * 10 < black_samples * 9 {
+        return false;
+    }
+
+    let mut green_ok = 0usize;
+    for y in (622u32..672).step_by(2) {
+        for x in (455u32..625).step_by(2) {
+            let p = img.get_pixel(x, y).0;
+            if p[1] >= 150 && p[1] >= p[0].saturating_add(30) && p[1] >= p[2].saturating_add(60) {
+                green_ok += 1;
+                if green_ok >= 500 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Star Bonus reward popup (Home Village gold or Builder Base blue theme).
 pub fn is_star_bonus_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     stage_match(analyzer, img, cfg, &cfg.star_bonus_page, "star_bonus_page")
         || is_star_bonus_page_bb(img)
+        || is_bb_post_battle_modal_green_btn(img)
 }
 
 /// Top-right Builder upgrade dropdown menu.
@@ -2424,18 +2463,23 @@ pub fn is_multiplayer_window(
 }
 
 
-/// End Battle / Surrender confirmation popup over darkened AttackPage.
+/// End Battle / Surrender confirmation popup over darkened AttackPage (Main Village or Builder Base).
 pub fn is_confirm_surrender_window(
     analyzer: &ColorAnalyzer,
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    let dimmed_attack_bg = [
+    let dimmed_main_attack_bg = [
         PixelPoint::rgb(24, 610, 0x68, 0x07, 0x07),
         PixelPoint::rgb(1065, 31, 0x80, 0x80, 0x1F),
     ];
+    let dimmed_bb_attack_bg = [
+        PixelPoint::rgb(24, 570, 0x77, 0x2F, 0x30),
+    ];
+    let in_battle_bg = all_match(analyzer, img, &dimmed_main_attack_bg, cfg.tolerance)
+        || all_match(analyzer, img, &dimmed_bb_attack_bg, cfg.tolerance);
     all_match(analyzer, img, &cfg.confirm_attack_window, cfg.tolerance)
-        && all_match(analyzer, img, &dimmed_attack_bg, cfg.tolerance)
+        && in_battle_bg
         && verify_optional_stage_template(img, cfg, "confirm_surrender_window")
 }
 
@@ -2772,7 +2816,9 @@ pub async fn dismiss_screen_step_with_image(
             Ok(false)
         }
         ScreenStep::StarBonusPage => {
-            if img.map_or(false, is_star_bonus_page_bb) {
+            if img.map_or(false, is_bb_post_battle_modal_green_btn) {
+                tap_if_calibrated(emulator, "Builder Base post-battle/bonus page", (470, 628, 140, 40)).await
+            } else if img.map_or(false, is_star_bonus_page_bb) {
                 tap_if_calibrated(emulator, "Builder Base Star Bonus page", (465, 533, 150, 50)).await
             } else {
                 tap_if_calibrated(emulator, "Star Bonus page", cfg.star_bonus_page_ok).await
@@ -3867,5 +3913,69 @@ mod tests {
         assert_eq!(detect_main_kind_in_dir(&analyzer, &builder, &cfg, &tmp), MainKind::Builder);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod surrender_and_bb_bonus_tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn confirm_surrender_matches_main_and_bb_dimmed_bg_without_break_shield_false_positive() {
+        let mut cfg = CoCScreenConfig::default();
+        cfg.use_screen_templates = false;
+        let analyzer = ColorAnalyzer::new();
+
+        // Main Village dimmed Surrender
+        let mut mv = RgbaImage::from_pixel(1080, 760, Rgba([10, 10, 10, 255]));
+        mv.put_pixel(660, 495, Rgba([0x6D, 0xBC, 0x20, 255]));
+        mv.put_pixel(405, 495, Rgba([0xDB, 0x4F, 0x22, 255]));
+        mv.put_pixel(24, 610, Rgba([0x68, 0x07, 0x07, 255]));
+        mv.put_pixel(1065, 31, Rgba([0x80, 0x80, 0x1F, 255]));
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &mv, &cfg, ScreenContext::Attack),
+            ScreenStep::ConfirmSurrenderWindow
+        );
+
+        // Builder Base dimmed Surrender
+        let mut bb = RgbaImage::from_pixel(1080, 760, Rgba([11, 25, 23, 255]));
+        bb.put_pixel(660, 495, Rgba([0x6D, 0xBC, 0x20, 255]));
+        bb.put_pixel(405, 495, Rgba([0xDB, 0x4F, 0x22, 255]));
+        bb.put_pixel(24, 570, Rgba([0x77, 0x2F, 0x30, 255]));
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &bb, &cfg, ScreenContext::Attack),
+            ScreenStep::ConfirmSurrenderWindow
+        );
+
+        // Break Shield (no dimmed End Battle button) stays ConfirmAttackWindow
+        let mut brk = RgbaImage::from_pixel(1080, 760, Rgba([20, 30, 40, 255]));
+        brk.put_pixel(660, 495, Rgba([0x6D, 0xBC, 0x20, 255]));
+        brk.put_pixel(405, 495, Rgba([0xDB, 0x4F, 0x22, 255]));
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &brk, &cfg, ScreenContext::Attack),
+            ScreenStep::ConfirmAttackWindow
+        );
+    }
+
+    #[test]
+    fn bb_post_battle_modal_green_btn_detects_lower_button_with_black_bar() {
+        let mut cfg = CoCScreenConfig::default();
+        cfg.use_screen_templates = false;
+        let analyzer = ColorAnalyzer::new();
+
+        let mut img = RgbaImage::from_pixel(1080, 760, Rgba([22, 36, 73, 255]));
+        for y in 690..760 {
+            for x in 0..1080 {
+                img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+        }
+        for y in 625..670 {
+            for x in 460..620 {
+                img.put_pixel(x, y, Rgba([0x8B, 0xD4, 0x3B, 255]));
+            }
+        }
+        assert!(is_bb_post_battle_modal_green_btn(&img));
+        assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::StarBonusPage);
     }
 }

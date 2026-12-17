@@ -1941,7 +1941,7 @@ impl ConfigApp {
                 "Save debug screenshots (Temp/Debug)",
             );
             ui.add_space(4.0);
-            widgets::toggle_switch(ui, &mut s.config.advanced.headless, "Headless mode");
+            widgets::toggle_switch(ui, &mut s.config.advanced.headless, "Hide emulator when bot start");
             ui.add_space(4.0);
             widgets::toggle_switch(
                 ui,
