@@ -545,6 +545,26 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
     bot.last_builder_base = Some(Instant::now());
     tracing::info!("=== Builder Base Routine END ===");
 
+    if let Err(ref e) = inner_res {
+        if !crate::control::is_stopped_error(e) {
+            let recovered_normal = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
+                .await
+                .map(|img| {
+                    detect_screen(&analyzer, &img, &bot.screen_cfg) == ScreenStep::MainScreen
+                        && check_main_screen(&analyzer, &img, &bot.screen_cfg)
+                            == Some(MainKind::Normal)
+                })
+                .unwrap_or(false);
+            if recovered_normal {
+                tracing::warn!(
+                    "Builder Base routine sempat error ({:#}), namun layar sudah pulih di MainScreen(Normal); lanjutkan loop normal.",
+                    e
+                );
+                return Ok(());
+            }
+        }
+    }
+
     inner_res
 }
 

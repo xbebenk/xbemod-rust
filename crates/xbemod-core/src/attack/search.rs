@@ -723,7 +723,7 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
     let analyzer = ColorAnalyzer::new();
     let timeout = Duration::from_secs(60);
     let mut deadline = tokio::time::Instant::now() + timeout;
-    let mut tapped_end = false;
+    let mut last_end_tap: Option<tokio::time::Instant> = None;
     let mut report_loot = ReturnHomeReportLoot::default();
     let mut read_done = false;
 
@@ -765,11 +765,11 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                 sleep_control(Duration::from_millis(1000)).await?;
             }
             ScreenStep::AttackPage => {
-                if !tapped_end {
+                if last_end_tap.map_or(true, |t| t.elapsed() >= Duration::from_secs(3)) {
                     tracing::info!("Attack: tap End Battle");
                     dismiss_screen_step(&*bot.emulator, ScreenStep::AttackPage, &bot.screen_cfg)
                         .await?;
-                    tapped_end = true;
+                    last_end_tap = Some(tokio::time::Instant::now());
                     sleep_control(Duration::from_millis(700)).await?;
                     // Jika muncul popup konfirmasi Surrender (bukan fade auto-finish 100%), tap surrender_ok_btn.
                     let after =

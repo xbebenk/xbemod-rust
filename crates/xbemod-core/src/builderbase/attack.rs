@@ -607,8 +607,8 @@ async fn resolve_bb_enemy_diamond(bot: &mut Bot) -> Result<(i32, i32, i32, i32)>
 
 async fn surrender_and_return_home_bb(bot: &mut Bot, roi: &BuilderBaseRoiConfig) -> Result<()> {
     let analyzer = ColorAnalyzer::new();
-    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(45);
-    let mut tapped_end = false;
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(75);
+    let mut last_end_tap: Option<tokio::time::Instant> = None;
 
     loop {
         deadline += check_control().await?;
@@ -648,10 +648,12 @@ async fn surrender_and_return_home_bb(bot: &mut Bot, roi: &BuilderBaseRoiConfig)
                     .await?;
             }
             _ => {
-                if is_bb_end_battle_visible(&img, roi) && !tapped_end {
+                let end_ready = last_end_tap
+                    .map_or(true, |t| t.elapsed() >= Duration::from_secs(3));
+                if is_bb_end_battle_visible(&img, roi) && end_ready {
                     tracing::info!("BB Attack: tap End Battle {:?}", roi.bb_end_battle_btn);
                     tap_rect_random(&*bot.emulator, roi.bb_end_battle_btn).await?;
-                    tapped_end = true;
+                    last_end_tap = Some(tokio::time::Instant::now());
                     sleep_control(Duration::from_millis(750)).await?;
                     let after =
                         grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path)
@@ -660,8 +662,7 @@ async fn surrender_and_return_home_bb(bot: &mut Bot, roi: &BuilderBaseRoiConfig)
                     if matches!(
                         next,
                         ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow
-                    ) || is_bb_end_battle_visible(&after, roi)
-                    {
+                    ) {
                         tracing::info!("BB Attack: tap confirm Surrender Okay");
                         tap_rect_random(&*bot.emulator, roi.bb_surrender_ok_btn).await?;
                     }
@@ -696,6 +697,13 @@ pub async fn run_builder_base_attack(
     let cfg = bot.screen_cfg.clone();
 
     let mut main_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if check_main_screen(&analyzer, &main_img, &cfg) != Some(MainKind::Builder) {
+        if is_bb_end_battle_visible(&main_img, roi) || is_bb_return_home(&main_img, roi) {
+            tracing::warn!("BB Attack: masih tertinggal di layar battle/result BB (Stage 2?) -> surrender_and_return_home_bb dulu");
+            surrender_and_return_home_bb(bot, roi).await?;
+            main_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        }
+    }
     if check_main_screen(&analyzer, &main_img, &cfg) != Some(MainKind::Builder) {
         let cur_step = detect_screen(&analyzer, &main_img, &cfg);
         tracing::info!(
