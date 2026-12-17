@@ -96,7 +96,42 @@ pub async fn converge_view(
         };
 
         let (sw, sh) = screen.dimensions();
-        let vs = get_village_size(&screen);
+        let is_builder =
+            check_main_screen(&analyzer, &screen, &bot.screen_cfg) == Some(MainKind::Builder);
+
+        if is_builder && tunnel_taps < 2 {
+            if let Some(m) =
+                crate::screen::detect_middle_builder_tunnel(&screen, &bot.screen_cfg)
+            {
+                let (cx, cy) = m.center();
+                if !dry_run {
+                    tracing::info!(
+                        "converge_view (iter {}/{}): [BB] middle_builder_tunnel terdeteksi di ({},{}) conf={:.2} -> tap & tunggu 2s...",
+                        i, max_iters, cx, cy, m.confidence
+                    );
+                    crate::helpers::click::tap_rect_random(
+                        &*bot.emulator,
+                        (m.x, m.y, m.w, m.h),
+                    )
+                    .await?;
+                    tunnel_taps += 1;
+                    stone_misses = 0;
+                    crate::control::sleep_control(std::time::Duration::from_millis(2000)).await?;
+                    continue;
+                } else {
+                    tracing::info!(
+                        "converge_view (iter {}/{}): [BB] middle_builder_tunnel terdeteksi di ({},{}) conf={:.2} (dry-run)",
+                        i, max_iters, cx, cy, m.confidence
+                    );
+                }
+            }
+        }
+
+        let vs = if is_builder {
+            crate::village::size::get_village_size_with_scope(&screen, crate::village::scenery::ScanScope::BuilderBase)
+        } else {
+            get_village_size(&screen)
+        };
         let stone = vs.stone.clone();
 
         // Cek lagi setelah screenshot & vision (jaga-jaga Stop/Pause masuk di tengah proses)
@@ -106,37 +141,6 @@ pub async fn converge_view(
             prev_drag_from = None;
             centered_tree_misses = 0;
             stone_misses += 1;
-            let is_builder =
-                check_main_screen(&analyzer, &screen, &bot.screen_cfg) == Some(MainKind::Builder);
-
-            if is_builder && tunnel_taps < 2 {
-                if let Some(m) =
-                    crate::screen::detect_middle_builder_tunnel(&screen, &bot.screen_cfg)
-                {
-                    let (cx, cy) = m.center();
-                    if !dry_run {
-                        tracing::info!(
-                            "converge_view (iter {}/{}): [BB] middle_builder_tunnel terdeteksi di ({},{}) conf={:.2} -> tap & tunggu 2s...",
-                            i, max_iters, cx, cy, m.confidence
-                        );
-                        crate::helpers::click::tap_rect_random(
-                            &*bot.emulator,
-                            (m.x, m.y, m.w, m.h),
-                        )
-                        .await?;
-                        tunnel_taps += 1;
-                        stone_misses = 0;
-                        crate::control::sleep_control(std::time::Duration::from_millis(2000)).await?;
-                        continue;
-                    } else {
-                        tracing::info!(
-                            "converge_view (iter {}/{}): [BB] middle_builder_tunnel terdeteksi di ({},{}) conf={:.2} (dry-run)",
-                            i, max_iters, cx, cy, m.confidence
-                        );
-                    }
-                }
-            }
-
             if !dry_run {
                 if !is_builder || stone_misses == 1 {
                     tracing::warn!(

@@ -1,6 +1,0 @@
-Stage Key   : dailychallenge_window
-Target PNG  : assets/templates/screens/dailychallenge_window.png
-Scan ROI    : (1008, 32, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (1038,62) X merah, (35,45) border
-Instruksi   : Potong ~30x30 tombol X merah Daily/Season Challenges.
-              Simpan crop (~30x30 px) sebagai dailychallenge_window.png di folder ini, lalu HAPUS file .txt ini.

@@ -1,6 +1,0 @@
-Stage Key   : multiplayer_window
-Target PNG  : assets/templates/screens/multiplayer_window.png
-Scan ROI    : (245, 525, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (275,555) tombol Find a Match, (662,70) border
-Instruksi   : Potong ~30x30 bagian tombol kuning Find a Match di Multiplayer Window.
-              Simpan crop (~30x30 px) sebagai multiplayer_window.png di folder ini, lalu HAPUS file .txt ini.

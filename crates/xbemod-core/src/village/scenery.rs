@@ -4,6 +4,7 @@
 pub const DEFAULT_RES_SCALE: f32 = 675.36 / 592.24;
 
 pub(crate) const HOME_SCENERIES: &[&str] = &["DS", "DM", "CS", "JS", "MS", "BL", "BH"];
+pub(crate) const BUILDER_SCENERIES: &[&str] = &["BL", "BH"];
 
 #[derive(Debug, Clone, Copy)]
 pub struct SceneryRef {
@@ -176,6 +177,8 @@ pub fn compute_dynamic_diamond(
 pub enum ScanScope {
     /// Hanya scenery gratis bawaan CoC (Classic, Jungle, Magic, Builder Base) untuk desa sendiri.
     HomeVillage,
+    /// Khusus Builder Base (BL & BH).
+    BuilderBase,
     /// Seluruh 58 scenery (dipakai saat attack mencari base lawan).
     AllSceneries,
 }

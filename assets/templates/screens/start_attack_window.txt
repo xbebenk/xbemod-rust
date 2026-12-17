@@ -1,6 +1,0 @@
-Stage Key   : start_attack_window
-Target PNG  : assets/templates/screens/start_attack_window.png
-Scan ROI    : (910, 162, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (940,192) X merah, (815,505) Find Now
-Instruksi   : Potong ~30x30 tombol X merah popup Start Attack (Builder Base).
-              Simpan crop (~30x30 px) sebagai start_attack_window.png di folder ini, lalu HAPUS file .txt ini.

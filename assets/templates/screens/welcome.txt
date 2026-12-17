@@ -1,6 +1,0 @@
-Stage Key   : welcome
-Target PNG  : assets/templates/screens/welcome.png
-Scan ROI    : (780, 135, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (812,162) merah header, (812,600) putih bar
-Instruksi   : Potong ~30x30 sudut kanan-atas banner merah popup Welcome Back.
-              Simpan crop (~30x30 px) sebagai welcome.png di folder ini, lalu HAPUS file .txt ini.

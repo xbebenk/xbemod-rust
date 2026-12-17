@@ -1,6 +1,0 @@
-Stage Key   : magic_item_window
-Target PNG  : assets/templates/screens/magic_item_window.png
-Scan ROI    : (1002, 137, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (1032,167) X merah, (35,185) border
-Instruksi   : Potong ~30x30 tombol X merah Magic Items Window.
-              Simpan crop (~30x30 px) sebagai magic_item_window.png di folder ini, lalu HAPUS file .txt ini.

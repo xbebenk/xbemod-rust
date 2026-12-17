@@ -1,6 +1,6 @@
 //! Village landmark detection: find stone & tree templates by scenery scope.
 
-use crate::village::scenery::{get_scenery_ref, ScanScope, HOME_SCENERIES, VILLAGE_REF_SIZE};
+use crate::village::scenery::{get_scenery_ref, ScanScope, BUILDER_SCENERIES, HOME_SCENERIES, VILLAGE_REF_SIZE};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use xbemod_vision::{Image, Template, TemplateMatcher};
@@ -83,8 +83,10 @@ fn load_templates(
             continue;
         }
 
-        if scope == ScanScope::HomeVillage && !HOME_SCENERIES.contains(&code.as_str()) {
-            continue;
+        match scope {
+            ScanScope::HomeVillage if !HOME_SCENERIES.contains(&code.as_str()) => continue,
+            ScanScope::BuilderBase if !BUILDER_SCENERIES.contains(&code.as_str()) => continue,
+            _ => {}
         }
 
         let hint_pos = if parts.len() >= 3 {
@@ -243,7 +245,7 @@ pub fn find_stone_with_scope(screen: &Image, scope: ScanScope) -> StoneResult {
     StoneResult::default()
 }
 pub fn find_stone_candidates_with_scope(screen: &Image, scope: ScanScope, min_conf: f32, top_n: usize) -> Vec<StoneResult> {
-    let respect_expected = scope == ScanScope::HomeVillage;
+    let respect_expected = matches!(scope, ScanScope::HomeVillage | ScanScope::BuilderBase);
     find_stone_candidates_with_options(screen, scope, min_conf, top_n, respect_expected)
 }
 

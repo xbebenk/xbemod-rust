@@ -591,7 +591,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "loading", roi: (555, 655, 40, 30) }, //done
     ScreenTemplateSpec { stage_key: "main_normal", roi: (1030, 16, 50, 50) }, //done
     ScreenTemplateSpec { stage_key: "main_builder", roi: (1030, 16, 50, 50) }, //done
-    ScreenTemplateSpec { stage_key: "welcome", roi: (780, 135, 60, 60) },
+    ScreenTemplateSpec { stage_key: "welcome", roi: (685, 105, 70, 60) }, //done
     ScreenTemplateSpec { stage_key: "goldpass", roi: (905, 125, 60, 60) },
     ScreenTemplateSpec { stage_key: "snackpack", roi: (835, 385, 60, 60) },
     ScreenTemplateSpec { stage_key: "snackpack_collect", roi: (490, 580, 60, 60) }, 
@@ -600,32 +600,33 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "chestpage_collect", roi: (520, 590, 60, 60) },
     ScreenTemplateSpec { stage_key: "settings_modal", roi: (825, 80, 100, 60) }, //done
     ScreenTemplateSpec { stage_key: "supercell_drawer", roi: (840, 290, 80, 60) }, //done
-    ScreenTemplateSpec { stage_key: "chat_drawer", roi: (430, 345, 60, 60) },
+    ScreenTemplateSpec { stage_key: "chat_drawer", roi: (430, 325, 60, 60) }, //done
     ScreenTemplateSpec { stage_key: "globalchat_drawer", roi: (620, 420, 80, 70) }, //done
-    ScreenTemplateSpec { stage_key: "request_window", roi: (645, 505, 60, 60) },
+    ScreenTemplateSpec { stage_key: "request_window", roi: (265, 135, 70, 70) },
     ScreenTemplateSpec { stage_key: "donate_window", roi: (420, 20, 130, 280) }, //done
     ScreenTemplateSpec { stage_key: "left_chat_popup", roi: (370, 410, 60, 60) },
     ScreenTemplateSpec { stage_key: "left_chat_popup_gatcha", roi: (260, 470, 60, 60) },
     ScreenTemplateSpec { stage_key: "shop_window", roi: (995, 15, 80, 70) }, //done
-    ScreenTemplateSpec { stage_key: "battle_card_choice", roi: (280, 90, 60, 60) },
-    ScreenTemplateSpec { stage_key: "battle_card_choice_victory", roi: (615, 175, 60, 60) }, 
+    ScreenTemplateSpec { stage_key: "battle_card_choice", roi: (610, 110, 50, 40) }, //done
+    ScreenTemplateSpec { stage_key: "battle_card_choice_victory", roi: (610, 190, 40, 40) }, 
     ScreenTemplateSpec { stage_key: "attack_page", roi: (0, 580, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "attack_page_surrender", roi: (0, 580, 80, 60) },
     ScreenTemplateSpec { stage_key: "return_home", roi: (450, 600, 200, 100) }, //done
     ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "post_defense", roi: (20, 635, 80, 80) },
+    ScreenTemplateSpec { stage_key: "live_replay", roi: (960, 330, 70, 70) }, //done
     ScreenTemplateSpec { stage_key: "star_bonus_page", roi: (515, 585, 60, 60) },
     ScreenTemplateSpec { stage_key: "builder_menu", roi: (1020, 15, 60, 60) },
-    ScreenTemplateSpec { stage_key: "upgrade_window", roi: (990, 72, 60, 60) },
-    ScreenTemplateSpec { stage_key: "upgrade_window_bb_lab", roi: (580, 30, 60, 50) },
-    ScreenTemplateSpec { stage_key: "event_window", roi: (950, 44, 60, 60) },
-    ScreenTemplateSpec { stage_key: "dailychallenge_window", roi: (1008, 32, 60, 60) },
-    ScreenTemplateSpec { stage_key: "multiplayer_window", roi: (245, 525, 60, 60) },
+    ScreenTemplateSpec { stage_key: "upgrade_window", roi: (980, 60, 60, 60) },
+    ScreenTemplateSpec { stage_key: "upgrade_window_bb_lab", roi: (580, 30, 60, 50) }, //done
+    ScreenTemplateSpec { stage_key: "event_window", roi: (490, 25, 90, 60) },
+    ScreenTemplateSpec { stage_key: "dailychallenge_window", roi: (15, 20, 50, 50) }, //done
+    ScreenTemplateSpec { stage_key: "multiplayer_window", roi: (15, 40, 60, 60) }, //done
     ScreenTemplateSpec { stage_key: "start_attack_window", roi: (720, 450, 190, 60) }, //done
-    ScreenTemplateSpec { stage_key: "army_overview_window", roi: (965, 138, 60, 60) },
+    ScreenTemplateSpec { stage_key: "army_overview_window", roi: (970, 130, 50, 50) }, //done
     ScreenTemplateSpec { stage_key: "confirm_attack_window", roi: (630, 465, 60, 60) },
-    ScreenTemplateSpec { stage_key: "confirm_surrender_window", roi: (630, 465, 60, 60) },
-    ScreenTemplateSpec { stage_key: "magic_item_window", roi: (1002, 137, 60, 60) },
+    ScreenTemplateSpec { stage_key: "confirm_surrender_window", roi: (600, 230, 60, 60) }, //done
+    ScreenTemplateSpec { stage_key: "magic_item_window", roi: (245, 145, 50, 50) },
     ScreenTemplateSpec { stage_key: "update_available", roi: (505, 465, 60, 60) },
     ScreenTemplateSpec { stage_key: "middle_builder_tunnel", roi: (175, 260, 560, 350) },
 ];
@@ -799,7 +800,7 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ReturnHome => Some("return_home"),
             ScreenStep::ReturnHomeLose => Some("return_home_lose"),
             ScreenStep::PostDefense => Some("post_defense"),
-            ScreenStep::LiveReplay => None,
+            ScreenStep::LiveReplay => Some("live_replay"),
             ScreenStep::StarBonusPage => Some("star_bonus_page"),
             ScreenStep::MiddleBuilderTunnel => Some("middle_builder_tunnel"),
             ScreenStep::MainScreen | ScreenStep::Unknown => None,
@@ -1710,7 +1711,7 @@ pub fn check_obstacles_in_context(
         ScreenStep::BattleCardChoice
     } else if allow_attack && is_attack_page(analyzer, img, cfg) {
         ScreenStep::AttackPage
-    } else if allow_village && is_live_replay(img) {
+    } else if allow_village && is_live_replay(img) && verify_optional_stage_template(img, cfg, "live_replay") {
         ScreenStep::LiveReplay
     } else if allow_village && is_army_overview_window(analyzer, img, cfg) {
         ScreenStep::ArmyOverviewWindow
@@ -1796,8 +1797,8 @@ pub fn matching_screens(
     let mut hits = Vec::new();
     if is_problem_affect(analyzer, img, cfg) { hits.push(ScreenStep::Problem); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
-    if is_live_replay(img) { hits.push(ScreenStep::LiveReplay); }
-    if is_middle_builder_tunnel(img, cfg) { hits.push(ScreenStep::MiddleBuilderTunnel); }
+    if is_live_replay(img) && verify_optional_stage_template(img, cfg, "live_replay") { hits.push(ScreenStep::LiveReplay); }
+    if is_builder_screen(analyzer, img, cfg) && is_middle_builder_tunnel(img, cfg) { hits.push(ScreenStep::MiddleBuilderTunnel); }
     if is_star_bonus_page(analyzer, img, cfg) { hits.push(ScreenStep::StarBonusPage); }
     if is_return_home(analyzer, img, cfg) {
         hits.push(ScreenStep::ReturnHome);
@@ -1947,8 +1948,8 @@ pub fn save_screen_debug_overlay_as(
         }
     }
     if matches!(check, ScreenCheck::Obstacle(ScreenStep::LiveReplay)) {
-        crate::helpers::pixels::draw_rect(&mut overlay, 852, 576, 216, 40, (255, 80, 120, 255), 2);
-        crate::helpers::pixels::draw_rect(&mut overlay, 900, 500, 165, 65, (0, 220, 255, 255), 2);
+        crate::helpers::pixels::draw_rect(&mut overlay, 852, 576, 220, 76, (255, 80, 120, 255), 2);
+        crate::helpers::pixels::draw_rect(&mut overlay, 900, 500, 172, 108, (0, 220, 255, 255), 2);
     }
 
     if let Some(stage_key) = screen_check_template_key(check) {
@@ -2264,7 +2265,7 @@ pub fn is_return_home_lose(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScree
 
 /// Post-defense ("While you were away!") screen.
 pub fn is_post_defense(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    stage_match(analyzer, img, cfg, &cfg.post_defense, "post_defense")
+    stage_match(analyzer, img, cfg, &cfg.post_defense, "post_defense") && !is_dailychallenge_window(analyzer, img, cfg)
 }
 
 /// Live Replay screen shown when switching into an account currently under attack:
@@ -2277,14 +2278,14 @@ pub fn is_live_replay(img: &Image) -> bool {
     }
 
     let mut red_px = 0usize;
-    for y in 576u32..616 {
-        for x in 852u32..1068 {
+    for y in 576u32..652 {
+        for x in 852u32..1072 {
             let p = img.get_pixel(x, y).0;
-            if p[0] >= 200
-                && p[1] <= 95
-                && p[2] <= 105
-                && p[0] >= p[1].saturating_add(115)
-                && p[0] >= p[2].saturating_add(100)
+            if p[0] >= 195
+                && p[1] <= 115
+                && p[2] <= 120
+                && p[0] >= p[1].saturating_add(95)
+                && p[0] >= p[2].saturating_add(85)
             {
                 red_px += 1;
                 if red_px >= 90 {
@@ -2302,8 +2303,8 @@ pub fn is_live_replay(img: &Image) -> bool {
 
     let mut dark_px = 0usize;
     let mut white_px = 0usize;
-    for y in 500u32..565 {
-        for x in 900u32..1065 {
+    for y in 500u32..608 {
+        for x in 900u32..1072 {
             let p = img.get_pixel(x, y).0;
             if p[0] <= 55 && p[1] <= 55 && p[2] <= 55 {
                 dark_px += 1;

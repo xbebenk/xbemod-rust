@@ -1,6 +1,0 @@
-Stage Key   : confirm_surrender_window
-Target PNG  : assets/templates/screens/confirm_surrender_window.png
-Scan ROI    : (630, 465, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (660,495) hijau OK + dimmed attack bg
-Instruksi   : Potong ~30x30 tombol hijau Okay pada popup konfirmasi Surrender / End Battle.
-              Simpan crop (~30x30 px) sebagai confirm_surrender_window.png di folder ini, lalu HAPUS file .txt ini.

@@ -46,7 +46,7 @@ pub fn get_village_size(screen: &Image) -> VillageSizeResult {
 /// Jika scenery tidak ditemukan saat `AllSceneries` (attack), otomatis fallback ke Classic (`DS`)
 /// dan menyimpan screenshot ke `Logs/unknown_sceneries/` untuk bahan template baru.
 pub fn get_village_size_with_scope(screen: &Image, scope: ScanScope) -> VillageSizeResult {
-    get_village_size_inner(screen, scope, scope == ScanScope::HomeVillage)
+    get_village_size_inner(screen, scope, scope != ScanScope::AllSceneries)
 }
 
 fn get_village_size_inner(screen: &Image, scope: ScanScope, strict_stone_conf: bool) -> VillageSizeResult {

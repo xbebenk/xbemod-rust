@@ -1,6 +1,0 @@
-Stage Key   : army_overview_window
-Target PNG  : assets/templates/screens/army_overview_window.png
-Scan ROI    : (965, 138, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (995,168) X merah, (70,630) border
-Instruksi   : Potong ~30x30 tombol X merah modal Army Overview.
-              Simpan crop (~30x30 px) sebagai army_overview_window.png di folder ini, lalu HAPUS file .txt ini.
