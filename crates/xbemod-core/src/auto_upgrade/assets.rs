@@ -17,7 +17,7 @@ pub struct AutoUpgradeAssets {
     pub dialogs: HashMap<String, Template>,
     // Optional badges / buttons / dialogs
     pub gear_badge: Option<Template>,
-    pub new_badge: Option<Template>,
+    pub new_badges: Vec<Template>,
     pub upgrade_button: Option<Template>,
     pub confirm_button: Option<Template>,
     pub cancel_button: Option<Template>,
@@ -77,7 +77,39 @@ impl AutoUpgradeAssets {
 
         assets.menu = load_one("menu/upgrade_icon.png");
         assets.gear_badge = load_opt("menu/gear_badge.png");
-        assets.new_badge = load_one("menu/new_badge.png");
+        let menu_dir = base.join("menu");
+        if let Ok(entries) = xbemod_vision::assets::list_files(&menu_dir) {
+            let mut new_paths: Vec<PathBuf> = entries
+                .into_iter()
+                .filter(|p| {
+                    let is_png = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("png"))
+                        .unwrap_or(false);
+                    let is_new = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase().starts_with("new"))
+                        .unwrap_or(false);
+                    is_png && is_new
+                })
+                .collect();
+            new_paths.sort();
+            for path in new_paths {
+                match Template::load(&path) {
+                    Ok(t) => assets.new_badges.push(t),
+                    Err(e) => {
+                        tracing::warn!("auto_upgrade: gagal muat {}: {}", path.display(), e);
+                    }
+                }
+            }
+        }
+        if assets.new_badges.is_empty() {
+            if let Some(t) = load_one("menu/new_badge.png") {
+                assets.new_badges.push(t);
+            }
+        }
         assets.upgrade_button = load_one("menu/upgrade_button.png");
         assets.confirm_button = load_opt("dialogs/confirm_button.png");
         assets.cancel_button = load_opt("dialogs/cancel_button.png");

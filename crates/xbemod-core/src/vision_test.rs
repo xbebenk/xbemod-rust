@@ -72,6 +72,10 @@ pub async fn read_upgrade_menu(
     let dbg_dir = Path::new("Logs").join("upgrade_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
 
+    let au_dir = Path::new("assets").join("templates").join("auto_upgrade");
+    let au_assets = crate::auto_upgrade::assets::AutoUpgradeAssets::load(&au_dir);
+    let au_roi = crate::auto_upgrade::roi::AutoUpgradeRoiConfig::default();
+
     let mut rows = Vec::with_capacity(corners.len());
     for (idx, m) in corners.iter().enumerate() {
         let (_cx, cy) = m.center();
@@ -79,23 +83,52 @@ pub async fn read_upgrade_menu(
         let crop = image::imageops::crop_imm(&screen, 730, crop_y as u32, 220, 26).to_image();
         let _ = crop.save(dbg_dir.join(format!("row_{}_crop.png", idx)));
 
+        let new_hit = crate::auto_upgrade::vision::detect_new_badge_at_row(&screen, m.y, &au_assets, &au_roi);
         let res = ocr.recognize(&crop, font_name)?;
-        tracing::info!(
-            "[baris {}] m=({}, {}) corner_conf={:.3} crop_y={} -> text=\"{}\" (ocr_conf={:.2})",
-            idx,
-            m.x,
-            m.y,
-            m.confidence,
-            crop_y,
-            res.text,
-            res.confidence
-        );
+        if let Some((bi, ref bm)) = new_hit {
+            tracing::info!(
+                "[baris {}] m=({}, {}) corner_conf={:.3} crop_y={} -> [NEW BADGE #{} at ({},{}) conf={:.2}] text=\"{}\" (ocr_conf={:.2})",
+                idx,
+                m.x,
+                m.y,
+                m.confidence,
+                crop_y,
+                bi,
+                bm.x,
+                bm.y,
+                bm.confidence,
+                res.text,
+                res.confidence
+            );
+        } else {
+            tracing::info!(
+                "[baris {}] m=({}, {}) corner_conf={:.3} crop_y={} -> text=\"{}\" (ocr_conf={:.2})",
+                idx,
+                m.x,
+                m.y,
+                m.confidence,
+                crop_y,
+                res.text,
+                res.confidence
+            );
+        }
 
+        let row_text = if new_hit.is_some() {
+            format!("[NEW] {}", res.text)
+        } else {
+            res.text
+        };
         rows.push(UpgradeRow {
             y_clock: cy,
-            text: res.text,
+            text: row_text,
             confidence: res.confidence,
         });
+
+        let (nbx, nby_off, nbw, nbh) = au_roi.new_badge;
+        crate::helpers::pixels::draw_rect(&mut screen, nbx, m.y + nby_off, nbw, nbh, (255, 80, 220, 255), 1);
+        if let Some((_, bm)) = new_hit {
+            crate::helpers::pixels::draw_rect(&mut screen, bm.x, bm.y, bm.w, bm.h, (255, 40, 40, 255), 2);
+        }
 
         for offset in 0..2 {
             crate::helpers::pixels::draw_rect(
@@ -971,10 +1004,8 @@ pub async fn inspect_upgrade_drawer_tab(bot: &mut crate::Bot) -> Result<String> 
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("drawer_raw.png"));
 
-    if bot.auto_upgrade_assets.resources.is_empty() {
-        let dir = Path::new("assets").join("templates").join("auto_upgrade");
-        bot.auto_upgrade_assets = crate::auto_upgrade::assets::AutoUpgradeAssets::load(&dir);
-    }
+    let dir = Path::new("assets").join("templates").join("auto_upgrade");
+    bot.auto_upgrade_assets = crate::auto_upgrade::assets::AutoUpgradeAssets::load(&dir);
     let roi = &bot.auto_upgrade_roi;
     let ocr = bot.auto_upgrade_ocr.borrow();
     let tab = crate::auto_upgrade::vision::detect_active_drawer_tab(
@@ -1078,7 +1109,29 @@ pub async fn inspect_upgrade_drawer_tab(bot: &mut crate::Bot) -> Result<String> 
             .collect();
         format!("{} cards {:?}", items.len(), items)
     } else {
-        format!("{} corner anchors (Buildings)", anchors.len())
+        let mut new_hits_desc: Vec<String> = Vec::new();
+        for &ay in &anchors {
+            let (nbx, nby_off, nbw, nbh) = roi.new_badge;
+            crate::helpers::pixels::draw_rect(&mut overlay, nbx, ay + nby_off, nbw, nbh, (255, 80, 220, 255), 1);
+            if let Some((bi, bm)) = crate::auto_upgrade::vision::detect_new_badge_at_row(&screen, ay, &bot.auto_upgrade_assets, roi) {
+                crate::helpers::pixels::draw_rect(&mut overlay, bm.x, bm.y, bm.w, bm.h, (255, 40, 40, 255), 2);
+                tracing::info!("Inspect Drawer: New badge #{} di anchor y={} -> ({},{}) conf={:.2}", bi, ay, bm.x, bm.y, bm.confidence);
+                new_hits_desc.push(format!("#{}@({},{})[{:.2}]", bi, bm.x, bm.y, bm.confidence));
+            }
+        }
+        if new_hits_desc.is_empty() && !bot.auto_upgrade_assets.new_badges.is_empty() {
+            let badge_matcher = TemplateMatcher { min_confidence: 0.80, scales: vec![1.0], ..Default::default() };
+            let scan_x0 = roi.new_badge.0.max(0);
+            let scan_x1 = (roi.new_badge.0 + roi.new_badge.2 as i32).min(screen.width() as i32);
+            for (bi, tpl) in bot.auto_upgrade_assets.new_badges.iter().enumerate() {
+                for bm in badge_matcher.find_all_region(&screen, tpl, (scan_x0, by0.max(0), scan_x1, by1.min(screen.height() as i32))) {
+                    crate::helpers::pixels::draw_rect(&mut overlay, bm.x, bm.y, bm.w, bm.h, (255, 40, 40, 255), 2);
+                    tracing::info!("Inspect Drawer (full scan): New badge #{} di ({},{}) conf={:.2}", bi, bm.x, bm.y, bm.confidence);
+                    new_hits_desc.push(format!("full#{}@({},{})[{:.2}]", bi, bm.x, bm.y, bm.confidence));
+                }
+            }
+        }
+        format!("{} corner anchors (Buildings) | new_badges={:?} (loaded={})", anchors.len(), new_hits_desc, bot.auto_upgrade_assets.new_badges.len())
     };
 
     let _ = overlay.save(dbg_dir.join("drawer_overlay.png"));

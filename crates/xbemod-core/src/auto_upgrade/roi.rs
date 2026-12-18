@@ -155,7 +155,7 @@ impl Default for AutoUpgradeRoiConfig {
             name_crop: (730, 8, 190, 26),
             resource_cost: ResourceCostOcrConfig::default(),
             gear_badge: (725, 35, 50, 22),
-            new_badge: (725, 35, 50, 22),
+            new_badge: (725, 35, 100, 30),
             row_click: (850, 28),
             upgrade_btn: (695, 605, 185, 70),
             confirm_btn: (540, 620, 120, 50),

@@ -52,6 +52,36 @@ fn parse_digits_u32(s: &str) -> u32 {
     val
 }
 
+/// Cek apakah baris pada `anchor_y` memiliki badge `New` (`menu/new*.png`).
+pub fn detect_new_badge_at_row(
+    screen: &Image,
+    anchor_y: i32,
+    assets: &AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+) -> Option<(usize, xbemod_vision::Match)> {
+    if assets.new_badges.is_empty() {
+        return None;
+    }
+    let badge_matcher = TemplateMatcher {
+        min_confidence: 0.80,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let (nx, ny_off, nw, nh) = roi.new_badge;
+    let x0 = nx.max(0);
+    let y0 = (anchor_y + ny_off).max(0);
+    let x1 = (nx + nw as i32).min(screen.width() as i32);
+    let y1 = (anchor_y + ny_off + nh as i32).min(screen.height() as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    assets.new_badges.iter().enumerate().find_map(|(bi, tpl)| {
+        badge_matcher
+            .find_best_region(screen, tpl, (x0, y0, x1, y1))
+            .map(|bm| (bi, bm))
+    })
+}
+
 /// Deteksi semua baris upgrade dari anchor corner.
 pub async fn find_upgrade_rows(
     emulator: &dyn EmulatorControl,
@@ -164,19 +194,18 @@ pub async fn find_upgrade_rows(
             }
         }
 
-        // 2. New badge check
-        if let Some(new_badge) = &assets.new_badge {
-            let (nx, ny_off, nw, nh) = roi.new_badge;
-            let ny = m.y + ny_off;
-            if rect_in_bounds(&screen, nx, ny, nw, nh)
-                && badge_matcher
-                    .find_best_region(&screen, new_badge, (nx, ny, nx + nw as i32, ny + nh as i32))
-                    .is_some()
-            {
-                tracing::info!("New badge terdeteksi di baris y={}", m.y);
-                session.found_new_upgrade = true;
-                continue;
-            }
+        // 2. New badge check (mendukung semua template menu/new*.png)
+        if let Some((idx_badge, bm)) = detect_new_badge_at_row(&screen, m.y, assets, roi) {
+            tracing::info!(
+                "New badge #{} terdeteksi di baris y={} (x={}, y={}, conf={:.2}), skip",
+                idx_badge,
+                m.y,
+                bm.x,
+                bm.y,
+                bm.confidence
+            );
+            session.found_new_upgrade = true;
+            continue;
         }
 
         // 3. OCR Nama Upgrade
