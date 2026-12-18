@@ -1439,7 +1439,7 @@ pub fn detect_main_kind_in_dir(
 ) -> MainKind {
     // 1. Check shield templates (shield.png / shield_none.png) in top-right main_shield_rect
     // Shield only exists in Normal Village, never in Builder Base.
-    let (rx, ry, rw, rh) = cfg.main_shield_rect;
+    let (_, _, rw, rh) = cfg.main_shield_rect;
     if rw > 0 && rh > 0 {
         if let Ok(entries) = xbemod_vision::assets::list_files(templates_dir) {
             let mut files: Vec<std::path::PathBuf> = entries
