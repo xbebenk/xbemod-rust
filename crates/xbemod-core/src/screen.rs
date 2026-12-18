@@ -317,14 +317,14 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(60, 340, 0xF7, 0xEF, 0xD0), // check silver di chat tab
             ],
             main_top_right: PixelPoint::rgb(1045, 35, 0xFF, 0xE5, 0x50),
-            main_bottom_right: PixelPoint::rgb(1040, 655, 0xFC, 0xC8, 0x0E),
+            main_bottom_right: PixelPoint::rgb(1055, 741, 0xFC, 0xB0, 0x10),
             main_village_attack: [
-                PixelPoint::rgb(45, 680, 0xFF, 0xE4, 0x30), // yellow Attack! button
-                PixelPoint::rgb(95, 700, 0xFF, 0xE3, 0x35), // yellow Attack! button bottom-right
+                PixelPoint::rgb(25, 741, 0xFC, 0xB2, 0x10), // FCB210 yellow Attack! button
+                PixelPoint::rgb(122, 741, 0xFC, 0xB2, 0x10), // FCB210 yellow Attack! button bottom-right
             ],
             builder_base_attack: [
-                PixelPoint::rgb(45, 680, 0x7C, 0x89, 0x9B), // blue-grey BB Attack button
-                PixelPoint::rgb(70, 685, 0x4E, 0x3C, 0x28), // brown sword hilt
+                PixelPoint::rgb(44, 669, 0x88, 0x90, 0xA1), // 8890A1 yellow BB Attack button kiri atas
+                PixelPoint::rgb(91, 709, 0x20, 0x1D, 0x20), // 201D20 gagang kapak sebelah kanan bawah
             ],
             main_boat_to_builder: (0, 0, 0, 0),
             builder_boat_to_main: (0, 0, 0, 0),
@@ -609,7 +609,8 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "logo", roi: (500, 365, 80, 80) }, //done
     ScreenTemplateSpec { stage_key: "loading", roi: (555, 655, 40, 30) }, //done
     ScreenTemplateSpec { stage_key: "main_normal", roi: (1030, 16, 50, 50) }, //done
-    ScreenTemplateSpec { stage_key: "main_builder", roi: (1030, 16, 50, 50) }, //done
+    ScreenTemplateSpec { stage_key: "main_builder", roi: (1030, 16, 50, 50) },
+    ScreenTemplateSpec { stage_key: "axe_builderbase", roi: (30, 645, 90, 70) }, //done
     ScreenTemplateSpec { stage_key: "welcome", roi: (685, 105, 70, 60) }, //done
     ScreenTemplateSpec { stage_key: "goldpass", roi: (905, 125, 60, 60) },
     ScreenTemplateSpec { stage_key: "snackpack", roi: (835, 385, 60, 60) },
@@ -1065,7 +1066,7 @@ enum ProblemAction {
     WaitedCooldown(Duration),
 }
 
-pub const SCREEN_TEMPLATES_DIR: &str = "assets/templates/screen";
+pub const SCREEN_TEMPLATES_DIR: &str = "assets/templates/screens";
 pub const PROBLEM_TEMPLATES_DIR: &str = "assets/templates/problem";
 pub const PROBLEM_CROPS_DIR: &str = "Logs/problem_crops";
 
@@ -1436,35 +1437,8 @@ pub fn detect_main_kind_in_dir(
     cfg: &CoCScreenConfig,
     templates_dir: &Path,
 ) -> MainKind {
-    if all_match(analyzer, img, &cfg.main_village_attack, cfg.tolerance) {
-        return MainKind::Normal;
-    }
-    if all_match(analyzer, img, &cfg.builder_base_attack, cfg.tolerance) {
-        return MainKind::Builder;
-    }
-    if cfg.main_mode.is_calibrated()
-        && analyzer.color_at(
-            img,
-            cfg.main_mode.x,
-            cfg.main_mode.y,
-            cfg.main_mode.color,
-            cfg.tolerance,
-        )
-    {
-        return MainKind::Normal;
-    }
-    if cfg.builder_mode.is_calibrated()
-        && analyzer.color_at(
-            img,
-            cfg.builder_mode.x,
-            cfg.builder_mode.y,
-            cfg.builder_mode.color,
-            cfg.tolerance,
-        )
-    {
-        return MainKind::Builder;
-    }
-
+    // 1. Check shield templates (shield.png / shield_none.png) in top-right main_shield_rect
+    // Shield only exists in Normal Village, never in Builder Base.
     let (rx, ry, rw, rh) = cfg.main_shield_rect;
     if rw > 0 && rh > 0 {
         if let Ok(entries) = xbemod_vision::assets::list_files(templates_dir) {
@@ -1491,9 +1465,6 @@ pub fn detect_main_kind_in_dir(
                     let cw = crop.width() as usize;
                     let ch = crop.height() as usize;
                     let crop_raw = crop.as_raw();
-                    let mut loaded_any = false;
-                    let mut best: Option<(String, i32, i32, f32)> = None;
-
                     for path in files {
                         let Ok(tmpl) = Template::load(&path) else {
                             continue;
@@ -1501,20 +1472,9 @@ pub fn detect_main_kind_in_dir(
                         let (tw, th) = tmpl.image.dimensions();
                         let nw = tw as usize;
                         let nh = th as usize;
-                        let name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("shield")
-                            .to_string();
                         if nw == 0 || nh == 0 || nw > cw || nh > ch {
-                            tracing::debug!(
-                                "detect_main_kind shield[{}]: ukuran {}x{} melebihi ROI {}x{}, skip",
-                                name, nw, nh, cw, ch
-                            );
                             continue;
-                        }
-                        loaded_any = true;
-
+                        };
                         let n_raw = tmpl.image.as_raw();
                         let area_c = (nw * nh * 3) as f64;
                         let mut sum_n = 0u64;
@@ -1539,8 +1499,6 @@ pub fn detect_main_kind_in_dir(
                         if n_norm < 1e-6 {
                             continue;
                         }
-
-                        let mut tmpl_best: Option<(i32, i32, f32)> = None;
                         for y in 0..=(ch - nh) {
                             for x in 0..=(cw - nw) {
                                 let mut sum_x = 0.0f64;
@@ -1548,12 +1506,12 @@ pub fn detect_main_kind_in_dir(
                                 let mut sum_xy = 0.0f64;
                                 let mut ni = 0usize;
                                 for dy in 0..nh {
-                                    let row_start = ((y + dy) * cw + x) * 4;
-                                    let row = &crop_raw[row_start..row_start + nw * 4];
-                                    for px in row.chunks_exact(4) {
-                                        let r = px[0] as f64;
-                                        let g = px[1] as f64;
-                                        let b = px[2] as f64;
+                                    let row_idx = ((y + dy) * cw + x) * 4;
+                                    for dx in 0..nw {
+                                        let pi = row_idx + dx * 4;
+                                        let r = crop_raw[pi] as f64;
+                                        let g = crop_raw[pi + 1] as f64;
+                                        let b = crop_raw[pi + 2] as f64;
                                         sum_x += r + g + b;
                                         sum_x2 += r * r + g * g + b * b;
                                         sum_xy += r * (n_vec[ni] as f64)
@@ -1567,52 +1525,41 @@ pub fn detect_main_kind_in_dir(
                                     continue;
                                 }
                                 let conf = ((sum_xy / (x_var.sqrt() * n_norm)).clamp(-1.0, 1.0)) as f32;
-                                if tmpl_best.map_or(true, |b| conf > b.2) {
-                                    tmpl_best = Some((rx + x as i32, ry + y as i32, conf));
+                                if conf >= cfg.main_shield_confidence {
+                                    return MainKind::Normal;
                                 }
                             }
                         }
-
-                        if let Some((mx, my, conf)) = tmpl_best {
-                            tracing::debug!(
-                                "detect_main_kind shield[{}]: best at ({},{}) conf={:.3} ({}x{})",
-                                name, mx, my, conf, nw, nh
-                            );
-                            if best.as_ref().map_or(true, |b| conf > b.3) {
-                                best = Some((name, mx, my, conf));
-                            }
-                        }
-                    }
-
-                    if loaded_any {
-                        if let Some((name, mx, my, conf)) = &best {
-                            let matched = *conf >= cfg.main_shield_confidence;
-                            tracing::debug!(
-                                "detect_main_kind shield RESULT: best={} at ({},{}) conf={:.3} (min={:.2}) match={}",
-                                name,
-                                mx,
-                                my,
-                                conf,
-                                cfg.main_shield_confidence,
-                                matched
-                            );
-                            if matched {
-                                return MainKind::Normal;
-                            }
-                        } else {
-                            tracing::debug!(
-                                "detect_main_kind shield: no match in {:?}",
-                                cfg.main_shield_rect
-                            );
-                        }
-                        return MainKind::Builder;
                     }
                 }
             }
         }
     }
 
-    MainKind::Unknown
+    // 2. Check axe_builderbase template on the battle button (30, 645, 90, 70)
+    let tmpls = loaded_screen_templates();
+    if let Some(axe_tmpl) = tmpls.get("axe_builderbase") {
+        if verify_template_in_rect(img, axe_tmpl, (30, 645, 90, 70), cfg.screen_template_confidence, "axe_builderbase") {
+            return MainKind::Builder;
+        }
+    }
+
+    // 3. Fallback pixel overrides
+    if all_match(analyzer, img, &cfg.builder_base_attack, cfg.tolerance) {
+        return MainKind::Builder;
+    }
+    if cfg.builder_mode.is_calibrated()
+        && analyzer.color_at(img, cfg.builder_mode.x, cfg.builder_mode.y, cfg.builder_mode.color, cfg.tolerance)
+    {
+        return MainKind::Builder;
+    }
+    if cfg.main_mode.is_calibrated()
+        && analyzer.color_at(img, cfg.main_mode.x, cfg.main_mode.y, cfg.main_mode.color, cfg.tolerance)
+    {
+        return MainKind::Normal;
+    }
+
+    MainKind::Normal
 }
 
 /// Door 1: Check whether the frame is a Main Screen (`MainKind::Normal` or `MainKind::Builder`).
@@ -1624,18 +1571,11 @@ pub fn check_main_screen(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> Option<MainKind> {
+    // 3 static corner anchors: EXP badge top-left, Battle button bottom-left, Build button bottom-right
     if !all_match(analyzer, img, &cfg.main, cfg.tolerance) {
         return None;
     }
-    if cfg.main_top_right.is_calibrated()
-        && !analyzer.color_at(
-            img,
-            cfg.main_top_right.x,
-            cfg.main_top_right.y,
-            cfg.main_top_right.color,
-            cfg.tolerance,
-        )
-    {
+    if !all_match(analyzer, img, &cfg.main_village_attack, cfg.tolerance) {
         return None;
     }
     if cfg.main_bottom_right.is_calibrated()
@@ -1653,35 +1593,12 @@ pub fn check_main_screen(
         return None;
     }
 
-    if stage_match(analyzer, img, cfg, &cfg.main_village_attack, "main_normal") {
-        return Some(MainKind::Normal);
+    let kind = detect_main_kind(analyzer, img, cfg);
+    if kind != MainKind::Unknown {
+        Some(kind)
+    } else {
+        Some(MainKind::Normal)
     }
-    if stage_match(analyzer, img, cfg, &cfg.builder_base_attack, "main_builder") {
-        return Some(MainKind::Builder);
-    }
-    if cfg.main_mode.is_calibrated()
-        && analyzer.color_at(
-            img,
-            cfg.main_mode.x,
-            cfg.main_mode.y,
-            cfg.main_mode.color,
-            cfg.tolerance,
-        )
-    {
-        return Some(MainKind::Normal);
-    }
-    if cfg.builder_mode.is_calibrated()
-        && analyzer.color_at(
-            img,
-            cfg.builder_mode.x,
-            cfg.builder_mode.y,
-            cfg.builder_mode.color,
-            cfg.tolerance,
-        )
-    {
-        return Some(MainKind::Builder);
-    }
-    None
 }
 
 /// Door 2: Check for popups, problems, modals, drawers, battle overlays, or loading stages.
@@ -3509,6 +3426,9 @@ mod tests {
         let mut img = img_with(&cfg.main);
         img.put_pixel(cfg.main_top_right.x, cfg.main_top_right.y, cfg.main_top_right.color);
         img.put_pixel(cfg.main_bottom_right.x, cfg.main_bottom_right.y, cfg.main_bottom_right.color);
+        for p in &cfg.main_village_attack {
+            img.put_pixel(p.x, p.y, p.color);
+        }
         for p in &cfg.builder_base_attack {
             img.put_pixel(p.x, p.y, p.color);
         }
@@ -4024,8 +3944,11 @@ mod tests {
         image::imageops::overlay(&mut row5, &tmpl_img, 1045, 198);
         assert_eq!(detect_main_kind_in_dir(&analyzer, &row5, &cfg, &tmp), MainKind::Normal);
 
-        // Builder Base (no shield in ROI)
-        let builder = img_with(&cfg.main);
+        // Builder Base (no shield in ROI, fallback to builder_base_attack)
+        let mut builder = img_with(&cfg.main);
+        for p in &cfg.builder_base_attack {
+            builder.put_pixel(p.x, p.y, p.color);
+        }
         assert_eq!(detect_main_kind_in_dir(&analyzer, &builder, &cfg, &tmp), MainKind::Builder);
 
         let _ = std::fs::remove_dir_all(&tmp);
