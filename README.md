@@ -21,9 +21,11 @@ xbeMod is free and open-source (GPL-3.0-or-later). If it saves you time or helps
 
 - Windows + **BlueStacks 5** or **MuMu Player 12**
 - Game resolution: **1080x760 @ 160 dpi**
-- Rust toolchain (see ust-toolchain.toml) if building from source
+- Rust toolchain (see `rust-toolchain.toml`) if building from source
 
 ## Quick Start
+
+See **[GUIDE.md](GUIDE.md)** for full emulator setup, configuration details, CLI commands, and troubleshooting.
 
 ```powershell
 cargo run --release -- gui
