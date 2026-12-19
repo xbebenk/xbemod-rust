@@ -243,6 +243,43 @@ fn slot_chroma_active(screen: &Image, cx: i32, cy: i32, mw: u32, mh: u32, tmpl: 
     true
 }
 
+const CLANCASTLE_BG_MIN_HITS: usize = 12;
+
+/// Hitung piksel background biru-cyan khas kartu Clan Castle (`#31BED3 ± 30`) di sekitar match,
+/// agar template kecil CC tidak false-positive di rumput/celah spell atau slot Siege lain.
+fn clancastle_bg_cyan_hits(screen: &Image, cx: i32, cy: i32) -> usize {
+    const TARGET_R: u8 = 0x31;
+    const TARGET_G: u8 = 0xBE;
+    const TARGET_B: u8 = 0xD3;
+    const TOL: u8 = 30;
+
+    let x0 = (cx - 35).max(0) as u32;
+    let x1 = (cx + 35).min(screen.width() as i32 - 1).max(0) as u32;
+    let y0 = (cy - 45).max(660).max(0) as u32;
+    let y1 = (cy + 35).min(745).min(screen.height() as i32 - 1).max(0) as u32;
+    if x1 <= x0 || y1 <= y0 {
+        return 0;
+    }
+
+    let mut count = 0usize;
+    let mut y = y0;
+    while y <= y1 {
+        let mut x = x0;
+        while x <= x1 {
+            let p = screen.get_pixel(x, y);
+            if p[0].abs_diff(TARGET_R) <= TOL
+                && p[1].abs_diff(TARGET_G) <= TOL
+                && p[2].abs_diff(TARGET_B) <= TOL
+            {
+                count += 1;
+            }
+            x += 3;
+        }
+        y += 3;
+    }
+    count
+}
+
 fn ocr_slot_amount_opt(
     img: &Image,
     ocr: &SymbolOcr,
@@ -385,6 +422,28 @@ pub fn scan_attack_bar(
         Vec::with_capacity(raw_hits.len());
     for (name, cx, cy, mw, mh, conf, active) in raw_hits {
         let kind = assets.kind_for(&name);
+        if kind == UnitKind::ClanCastle {
+            let cyan_hits = clancastle_bg_cyan_hits(screen, cx, cy);
+            if cyan_hits < CLANCASTLE_BG_MIN_HITS {
+                tracing::debug!(
+                    "attack_bar: abaikan kandidat ClanCastle di ({},{}) conf={:.2} karena background #31BED3±30 tidak cocok (hits={}/{})",
+                    cx,
+                    cy,
+                    conf,
+                    cyan_hits,
+                    CLANCASTLE_BG_MIN_HITS
+                );
+                continue;
+            }
+            tracing::debug!(
+                "attack_bar: validasi ClanCastle di ({},{}) conf={:.2} OK (#31BED3±30 hits={}/{})",
+                cx,
+                cy,
+                conf,
+                cyan_hits,
+                CLANCASTLE_BG_MIN_HITS
+            );
+        }
         if kind.is_special() {
             validated.push((name, cx, cy, mw, mh, conf, active, None));
             continue;
