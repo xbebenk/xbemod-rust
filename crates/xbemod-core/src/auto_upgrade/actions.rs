@@ -481,13 +481,110 @@ pub async fn check_builder_potion(
         return Ok(false);
     };
 
-    tracing::info!("Aktifkan Builder Potion (klik tombol Use)");
+    tracing::info!(
+        "Aktifkan Builder Potion (klik tombol Use di ({}, {}) conf={:.2})",
+        use_match.x,
+        use_match.y,
+        use_match.confidence
+    );
     tap_rect_random(
         emulator,
         (use_match.x, use_match.y, use_match.w, use_match.h),
     )
     .await?;
     wait_ms(700).await;
+
+    let Some(confirm_tpl) = &assets.magic_items_use_confirm else {
+        tracing::warn!(
+            "check_builder_potion: template dialogs/magic_items_use_confirm.png belum dimuat"
+        );
+        close_magic_items_cleanly(emulator, capture, screenshot_path, screen_cfg).await?;
+        return Ok(false);
+    };
+
+    let confirm_bounds = rect_bounds(roi.magic_items_use_confirm_region);
+    let mut confirmed = false;
+    let mut last_confirm_screen: Option<Image> = None;
+    for attempt in 0..3 {
+        let confirm_screen = grab_screen(emulator, capture, screenshot_path).await?;
+        if let Some(confirm_match) =
+            match_in_rect(&confirm_screen, confirm_tpl, confirm_bounds, 0.80)
+        {
+            if config.test_mode {
+                tracing::info!(
+                    "Builder Potion (DRY-RUN): tombol confirm ditemukan di ({}, {}) conf={:.2} (attempt {}/3) — stop sebelum klik confirm",
+                    confirm_match.x,
+                    confirm_match.y,
+                    confirm_match.confidence,
+                    attempt + 1
+                );
+                close_magic_items_cleanly(emulator, capture, screenshot_path, screen_cfg).await?;
+                return Ok(false);
+            }
+            tracing::info!(
+                "Konfirmasi penggunaan Builder Potion di ({}, {}) conf={:.2} (attempt {}/3)",
+                confirm_match.x,
+                confirm_match.y,
+                confirm_match.confidence,
+                attempt + 1
+            );
+            tap_rect_random(
+                emulator,
+                (
+                    confirm_match.x,
+                    confirm_match.y,
+                    confirm_match.w,
+                    confirm_match.h,
+                ),
+            )
+            .await?;
+            wait_ms(700).await;
+            confirmed = true;
+            break;
+        }
+        last_confirm_screen = Some(confirm_screen);
+        if attempt < 2 {
+            wait_ms(400).await;
+        }
+    }
+
+    if !confirmed {
+        if let Some(ref s) = last_confirm_screen {
+            let analyzer = ColorAnalyzer::new();
+            let step = detect_screen(&analyzer, s, screen_cfg);
+            if matches!(step, ScreenStep::MainScreen | ScreenStep::BuilderMenu) {
+                tracing::info!(
+                    "Builder Potion: layar sudah kembali ke {:?} tanpa dialog confirm",
+                    step
+                );
+                return Ok(true);
+            }
+            if let Some(hint) = match_in_rect(
+                s,
+                confirm_tpl,
+                (0, 0, s.width() as i32, s.height() as i32),
+                0.60,
+            ) {
+                tracing::warn!(
+                    "check_builder_potion: confirm tidak di {:?}, hint di ({}, {}, w={}, h={}) conf={:.2}",
+                    roi.magic_items_use_confirm_region,
+                    hint.x,
+                    hint.y,
+                    hint.w,
+                    hint.h,
+                    hint.confidence
+                );
+            } else {
+                tracing::warn!(
+                    "check_builder_potion: magic_items_use_confirm.png tidak ditemukan di {:?} (screen={:?})",
+                    roi.magic_items_use_confirm_region,
+                    step
+                );
+            }
+        }
+        close_magic_items_cleanly(emulator, capture, screenshot_path, screen_cfg).await?;
+        return Ok(false);
+    }
 
     close_magic_items_cleanly(emulator, capture, screenshot_path, screen_cfg).await?;
     Ok(true)
