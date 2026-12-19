@@ -549,6 +549,27 @@ impl TemplateMatcher {
         matches
     }
 
+    /// Exact 1x1 scan of `needle` inside a precomputed `RegionCache` using 2D IoU NMS
+    /// (preserves horizontally aligned duplicate objects that `find_all_region_cached` drops via 1D Y-dedup).
+    pub fn find_all_region_cached_nms(&self, cache: &RegionCache, needle: &Template) -> Vec<Match> {
+        let mut matches = find_all_single_scale_cached(cache, needle, self.min_confidence);
+        matches.sort_by(|a, b| {
+            b.confidence
+                .partial_cmp(&a.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut kept: Vec<Match> = Vec::with_capacity(matches.len());
+        for m in matches {
+            if !kept.iter().any(|k| iou(&m, k) > self.nms_threshold) {
+                kept.push(m);
+            }
+        }
+        if xbemod_common::debug_flags().is_image() {
+            log_image_cache_result("find_all_region_cached_nms", cache, needle, self.min_confidence, &kept);
+        }
+        kept
+    }
+
     /// Exact 1x1 best match inside a precomputed `RegionCache` (no coarse stride skip).
     pub fn find_best_region_cached(&self, cache: &RegionCache, needle: &Template) -> Option<Match> {
         let out = find_best_single_scale_cached(cache, needle, self.min_confidence);
@@ -1287,5 +1308,46 @@ mod tests {
         assert_eq!(file1, file2);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_all_region_cached_nms_keeps_horizontal_duplicates() {
+        let mut haystack = ImageBuf::from_pixel(120, 40, image::Rgba([20, 30, 40, 255]));
+        let mut tmpl_img = ImageBuf::new(16, 16);
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let r = ((x * 13 + y * 5) % 256) as u8;
+                let g = ((y * 17 + x * 3) % 256) as u8;
+                let b = (((x + y) * 11) % 256) as u8;
+                let px = image::Rgba([r, g, b, 255]);
+                tmpl_img.put_pixel(x, y, px);
+                haystack.put_pixel(12 + x, 12 + y, px);
+                haystack.put_pixel(72 + x, 12 + y, px);
+            }
+        }
+        let tmpl = Template {
+            name: Some("dup_test".to_string()),
+            image: tmpl_img,
+            mask: None,
+            scales: vec![1.0],
+            orb_features: None,
+        };
+        let cache = TemplateMatcher::prepare_region_cache(&haystack, (0, 0, 120, 40)).unwrap();
+        let matcher = TemplateMatcher {
+            min_confidence: 0.9,
+            scales: vec![1.0],
+            ..Default::default()
+        };
+
+        // 1D Y-dedup drops the second horizontally aligned object.
+        let y_dedup = matcher.find_all_region_cached(&cache, &tmpl);
+        assert_eq!(y_dedup.len(), 1);
+
+        // 2D IoU NMS keeps both objects.
+        let mut nms_hits = matcher.find_all_region_cached_nms(&cache, &tmpl);
+        assert_eq!(nms_hits.len(), 2);
+        nms_hits.sort_by_key(|m| m.x);
+        assert_eq!((nms_hits[0].x, nms_hits[0].y), (12, 12));
+        assert_eq!((nms_hits[1].x, nms_hits[1].y), (72, 12));
     }
 }

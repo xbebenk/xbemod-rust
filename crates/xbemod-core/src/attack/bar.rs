@@ -387,7 +387,7 @@ pub fn scan_attack_bar(
             handles.push(s.spawn(move || {
                 let mut local = Vec::new();
                 for &(stem, tmpl) in chunk {
-                    for m in matcher_ref.find_all_region_cached(cache_ref, tmpl) {
+                    for m in matcher_ref.find_all_region_cached_nms(cache_ref, tmpl) {
                         let (cx, cy) = m.center();
                         let active = slot_chroma_active(screen, cx, cy, m.w, m.h, tmpl);
                         local.push((
