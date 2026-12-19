@@ -2389,6 +2389,12 @@ impl ConfigApp {
                     ui.add_space(4.0);
                     widgets::toggle_switch(
                         ui,
+                        &mut s.config.village.collect_gembox,
+                        "Collect Gembox (auto-remove Gem Box)",
+                    );
+                    ui.add_space(4.0);
+                    widgets::toggle_switch(
+                        ui,
                         &mut s.config.village.achievements,
                         "Claim Achievements (auto-detect badge + clear friend notif)",
                     );

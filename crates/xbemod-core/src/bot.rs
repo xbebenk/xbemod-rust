@@ -25,6 +25,7 @@ use std::collections::HashMap;
 struct AccountState {
     last_attack: Option<Instant>,
     last_collect: Option<Instant>,
+    last_gembox_check: Option<Instant>,
     last_achievements_check: Option<Instant>,
     last_upgrade_check: Option<Instant>,
     last_request: Option<Instant>,
@@ -107,6 +108,7 @@ pub struct Bot {
     /// Cooldown trackers for periodic village tasks.
     pub last_attack: Option<Instant>,
     pub last_collect: Option<Instant>,
+    pub last_gembox_check: Option<Instant>,
     pub last_achievements_check: Option<Instant>,
     pub last_upgrade_check: Option<Instant>,
     pub last_request: Option<Instant>,
@@ -300,6 +302,7 @@ impl Bot {
             needs_converge: true,
             last_attack: None,
             last_collect: None,
+            last_gembox_check: None,
             last_achievements_check: None,
             last_upgrade_check: None,
             last_request: None,
@@ -973,6 +976,7 @@ impl Bot {
                 AccountState {
                     last_attack: self.last_attack,
                     last_collect: self.last_collect,
+                    last_gembox_check: self.last_gembox_check,
                     last_achievements_check: self.last_achievements_check,
                     last_upgrade_check: self.last_upgrade_check,
                     last_request: self.last_request,
@@ -1000,6 +1004,7 @@ impl Bot {
             .unwrap_or_default();
         self.last_attack = next_state.last_attack;
         self.last_collect = next_state.last_collect;
+        self.last_gembox_check = next_state.last_gembox_check;
         self.last_achievements_check = next_state.last_achievements_check;
         self.last_upgrade_check = next_state.last_upgrade_check;
         self.last_request = next_state.last_request;
@@ -1305,7 +1310,7 @@ impl Bot {
             );
         }
 
-        // 6. Collect resources (skip jika halted & skip_collect_when_full aktif)
+        // 6. Collect resources & Gembox (skip jika halted & skip_collect_when_full aktif)
         let skip_collect_full = halted && self.config.search.skip_collect_when_full;
         if skip_collect_full {
             tracing::info!("Skip Collect Resources: storage penuh (skip_collect_when_full=true).");
@@ -1316,7 +1321,25 @@ impl Bot {
                 .last_collect
                 .map(|t| t.elapsed() >= self.collect_interval)
                 .unwrap_or(true);
-        if should_collect {
+        let should_gembox = self.config.village.collect_gembox
+            && !skip_collect_full
+            && self
+                .last_gembox_check
+                .map(|t| t.elapsed() >= self.collect_interval)
+                .unwrap_or(true);
+        if should_gembox {
+            self.set_telemetry_step("Collecting Gembox");
+            let _ = crate::village::gembox::collect_gembox(self).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+            let now = Instant::now();
+            self.last_gembox_check = Some(now);
+            if should_collect {
+                // collect_gembox sudah menjalankan collect_resources di dalamnya.
+                self.last_collect = Some(now);
+            }
+        } else if should_collect {
             if let Some(cont) = self.ensure_converged().await? {
                 return Ok(cont);
             }
