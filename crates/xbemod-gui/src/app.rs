@@ -5934,7 +5934,7 @@ mod tests {
         let profile = Profile::load(dir.join("TestVillage")).unwrap();
         let mut app = make_test_app(dir.clone(), Some(profile));
 
-        app.emu.instance = "3".to_string();
+        app.emu.instance = "999".to_string();
         app.config.general.input_mode = InputMode::LegacyAdb;
         app.config.general.background_mode = "Adb".to_string();
         app.config.attack.strategy = "CSV".to_string();
@@ -5946,20 +5946,20 @@ mod tests {
 
         // Runtime profile & session config must reflect unsaved GUI edits immediately.
         let rt_profile = app.build_runtime_profile().unwrap();
-        assert_eq!(rt_profile.config.general.instance, "3");
+        assert_eq!(rt_profile.config.general.instance, "999");
         assert_eq!(rt_profile.config.general.input_mode, InputMode::LegacyAdb);
         assert_eq!(rt_profile.config.attack.strategy, "CSV");
         assert_eq!(rt_profile.config.search.filters.min_gold, 250_000);
 
         let sess = app.session_config_from_gui();
-        assert_eq!(sess.instance, "3");
+        assert_eq!(sess.instance, "999");
         assert!(!sess.use_shared_folder_capture);
         assert!(sess.skip_disk_screenshot);
 
         // Save must persist to disk and reload identically.
         app.save_current_profile().unwrap();
         let reloaded = Profile::load(dir.join("TestVillage")).unwrap();
-        assert_eq!(reloaded.config.general.instance, "3");
+        assert_eq!(reloaded.config.general.instance, "999");
         assert_eq!(reloaded.config.general.input_mode, InputMode::LegacyAdb);
         assert_eq!(reloaded.config.attack.strategy, "CSV");
         assert_eq!(reloaded.config.search.filters.min_gold, 250_000);
