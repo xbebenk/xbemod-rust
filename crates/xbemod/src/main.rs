@@ -1258,7 +1258,11 @@ fn spawn_cli_commands(
 
 /// Run the GUI config window.
 fn run_gui(startup: xbemod_common::GuiProfileStartup) -> Result<()> {
-    let title = format!("xbeMod - CoC [{}]", startup.profile.name);
+    let title = xbemod_gui::format_window_title(
+        &startup.profile.name,
+        &startup.profile.config.general.emulator,
+        &startup.profile.config.general.instance,
+    );
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1150.0, 900.0])
         .with_min_inner_size([560.0, 480.0]);

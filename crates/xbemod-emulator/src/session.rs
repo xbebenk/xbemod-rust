@@ -4,8 +4,9 @@
 use crate::app::{ensure_app_foreground, DEFAULT_PACKAGE};
 use crate::bluestacks::{
     detect_bluestacks_paths, detect_bluestacks_settings, is_bluestacks_emulator,
-    launch_bluestacks, resolve_bluestacks_shared_folder, set_bluestacks_resolution,
-    stop_bluestacks_instance, wait_for_bluestacks_stopped, BlueStacksPaths,
+    launch_bluestacks, resolve_bluestacks_shared_folder, set_bluestacks_display_name,
+    set_bluestacks_resolution, stop_bluestacks_instance, wait_for_bluestacks_stopped,
+    BlueStacksPaths,
 };
 use crate::capture::AdbMemoryCapture;
 use crate::detect::detect_mumu_paths;
@@ -36,6 +37,7 @@ pub struct EmulatorSessionConfig {
     pub adb_path: String,
     pub shared_folder_path: Option<PathBuf>,
     pub instance: String,
+    pub profile_name: String,
     pub package_name: String,
     pub auto_launch: bool,
     pub input_mode: InputMode,
@@ -57,6 +59,7 @@ impl From<&GeneralConfig> for EmulatorSessionConfig {
             adb_path: cfg.adb_path.clone(),
             shared_folder_path: cfg.shared_folder_path.clone(),
             instance: cfg.instance.clone(),
+            profile_name: cfg.profile_name.clone(),
             package_name: cfg.package_name.clone(),
             auto_launch: cfg.auto_launch,
             input_mode: cfg.input_mode,
@@ -246,6 +249,28 @@ async fn connect_bluestacks_session_with_progress(
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
 
+    if !cfg.profile_name.trim().is_empty() {
+        let target_name = format_emulator_instance_name(&cfg.emulator, inst.index, &cfg.profile_name);
+        if inst.display_name.trim() != target_name {
+            if !was_running || !display_ok || !adb_enabled {
+                report(&format!(
+                    "Renaming BlueStacks5 '{}' -> '{}'...",
+                    inst.key, target_name
+                ));
+                if let Err(e) = set_bluestacks_display_name(&bs_paths, &inst.key, &target_name) {
+                    tracing::warn!("Gagal auto-rename BlueStacks5 '{}': {}", inst.key, e);
+                }
+            } else {
+                tracing::debug!(
+                    "BlueStacks5 '{}' sedang running; lewati auto-rename '{}' -> '{}' (aktif saat start berikutnya)",
+                    inst.key,
+                    inst.display_name,
+                    target_name
+                );
+            }
+        }
+    }
+
     if was_running && display_ok && adb_enabled {
         report("BlueStacks 5 sudah berjalan; memverifikasi ADB...");
     } else {
@@ -360,6 +385,19 @@ pub async fn connect_mumu_session_with_progress(
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
+    if !cfg.profile_name.trim().is_empty() {
+        let target_name = format_emulator_instance_name(&cfg.emulator, index, &cfg.profile_name);
+        if settings.name.trim() != target_name {
+            report(&format!(
+                "Renaming MuMu instance {} -> '{}'...",
+                index, target_name
+            ));
+            if let Err(e) = crate::settings::rename_instance(&paths, index, &target_name).await {
+                tracing::warn!("Gagal auto-rename MuMu instance {}: {}", index, e);
+            }
+        }
+    }
+
     if was_running && display_ok {
         report("Emulator already running with valid display; verifying ADB...");
     } else {
@@ -410,9 +448,48 @@ pub async fn connect_mumu_session_with_progress(
     Ok(session)
 }
 
+/// Format canonical emulator instance name: `MuMu<idx>-<profile>` or `BS<idx>-<profile>`.
+pub fn format_emulator_instance_name(
+    emulator: &str,
+    instance_index: u32,
+    profile_name: &str,
+) -> String {
+    let prefix = if is_bluestacks_emulator(emulator) {
+        "BS"
+    } else {
+        "MuMu"
+    };
+    let clean_prof: String = profile_name
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\r' | '\n'))
+        .collect();
+    if clean_prof.is_empty() {
+        format!("{}{}", prefix, instance_index)
+    } else {
+        format!("{}{}-{}", prefix, instance_index, clean_prof)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_emulator_instance_name_matches_expected_format() {
+        assert_eq!(
+            format_emulator_instance_name("MuMu", 1, "xbemod2"),
+            "MuMu1-xbemod2"
+        );
+        assert_eq!(
+            format_emulator_instance_name("bs5", 1, "Akun2"),
+            "BS1-Akun2"
+        );
+        assert_eq!(
+            format_emulator_instance_name("BlueStacks5", 0, " "),
+            "BS0"
+        );
+    }
 
     #[test]
     fn session_config_defaults_to_1080x760_160dpi() {

@@ -314,6 +314,26 @@ impl VisionSessionKey {
     }
 }
 
+/// Format GUI window caption: `<profile> - <emulator> - <instance> | xbeMod`.
+pub fn format_window_title(profile_name: &str, emulator: &str, instance: &str) -> String {
+    let prof = if profile_name.trim().is_empty() {
+        "xbemod"
+    } else {
+        profile_name.trim()
+    };
+    let emu = if emulator.trim().is_empty() {
+        "MuMu"
+    } else {
+        emulator.trim()
+    };
+    let inst = if instance.trim().is_empty() {
+        "0"
+    } else {
+        instance.trim()
+    };
+    format!("{} - {} - {} | xbeMod - CoC", prof, emu, inst)
+}
+
 #[derive(Clone, Debug)]
 struct LockAlertModal {
     title: String,
@@ -402,7 +422,7 @@ pub struct ConfigApp {
     attack_report_filter_account: Option<u32>,
     profile_lock: Option<xbemod_common::InstanceLockGuard>,
     lock_alert_modal: Option<LockAlertModal>,
-    title_dirty: bool,
+    last_window_title: String,
     rt: tokio::runtime::Runtime,
 }
 
@@ -606,7 +626,7 @@ impl ConfigApp {
             attack_report_filter_account: None,
             profile_lock: None,
             lock_alert_modal: None,
-            title_dirty: false,
+            last_window_title: String::new(),
             rt: tokio::runtime::Runtime::new().expect("failed to build tokio runtime"),
         };
         app.sync_emulator_visibility();
@@ -619,7 +639,6 @@ impl ConfigApp {
     ) -> Self {
         let mut app = Self::new(cc, Some(startup.profile));
         app.profile_lock = Some(startup.lock);
-        app.title_dirty = true;
         if let Some(from) = startup.redirected_from {
             let active = app
                 .profile
@@ -775,7 +794,6 @@ impl ConfigApp {
         self.config = profile.config.clone();
         xbemod_common::set_logs_dir(&profile.logs_path);
         self.profile_lock = Some(new_lock);
-        self.title_dirty = true;
         self.profile = Some(profile);
         let msg = format!("Created profile '{}'.", trimmed);
         self.add_log("INFO", &msg);
@@ -1039,7 +1057,6 @@ impl ConfigApp {
                 self.config = p.config.clone();
                 xbemod_common::set_logs_dir(&p.logs_path);
                 self.profile_lock = Some(new_lock);
-                self.title_dirty = true;
                 self.profile = Some(p);
                 self.sync_emulator_visibility();
                 let msg = format!("Loaded profile '{}'.", name);
@@ -1079,18 +1096,21 @@ impl ConfigApp {
 
 impl eframe::App for ConfigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.title_dirty {
-            self.title_dirty = false;
-            let active = self
-                .profile
-                .as_ref()
-                .map(|p| p.name.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&self.config.general.profile_name);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                "xbeMod - CoC [{}]",
-                active
-            )));
+        let active = self
+            .profile
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.config.general.profile_name);
+        let inst = if self.emu.instance.trim().is_empty() {
+            self.config.general.instance.as_str()
+        } else {
+            self.emu.instance.as_str()
+        };
+        let desired_title = format_window_title(active, &self.config.general.emulator, inst);
+        if desired_title != self.last_window_title {
+            self.last_window_title = desired_title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title));
         }
         self.poll_bg_messages();
         self.poll_tray_events(ctx);
@@ -5829,9 +5849,21 @@ mod tests {
             attack_report_filter_account: None,
             profile_lock: None,
             lock_alert_modal: None,
-            title_dirty: false,
+            last_window_title: String::new(),
             rt: tokio::runtime::Runtime::new().unwrap(),
         }
+    }
+
+    #[test]
+    fn format_window_title_formats_profile_emulator_instance() {
+        assert_eq!(
+            format_window_title("Akun1", "MuMu", "2"),
+            "Akun1 - MuMu - 2 | xbeMod - CoC"
+        );
+        assert_eq!(
+            format_window_title("", "BlueStacks5", ""),
+            "xbemod - BlueStacks5 - 0 | xbeMod - CoC"
+        );
     }
 
     #[test]

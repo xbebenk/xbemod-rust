@@ -461,6 +461,58 @@ pub fn set_bluestacks_resolution(
     Ok(())
 }
 
+/// Update `bst.instance.<instance_key>.display_name` in `bluestacks.conf` text.
+pub fn update_bluestacks_display_name_text(
+    conf_text: &str,
+    instance_key: &str,
+    display_name: &str,
+) -> String {
+    let safe_name: String = display_name
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\r' | '\n'))
+        .collect();
+    let target_key = format!("bst.instance.{}.display_name", instance_key);
+    let mut seen = false;
+    let uses_crlf = conf_text.contains("\r\n");
+    let mut out_lines: Vec<String> = Vec::new();
+
+    for line in conf_text.lines() {
+        let trimmed = line.trim();
+        if let Some((k, _)) = trimmed.split_once('=') {
+            if k.trim() == target_key {
+                out_lines.push(format!("{}=\"{}\"", target_key, safe_name));
+                seen = true;
+                continue;
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+
+    if !seen {
+        out_lines.push(format!("{}=\"{}\"", target_key, safe_name));
+    }
+
+    let sep = if uses_crlf { "\r\n" } else { "\n" };
+    let mut res = out_lines.join(sep);
+    if conf_text.ends_with('\n') && !res.ends_with('\n') {
+        res.push_str(sep);
+    }
+    res
+}
+
+/// Persist `bst.instance.<instance_key>.display_name` into `bluestacks.conf`.
+/// Should only be called while the instance is stopped so `HD-Player.exe` picks it up cleanly.
+pub fn set_bluestacks_display_name(
+    paths: &BlueStacksPaths,
+    instance_key: &str,
+    display_name: &str,
+) -> Result<()> {
+    let raw = std::fs::read_to_string(&paths.conf_path)?;
+    let updated = update_bluestacks_display_name_text(&raw, instance_key, display_name);
+    std::fs::write(&paths.conf_path, updated)?;
+    Ok(())
+}
+
 /// Stop a running BlueStacks 5 `HD-Player.exe` instance.
 pub async fn stop_bluestacks_instance(instance_key: &str) -> Result<()> {
     let key_lit = instance_key.replace('\'', "''");
@@ -633,6 +685,16 @@ bst.instance.Pie64_2.fb_height="760"
 bst.instance.Pie64_2.fb_width="1080"
 bst.instance.Pie64_2.status.adb_port="5575"
 "#;
+
+    #[test]
+    fn update_bluestacks_display_name_replaces_or_inserts() {
+        let replaced = update_bluestacks_display_name_text(SAMPLE_CONF, "Pie64_2", "BS1-Akun2");
+        assert!(replaced.contains("bst.instance.Pie64_2.display_name=\"BS1-Akun2\""));
+        assert!(replaced.contains("bst.instance.Pie64.display_name=\"BS5-Pie64\""));
+
+        let inserted = update_bluestacks_display_name_text(SAMPLE_CONF, "Nougat32", "BS2-Farm");
+        assert!(inserted.contains("bst.instance.Nougat32.display_name=\"BS2-Farm\""));
+    }
 
     #[test]
     fn parse_and_resolve_bluestacks_instances() {

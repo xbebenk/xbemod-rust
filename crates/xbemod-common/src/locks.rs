@@ -99,16 +99,33 @@ pub fn normalize_instance_key(instance: &str) -> String {
     }
 }
 
+fn global_emulator_locks_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|local| PathBuf::from(local).join("xbeMod").join("locks"))
+}
+
 fn emulator_lock_path(profiles_dir: &Path, emulator: &str, instance: &str) -> PathBuf {
     let emu = normalize_emulator_key(emulator);
     let inst = normalize_instance_key(instance);
-    profiles_dir
-        .join(".locks")
-        .join(format!("emu_{}_{}.lock", emu, inst))
+    let base = global_emulator_locks_dir().unwrap_or_else(|| profiles_dir.join(".locks"));
+    base.join(format!("emu_{}_{}.lock", emu, inst))
 }
 
-/// Try acquiring exclusive lock for `(emulator, instance)` under `profiles_dir/.locks/`.
-/// Returns `Ok(None)` when another running bot holds this emulator+instance.
+/// Try acquiring exclusive lock inside an explicit `locks_dir` (isolated helper for tests).
+pub fn try_acquire_emulator_lock_in(
+    locks_dir: &Path,
+    emulator: &str,
+    instance: &str,
+) -> std::io::Result<Option<InstanceLockGuard>> {
+    let emu = normalize_emulator_key(emulator);
+    let inst = normalize_instance_key(instance);
+    try_lock_file(&locks_dir.join(format!("emu_{}_{}.lock", emu, inst)))
+}
+
+/// Try acquiring machine-wide exclusive lock for `(emulator, instance)` under `%LOCALAPPDATA%\xbeMod\locks\`
+/// (falls back to `profiles_dir/.locks` if `LOCALAPPDATA` is unset).
+/// Returns `Ok(None)` when another running bot holds this emulator+instance, even from a different folder.
 pub fn try_acquire_emulator_lock(
     profiles_dir: &Path,
     emulator: &str,
@@ -229,13 +246,25 @@ mod tests {
         assert!(!is_profile_locked(&prof_a));
         assert!(try_acquire_profile_lock(&prof_a).unwrap().is_some());
 
-        let e1 = try_acquire_emulator_lock(&dir, "MuMu", "0").unwrap();
+        let e1 = try_acquire_emulator_lock_in(&dir, "MuMu", "0").unwrap();
         assert!(e1.is_some());
-        assert!(is_emulator_in_use(&dir, "mumu", "0"));
-        assert!(!is_emulator_in_use(&dir, "mumu", "1"));
-        assert!(!is_emulator_in_use(&dir, "bs5", "0"));
+        assert!(try_acquire_emulator_lock_in(&dir, "mumu", "0").unwrap().is_none());
+        assert!(try_acquire_emulator_lock_in(&dir, "mumu", "1").unwrap().is_some());
+        assert!(try_acquire_emulator_lock_in(&dir, "bs5", "0").unwrap().is_some());
         drop(e1);
-        assert!(!is_emulator_in_use(&dir, "MuMu", "0"));
+        assert!(try_acquire_emulator_lock_in(&dir, "MuMu", "0").unwrap().is_some());
+
+        // Cross-folder check: two different Profiles directories share the global emulator lock
+        let dir_a = dir.join("FolderA");
+        let dir_b = dir.join("FolderB");
+        let uniq_inst = format!("test_cross_{}", std::process::id());
+        let g_lock = try_acquire_emulator_lock(&dir_a, "MuMu", &uniq_inst).unwrap();
+        assert!(g_lock.is_some());
+        let g_lock_path = g_lock.as_ref().unwrap().path().to_path_buf();
+        assert!(is_emulator_in_use(&dir_b, "mumu", &uniq_inst));
+        drop(g_lock);
+        assert!(!is_emulator_in_use(&dir_b, "mumu", &uniq_inst));
+        let _ = std::fs::remove_file(g_lock_path);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -9,7 +9,7 @@ pub mod theme;
 pub mod tray;
 pub mod widgets;
 
-pub use app::{global_log_buffer, push_global_log, set_log_level_handler, ConfigApp, LogEntry};
+pub use app::{format_window_title, global_log_buffer, push_global_log, set_log_level_handler, ConfigApp, LogEntry};
 pub use theme::apply_modern_theme;
 
 /// Embedded 256x256 application icon PNG.
