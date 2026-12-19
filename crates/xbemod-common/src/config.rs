@@ -653,6 +653,9 @@ pub struct VillageTasksConfig {
     /// Collect Gem Box (MainKind::Normal -> converge -> pre-collect -> scan -> remove).
     #[serde(default)]
     pub collect_gembox: bool,
+    /// Auto-use expiring 24h Free Magic Items (and alert Discord if manual action required).
+    #[serde(default)]
+    pub free_magic_items: bool,
     /// Minimum interval between resource collection passes (seconds).
     pub collect_interval_secs: u64,
     /// Minimum interval between auto-upgrade checks when no attack ran (seconds).
@@ -691,6 +694,7 @@ impl Default for VillageTasksConfig {
         Self {
             collect_enabled: true,
             collect_gembox: false,
+            free_magic_items: false,
             collect_interval_secs: 600,
             upgrade_interval_secs: 300,
             cycle_interval_secs: 30,

@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
 pub mod achievements;
+pub mod free_magic_items;
 pub mod gembox;
 pub mod report;
 pub mod size;

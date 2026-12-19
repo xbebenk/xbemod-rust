@@ -2611,6 +2611,12 @@ impl ConfigApp {
                         &mut s.config.village.achievements,
                         "Claim Achievements (auto-detect badge + clear friend notif)",
                     );
+                    ui.add_space(4.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.free_magic_items,
+                        "Use Free Magic Items (auto-use + Discord alert if manual)",
+                    );
                     ui.add_space(10.0);
 
                     egui::Grid::new("village_intervals_grid")
@@ -3548,6 +3554,49 @@ impl ConfigApp {
                             &mut s.vision_village_dry_run,
                             "Dry-run (no tap / claim)",
                         );
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(format!("{}  Free Magic Box", icons::SPARKLE))
+                            .on_hover_text(
+                                "Normal MainScreen -> scan free_magic_box.png -> cek badge #CB1D36 -> tap box -> sort use_free_magic.png by x desc -> tap item paling kanan (x-26,y,90,90) -> scan use_free_magic_confirm.png di (635,545,200,70). Dry-run: skip final click + click_away + simpan overlay.",
+                            )
+                            .clicked()
+                        {
+                            let mode_lbl = if village_dry_run { "dry-run" } else { "live" };
+                            s.add_log(
+                                "INFO",
+                                &format!("VisionTester: running Free Magic Box ({})...", mode_lbl),
+                            );
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Free Magic Box...",
+                                move |mut b| async move {
+                                    match xbemod_core::village::free_magic_items::collect_free_magic_items_with_mode(
+                                        &mut b,
+                                        village_dry_run,
+                                    )
+                                    .await
+                                    {
+                                        Ok((_used, msg)) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            log: Some(format!("VisionTester [Free Magic Box]: {}", msg)),
+                                            status: msg,
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("free_magic_box error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
                     });
                     });
                     if !s.vision_status.is_empty() {

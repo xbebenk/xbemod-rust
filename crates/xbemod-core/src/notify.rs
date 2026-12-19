@@ -470,6 +470,9 @@ impl Notifier {
         self.ctx.account_label = account_label;
     }
 
+    pub fn account_key(&self) -> &str {
+        self.ctx.account_label.as_deref().unwrap_or("default")
+    }
     pub fn is_enabled(&self, event: NotifyEvent) -> bool {
         is_event_enabled(&self.config, event)
     }

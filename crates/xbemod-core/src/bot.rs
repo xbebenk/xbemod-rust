@@ -27,6 +27,7 @@ struct AccountState {
     last_collect: Option<Instant>,
     last_gembox_check: Option<Instant>,
     last_achievements_check: Option<Instant>,
+    last_free_magic_check: Option<Instant>,
     last_upgrade_check: Option<Instant>,
     last_request: Option<Instant>,
     last_donate: Option<Instant>,
@@ -110,6 +111,7 @@ pub struct Bot {
     pub last_collect: Option<Instant>,
     pub last_gembox_check: Option<Instant>,
     pub last_achievements_check: Option<Instant>,
+    pub last_free_magic_check: Option<Instant>,
     pub last_upgrade_check: Option<Instant>,
     pub last_request: Option<Instant>,
     pub last_donate: Option<Instant>,
@@ -316,6 +318,7 @@ impl Bot {
             last_collect: None,
             last_gembox_check: None,
             last_achievements_check: None,
+            last_free_magic_check: None,
             last_upgrade_check: None,
             last_request: None,
             last_donate: None,
@@ -884,6 +887,29 @@ impl Bot {
         Ok(())
     }
 
+    async fn check_free_magic_items(&mut self) -> Result<()> {
+        if !self.config.village.free_magic_items {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if !is_cooldown_due(self.last_free_magic_check, self.collect_interval, now) {
+            return Ok(());
+        }
+        self.set_telemetry_step("Checking Free Magic Items");
+        match crate::village::free_magic_items::collect_free_magic_items(self).await {
+            Ok(used) => {
+                if used > 0 {
+                    tracing::info!("Free Magic Items: {} item berhasil dipakai.", used);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("Free Magic Items gagal: {e:#}");
+            }
+        }
+        self.last_free_magic_check = Some(Instant::now());
+        Ok(())
+    }
+
     async fn check_achievements(&mut self) -> Result<()> {
         if !self.config.village.achievements {
             return Ok(());
@@ -1030,6 +1056,7 @@ impl Bot {
                     last_collect: self.last_collect,
                     last_gembox_check: self.last_gembox_check,
                     last_achievements_check: self.last_achievements_check,
+            last_free_magic_check: self.last_free_magic_check,
                     last_upgrade_check: self.last_upgrade_check,
                     last_request: self.last_request,
                     last_donate: self.last_donate,
@@ -1058,6 +1085,7 @@ impl Bot {
         self.last_collect = next_state.last_collect;
         self.last_gembox_check = next_state.last_gembox_check;
         self.last_achievements_check = next_state.last_achievements_check;
+        self.last_free_magic_check = next_state.last_free_magic_check;
         self.last_upgrade_check = next_state.last_upgrade_check;
         self.last_request = next_state.last_request;
         self.last_donate = next_state.last_donate;
@@ -1468,6 +1496,7 @@ impl Bot {
         // 7. Post-attack village checks (Daily Bonus, Achievements, Clan Capital Gold)
         self.check_daily_bonus().await?;
         self.check_achievements().await?;
+        self.check_free_magic_items().await?;
         self.collect_clan_capital_gold().await?;
 
         // 8. Check Auto-Upgrade terpadu (jalan jika baru selesai attack atau cooldown upgrade due, dan belum ditolak FirstCheck)
