@@ -732,18 +732,22 @@ fn remove_duplicates_by_y(
     matches: &mut Vec<Match>,
     distance: i32,
 ) {
-    matches.sort_by_key(|m| m.y);
+    // Pilih match dengan confidence tertinggi dulu agar piksel pinggiran (y-1)
+    // tidak menelan puncak aslinya (y, conf tinggi).
+    matches.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
 
     let mut filtered = Vec::with_capacity(matches.len());
-    let mut tmp_coord = 0i32;
-
     for candidate in matches.drain(..) {
-        if candidate.y >= tmp_coord + distance {
-            tmp_coord = candidate.y + distance;
+        if filtered
+            .iter()
+            .all(|k: &Match| (k.y - candidate.y).abs() >= distance)
+        {
             filtered.push(candidate);
         }
     }
 
+    // Pertahankan kontrak output terurut berdasarkan y ascending.
+    filtered.sort_by_key(|m| m.y);
     *matches = filtered;
 }
 

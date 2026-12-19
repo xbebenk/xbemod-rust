@@ -347,6 +347,7 @@ pub struct ConfigApp {
     last_log_max_offset: f32,
     hovered_log_row: Option<usize>,
     pub vision_status: String,
+    pub vision_village_dry_run: bool,
     pub vision_builderbase_status: String,
     pub vision_builderbase_collect_tap: bool,
     pub vision_builderbase_upgrade_dry_run: bool,
@@ -544,6 +545,7 @@ impl ConfigApp {
             last_log_max_offset: 0.0,
             hovered_log_row: None,
             vision_status: String::new(),
+            vision_village_dry_run: true,
             vision_builderbase_status: String::new(),
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,
@@ -814,7 +816,11 @@ impl ConfigApp {
                 if *vision_ctrl.lock().unwrap() == RunState::Stopped {
                     anyhow::bail!("Vision test dihentikan oleh user.");
                 }
-                let res = work(bot).await?;
+                let res = xbemod_core::control::scope_control(
+                    Arc::clone(&vision_ctrl),
+                    work(bot),
+                )
+                .await?;
                 Ok::<_, anyhow::Error>((res, new_ep))
             });
             let outcome = match out {
@@ -2366,102 +2372,6 @@ impl ConfigApp {
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
         self.card_with_icon(
             ui,
-            icons::COINS,
-            "Village Actions",
-            Some("One-shot emulator commands"),
-            |s, ui| {
-                ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
-                    ui.horizontal(|ui| {
-                        if widgets::cta_button(ui, icons::COINS, "Collect Resources", ACCENT)
-                            .clicked()
-                        {
-                            s.add_log("INFO", "VillageActions: running Collect Resources...");
-                            s.spawn_vision_task(
-                                VisionTarget::Village,
-                                false,
-                                false,
-                                "Running Collect Resources...",
-                                |mut b| async move {
-                                    match xbemod_core::village::collect_resources(&mut b).await {
-                                        Ok(()) => Ok(VisionTaskResult {
-                                            target: VisionTarget::Village,
-                                            level: "INFO",
-                                            status: "collect: ok".to_string(),
-                                            log: Some("VillageActions: collect: ok".to_string()),
-                                            scenery: None,
-                                            detected_th: None,
-                                        }),
-                                        Err(e) => Ok(VisionTaskResult::err(
-                                            VisionTarget::Village,
-                                            format!("collect error: {}", e),
-                                        )),
-                                    }
-                                },
-                            );
-                        }
-                        ui.add_space(8.0);
-                        if widgets::cta_button(ui, icons::SPARKLE, "Claim Achievements", ACCENT)
-                            .clicked()
-                        {
-                            s.add_log("INFO", "VillageActions: running Claim Achievements...");
-                            s.spawn_vision_task(
-                                VisionTarget::Village,
-                                false,
-                                false,
-                                "Running Claim Achievements...",
-                                |mut b| async move {
-                                    match xbemod_core::village::achievements::claim_achievements(&mut b).await {
-                                        Ok(n) => Ok(VisionTaskResult {
-                                            target: VisionTarget::Village,
-                                            level: "INFO",
-                                            status: format!("achievements: {} claimed", n),
-                                            log: Some(format!("VillageActions: achievements: {} claimed", n)),
-                                            scenery: None,
-                                            detected_th: None,
-                                        }),
-                                        Err(e) => Ok(VisionTaskResult::err(
-                                            VisionTarget::Village,
-                                            format!("achievements error: {}", e),
-                                        )),
-                                    }
-                                },
-                            );
-                        }
-                        if s.vision_pending {
-                            ui.spinner();
-                        }
-                    });
-                });
-                if s.running {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Stop bot to run manual village actions.")
-                            .size(11.5)
-                            .color(TEXT_MUTED),
-                    );
-                }
-
-                if !s.vision_status.is_empty() {
-                    ui.add_space(8.0);
-                    egui::Frame::none()
-                        .fill(BG_INPUT)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .rounding(Rounding::same(6.0))
-                        .inner_margin(Margin::symmetric(10.0, 6.0))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(&s.vision_status)
-                                    .monospace()
-                                    .color(TEXT_SECONDARY),
-                            );
-                        });
-                }
-            },
-        );
-
-        ui.add_space(10.0);
-        self.card_with_icon(
-            ui,
             icons::SLIDERS,
             "Village Routines & Intervals",
             Some("Automatic village chores and periodic loop timers"),
@@ -2912,8 +2822,8 @@ impl ConfigApp {
             self.card_with_icon(
                 ui,
                 icons::EYE,
-                "Village Size / Stone / Tree",
-                Some("Template, calibration & zoom diagnostics"),
+                "Village Size / Stone / Tree & Actions",
+                Some("Template, calibration, zoom diagnostics, collect & achievements testers"),
                 |s, ui| {
                     ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -3239,6 +3149,120 @@ impl ConfigApp {
                                 },
                             );
                         }
+                    });
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    let village_dry_run = s.vision_village_dry_run;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(format!("{}  Collect Resources", icons::COINS))
+                            .on_hover_text(
+                                "Dry-run: hanya scan gold/elixir/dark & simpan Logs/village_crops/collect_overlay.png tanpa tap",
+                            )
+                            .clicked()
+                        {
+                            let mode_lbl = if village_dry_run { "dry-run" } else { "live" };
+                            s.add_log(
+                                "INFO",
+                                &format!("VisionTester: running Collect Resources ({})...", mode_lbl),
+                            );
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Collect Resources...",
+                                move |mut b| async move {
+                                    match xbemod_core::village::collect_resources_with_mode(
+                                        &mut b,
+                                        village_dry_run,
+                                    )
+                                    .await
+                                    {
+                                        Ok(msg) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            log: Some(format!(
+                                                "VisionTester [Collect Resources]: {}",
+                                                msg
+                                            )),
+                                            status: msg,
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("collect error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
+                        if ui
+                            .button(format!("{}  Claim Achievements", icons::SPARKLE))
+                            .on_hover_text(
+                                "Dry-run: buka modal Profile -> tab My Profile, scan badge & tombol Claim tanpa klik Claim & simpan Logs/village_crops/achievements_overlay.png (berhenti di My Profile)",
+                            )
+                            .clicked()
+                        {
+                            let mode_lbl = if village_dry_run { "dry-run" } else { "live" };
+                            s.add_log(
+                                "INFO",
+                                &format!("VisionTester: running Claim Achievements ({})...", mode_lbl),
+                            );
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Claim Achievements...",
+                                move |mut b| async move {
+                                    if village_dry_run {
+                                        match xbemod_core::village::achievements::claim_achievements_dry_run(&mut b).await {
+                                            Ok(msg) => Ok(VisionTaskResult {
+                                                target: VisionTarget::Village,
+                                                level: "INFO",
+                                                log: Some(format!(
+                                                    "VisionTester [Claim Achievements]: {}",
+                                                    msg
+                                                )),
+                                                status: msg,
+                                                scenery: None,
+                                                detected_th: None,
+                                            }),
+                                            Err(e) => Ok(VisionTaskResult::err(
+                                                VisionTarget::Village,
+                                                format!("achievements dry-run error: {}", e),
+                                            )),
+                                        }
+                                    } else {
+                                        match xbemod_core::village::achievements::claim_achievements(&mut b).await {
+                                            Ok(n) => {
+                                                let msg = format!("achievements: {} claimed", n);
+                                                Ok(VisionTaskResult {
+                                                    target: VisionTarget::Village,
+                                                    level: "INFO",
+                                                    log: Some(format!(
+                                                        "VisionTester [Claim Achievements]: {}",
+                                                        msg
+                                                    )),
+                                                    status: msg,
+                                                    scenery: None,
+                                                    detected_th: None,
+                                                })
+                                            }
+                                            Err(e) => Ok(VisionTaskResult::err(
+                                                VisionTarget::Village,
+                                                format!("achievements error: {}", e),
+                                            )),
+                                        }
+                                    }
+                                },
+                            );
+                        }
+                        ui.checkbox(
+                            &mut s.vision_village_dry_run,
+                            "Dry-run (no tap / claim)",
+                        );
                     });
                     });
                     if !s.vision_status.is_empty() {
@@ -5472,6 +5496,7 @@ mod tests {
             last_log_max_offset: 0.0,
             hovered_log_row: None,
             vision_status: String::new(),
+            vision_village_dry_run: true,
             vision_builderbase_status: String::new(),
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,

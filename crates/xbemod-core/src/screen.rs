@@ -131,8 +131,8 @@ pub struct CoCScreenConfig {
     /// Rect/coord to tap collect chest.
     pub chestpage_collect_ok: Rect,
 
-    /// Profile button on main screen to open Profile/Settings modal.
-    pub profile_btn: (u32, u32),
+    /// Profile button rect `(x, y, w, h)` on main screen to open Profile/Settings modal.
+    pub profile_btn: Rect,
     /// Profile/Settings modal checks (red X at 975,118 + left top/bottom borders).
     pub settings_modal: [PixelPoint; 3],
     /// Close button (red X) rect/coord on Profile/Settings modal.
@@ -384,14 +384,14 @@ impl Default for CoCScreenConfig {
             ],
             chestpage_collect_ok: (550, 610, 0, 0),
 
-            profile_btn: (50, 50),
+            profile_btn: (25, 35, 70, 70),
             settings_modal: [
                 PixelPoint::rgb(975, 118, 0xDE, 0x21, 0x25), // red X button on Settings modal
                 PixelPoint::rgb(77, 140, 0x5D, 0x55, 0x52),  // left top border settings 5D5552
                 PixelPoint::rgb(77, 600, 0x5D, 0x55, 0x52),  // left bottom border settings 5D5552
             ],
             settings_close: (975, 118, 0, 0),
-            profile_tab: PixelPoint::rgb(150, 85, 0xE8, 0xE8, 0xE0),
+            profile_tab: PixelPoint::rgb(150, 130, 0xE7, 0xE8, 0xE1),
             settings_tab: PixelPoint::rgb(875, 85, 0xE7, 0xE8, 0xE1),
             switch_account_btn: PixelPoint::rgb(725, 178, 0x32, 0x8C, 0xFF),
 
@@ -3092,8 +3092,9 @@ pub async fn open_profile_modal(
             ));
         }
         ScreenStep::MainScreen => {
-            let (px, py) = cfg.profile_btn;
-            emulator.tap(px as i32, py as i32).await?;
+            tap_rect_random(emulator, cfg.profile_btn)
+                .await
+                .map_err(|e| XbeModError::Capture(e.to_string()))?;
             wait_for_screen_step(
                 emulator,
                 capture,
@@ -3123,6 +3124,7 @@ pub async fn open_my_profile_tab(
     open_profile_modal(emulator, capture, screenshot_path, cfg, timeout).await?;
     let analyzer = ColorAnalyzer::new();
     let img = capture_screen(emulator, capture, screenshot_path).await?;
+    const PROFILE_TAB_CLICK_RECT: Rect = (95, 85, 120, 50);
     if cfg.profile_tab.is_calibrated()
         && !analyzer.color_at(
             &img,
@@ -3132,9 +3134,9 @@ pub async fn open_my_profile_tab(
             cfg.tolerance,
         )
     {
-        emulator
-            .tap(cfg.profile_tab.x as i32, cfg.profile_tab.y as i32)
-            .await?;
+        tap_rect_random(emulator, PROFILE_TAB_CLICK_RECT)
+            .await
+            .map_err(|e| XbeModError::Capture(e.to_string()))?;
         crate::control::sleep_control(Duration::from_millis(350)).await?;
     }
     Ok(())

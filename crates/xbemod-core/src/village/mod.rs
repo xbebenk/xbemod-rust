@@ -35,6 +35,44 @@ pub async fn zoomout(bot: &mut Bot) -> Result<()> {
 /// type (gold/elixir/dark) find all template matches, keep only those inside the
 /// diamond, and tap the highest-confidence one (one per type, no double click).
 pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
+    let _ = collect_resources_with_mode(bot, false).await?;
+    Ok(())
+}
+
+fn save_collect_overlay(
+    screen: &Image,
+    roi: (i32, i32, i32, i32),
+    targets: &[(String, i32, i32, f32)],
+) -> bool {
+    let dir = Path::new("Logs").join("village_crops");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let mut ov = screen.clone();
+    let (rx0, ry0, rx1, ry1) = roi;
+    crate::helpers::pixels::draw_rect(
+        &mut ov,
+        rx0,
+        ry0,
+        (rx1 - rx0).max(0) as u32,
+        (ry1 - ry0).max(0) as u32,
+        (0, 220, 255, 255),
+        2,
+    );
+    for (name, x, y, _conf) in targets {
+        let color = match name.as_str() {
+            "gold" => (255, 215, 0, 255),
+            "elixir" => (230, 60, 255, 255),
+            "dark" => (220, 220, 255, 255),
+            _ => (0, 255, 0, 255),
+        };
+        crate::helpers::pixels::draw_rect(&mut ov, x - 22, y - 22, 44, 44, color, 3);
+    }
+    ov.save(dir.join("collect_overlay.png")).is_ok()
+}
+
+/// Collect resources with optional dry-run mode (no tap, saves overlay to `Logs/village_crops/collect_overlay.png`).
+pub async fn collect_resources_with_mode(bot: &mut Bot, dry_run: bool) -> Result<String> {
     if !bot.screenshot_path.as_os_str().is_empty() {
         bot.emulator.take_screenshot(&bot.screenshot_path).await?;
     }
@@ -51,8 +89,9 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
                     d
                 }
                 None => {
-                    tracing::warn!("collect: diamond tidak diketahui, batalkan collect");
-                    return Ok(());
+                    let msg = "collect: diamond tidak diketahui, batalkan collect".to_string();
+                    tracing::warn!("{}", msg);
+                    return Ok(msg);
                 }
             }
         }
@@ -64,8 +103,9 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
     let rx1 = right.min(screen.width() as i32);
     let ry1 = bottom.min(screen.height() as i32);
     if rx1 <= rx0 || ry1 <= ry0 {
-        tracing::warn!("collect: batas diamond tidak valid {:?}", diamond);
-        return Ok(());
+        let msg = format!("collect: batas diamond tidak valid {:?}", diamond);
+        tracing::warn!("{}", msg);
+        return Ok(msg);
     }
     let roi_img = image::imageops::crop_imm(
         &screen,
@@ -127,14 +167,49 @@ pub async fn collect_resources(bot: &mut Bot) -> Result<()> {
         }
     }
 
+    let save_ov = dry_run || xbemod_common::save_debug_images(bot.config.advanced.debug_images);
+    let saved_ov = save_ov && save_collect_overlay(&screen, (rx0, ry0, rx1, ry1), &targets);
+
+    let detail = if targets.is_empty() {
+        "none".to_string()
+    } else {
+        targets
+            .iter()
+            .map(|(n, x, y, c)| format!("{}@({},{}) {:.2}", n, x, y, c))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let ov_suffix = if saved_ov {
+        " | saved Logs/village_crops/collect_overlay.png"
+    } else {
+        ""
+    };
+
+    if dry_run {
+        let msg = format!(
+            "collect (dry-run): {} found [{}]{}",
+            targets.len(),
+            detail,
+            ov_suffix
+        );
+        tracing::info!("{}", msg);
+        return Ok(msg);
+    }
+
     for (name, x, y, conf) in &targets {
         crate::control::check_control().await?;
         tracing::info!("collect: tap {} di ({},{}) conf={:.2}", name, x, y, conf);
         bot.emulator.tap(*x, *y).await?;
         crate::control::sleep_control(std::time::Duration::from_millis(300)).await?;
     }
-    tracing::info!("collect: selesai, {} target diklik", targets.len());
-    Ok(())
+    let msg = format!(
+        "collect: {} tapped [{}]{}",
+        targets.len(),
+        detail,
+        ov_suffix
+    );
+    tracing::info!("{}", msg);
+    Ok(msg)
 }
 
 
