@@ -359,7 +359,7 @@ pub fn scan_static_heavy_defenses(
     let Some(cache) = TemplateMatcher::prepare_region_cache(img, region) else { return Vec::new(); };
     let mut hits: Vec<(StaticDefenseTarget, f32)> = Vec::new();
     for (stem, tmpl) in templates.iter() {
-        for m in matcher.find_all_region_cached(&cache, tmpl) {
+        for m in matcher.find_all_region_cached_nms(&cache, tmpl) {
             let (dx, dy) = m.center();
             if !is_inside_diamond(dx, dy, diamond) { continue; }
             if let Some(existing) = hits.iter_mut().find(|(h, _)| (h.x - dx).abs() < 30 && (h.y - dy).abs() < 30) {
@@ -450,7 +450,7 @@ pub async fn deploy_pre_troop_spells(
                 let mut hits: Vec<(i32, i32, f32)> = Vec::new();
                 if let Some(cache) = TemplateMatcher::prepare_region_cache(initial_img, region) {
                     for (_stem, tmpl) in templates.iter() {
-                        for m in matcher.find_all_region_cached(&cache, tmpl) {
+                        for m in matcher.find_all_region_cached_nms(&cache, tmpl) {
                             let (cx, cy) = m.center();
                             if !is_inside_diamond(cx, cy, diamond) { continue; }
                             if let Some(existing) = hits.iter_mut().find(|&&mut (px, py, _)| (px - cx).abs() < 30 && (py - cy).abs() < 30) {

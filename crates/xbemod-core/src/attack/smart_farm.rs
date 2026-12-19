@@ -476,7 +476,7 @@ fn plan_smart_farm_sides(screen: &Image, roi: &AttackRoiConfig) -> SmartFarmPlan
 
     // 2. Scan collector/storage/flat SmartFarm templates
     for (name, tmpl, weight) in templates.iter() {
-        for m in matcher.find_all_region_cached(&cache, tmpl) {
+        for m in matcher.find_all_region_cached_nms(&cache, tmpl) {
             let (cx, cy) = m.center();
             if !is_inside_diamond(cx, cy, diamond) { continue; }
             let dedup = detected_pts.iter().any(|&(px, py, _, _)| (px - cx).abs() < 12 && (py - cy).abs() < 12);

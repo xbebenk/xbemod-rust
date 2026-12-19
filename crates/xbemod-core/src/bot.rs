@@ -854,6 +854,17 @@ impl Bot {
         if !self.config.village.achievements {
             return Ok(());
         }
+        let now = Instant::now();
+        if !is_cooldown_due(self.last_achievements_check, self.collect_interval, now) {
+            if let Some(last) = self.last_achievements_check {
+                let rem = self
+                    .collect_interval
+                    .saturating_sub(now.saturating_duration_since(last))
+                    .as_secs();
+                tracing::debug!("Achievements: cooldown aktif (sisa ~{}s), skip", rem);
+            }
+            return Ok(());
+        }
         self.set_telemetry_step("Checking Achievements");
         crate::village::achievements::check_achievements_if_badge(self).await?;
         self.last_achievements_check = Some(Instant::now());
@@ -1410,6 +1421,12 @@ impl Bot {
     }
 }
 
+fn is_cooldown_due(last_run: Option<Instant>, interval: Duration, now: Instant) -> bool {
+    last_run
+        .map(|t| now.saturating_duration_since(t) >= interval)
+        .unwrap_or(true)
+}
+
 /// Detected high-level game state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameState {
@@ -1427,5 +1444,22 @@ mod tests {
     #[test]
     fn gamestate_default() {
         assert_eq!(GameState::Unknown, GameState::Unknown);
+    }
+
+    #[test]
+    fn is_cooldown_due_respects_interval() {
+        let base = Instant::now();
+        let interval = Duration::from_secs(600);
+        assert!(is_cooldown_due(None, interval, base));
+        assert!(!is_cooldown_due(
+            Some(base),
+            interval,
+            base + Duration::from_secs(599)
+        ));
+        assert!(is_cooldown_due(
+            Some(base),
+            interval,
+            base + Duration::from_secs(600)
+        ));
     }
 }
