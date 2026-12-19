@@ -1604,7 +1604,7 @@ pub fn check_main_screen(
     {
         return None;
     }
-    if is_builder_menu(analyzer, img, cfg) {
+    if is_builder_menu(analyzer, img, cfg) || is_confirmed_problem_popup(analyzer, img, cfg) {
         return None;
     }
 
@@ -1637,7 +1637,9 @@ pub fn check_obstacles_in_context(
     );
     let allow_village = matches!(ctx, ScreenContext::All | ScreenContext::Village);
 
-    if allow_village && is_post_defense(analyzer, img, cfg) {
+    if is_confirmed_problem_popup(analyzer, img, cfg) {
+        ScreenStep::Problem
+    } else if allow_village && is_post_defense(analyzer, img, cfg) {
         ScreenStep::PostDefense
     } else if allow_village && is_star_bonus_page(analyzer, img, cfg) {
         ScreenStep::StarBonusPage
@@ -2142,6 +2144,17 @@ pub fn is_problem_affect(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenC
     (all_match(analyzer, img, &cfg.problem, cfg.problem_tolerance)
         || all_match(analyzer, img, &cfg.problem_pie, cfg.problem_tolerance))
         && verify_optional_stage_template(img, cfg, "problem")
+}
+
+/// High-confidence Problem popup: matches `problem`/`problem_pie` dark anchors AND matches a known
+/// template in `assets/templates/problem/*.png` (prevents false hits on dark Builder Base backgrounds).
+pub fn is_confirmed_problem_popup(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    is_problem_affect(analyzer, img, cfg)
+        && classify_problem_kind(img, cfg).kind != ProblemKind::Unknown
 }
 
 /// Chest page (open chest bonus).
