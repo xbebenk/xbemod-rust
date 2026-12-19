@@ -602,7 +602,7 @@ fn fmt_ore_short(oc: &crate::auto_upgrade::models::OreCost) -> String {
     if parts.is_empty() { "0".to_string() } else { parts.join("/") }
 }
 
-fn summarize_single_tab_rows(
+pub(crate) fn summarize_single_tab_rows(
     rows: &[UpgradeCandidate],
     elixir: u64,
     dark: u64,
@@ -631,7 +631,7 @@ fn summarize_single_tab_rows(
         .join(", ")
 }
 
-fn summarize_blacksmith_rows(
+pub(crate) fn summarize_blacksmith_rows(
     rows: &[UpgradeCandidate],
     ores: &crate::auto_upgrade::models::OreBalance,
     cfg: &xbemod_common::BlacksmithConfig,
@@ -647,7 +647,26 @@ fn summarize_blacksmith_rows(
                 UpgradeScore::Value(s) => match c.ore_cost.as_ref() {
                     None => "skip:no-ore".to_string(),
                     Some(oc) if oc.is_zero() => "skip:max/0".to_string(),
-                    Some(oc) if !check_ores_for_upgrade(oc, ores, cfg) => "skip:ore kurang".to_string(),
+                    Some(oc) if !check_ores_for_upgrade(oc, ores, cfg) => {
+                        let mut lack = Vec::new();
+                        if oc.shiny > 0 {
+                            let need = oc.shiny.saturating_add(cfg.min_shiny_ore);
+                            if ores.shiny < need { lack.push(format!("S:{}<{}", ores.shiny, need)); }
+                        }
+                        if oc.glowy > 0 {
+                            let need = oc.glowy.saturating_add(cfg.min_glowy_ore);
+                            if ores.glowy < need { lack.push(format!("G:{}<{}", ores.glowy, need)); }
+                        }
+                        if oc.starry > 0 {
+                            let need = oc.starry.saturating_add(cfg.min_starry_ore);
+                            if ores.starry < need { lack.push(format!("St:{}<{}", ores.starry, need)); }
+                        }
+                        if lack.is_empty() {
+                            "skip:ore kurang".to_string()
+                        } else {
+                            format!("skip:ore({})", lack.join(","))
+                        }
+                    }
                     Some(_) => format!("ok:score={}", s),
                 },
             };

@@ -1322,7 +1322,7 @@ fn read_card_ore_cost(
         } else {
             ((mid - 10).max(y0), 22u32.min((y1 - y0).max(12) as u32))
         };
-        let (cx, cw) = (920, 122u32);
+        let (cx, cw) = (975, 70u32);
         if !rect_in_bounds(screen, cx, cy, cw, ch) {
             continue;
         }
@@ -1387,12 +1387,17 @@ fn read_card_name_adaptive(
             let nw = 205u32;
             recognize_slice(nx.max(733), nw).map(|(t, _, _)| t)
         }
-        UpgradeTab::Blacksmith | UpgradeTab::PetHouse => {
+        UpgradeTab::Blacksmith => {
+            // Equipped maupun Unequipped sama-sama memakai 1 start X (default x=773).
             let (x2, w2) = roi.name_crop_two_icon;
-            if matches!(section, UpgradeSection::Equipped | UpgradeSection::Assigned) {
+            recognize_slice(x2, w2).map(|(t, _, _)| t)
+        }
+        UpgradeTab::PetHouse => {
+            let (x2, w2) = roi.name_crop_two_icon;
+            if section == UpgradeSection::Assigned {
                 return recognize_slice(x2, w2).map(|(t, _, _)| t);
             }
-            // Unequipped / Unassigned: bisa 1 ikon (x=733) atau 2 ikon sejajar (x=772); pilih hasil OCR terbersih
+            // Unassigned: bisa 1 ikon (x=733) atau 2 ikon sejajar (x=773); pilih hasil OCR terbersih
             let c1 = recognize_slice(roi.name_crop.0.max(733), 200);
             let c2 = recognize_slice(x2, w2);
             match (c1, c2) {

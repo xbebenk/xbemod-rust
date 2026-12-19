@@ -243,7 +243,8 @@ fn slot_chroma_active(screen: &Image, cx: i32, cy: i32, mw: u32, mh: u32, tmpl: 
     true
 }
 
-const CLANCASTLE_BG_MIN_HITS: usize = 12;
+// Live slot CC asli ~128-221 hits, sedangkan false-hit area Spell sempat tembus 15 hits.
+const CLANCASTLE_BG_MIN_HITS: usize = 60;
 
 /// Hitung piksel background biru-cyan khas kartu Clan Castle (`#31BED3 ± 30`) di sekitar match,
 /// agar template kecil CC tidak false-positive di rumput/celah spell atau slot Siege lain.
@@ -1051,5 +1052,37 @@ mod tests {
         let bin = isolate_white_digits(&img, 215);
         assert_eq!(bin.get_pixel(1, 1).0[0], 0);
         assert_eq!(bin.get_pixel(5, 5).0[0], 255);
+    }
+
+    #[test]
+    fn clancastle_bg_cyan_hits_separates_card_from_false_hits() {
+        let mut img = ImageBuf::from_pixel(1080, 760, Rgba([40, 80, 45, 255]));
+        let (cx, cy) = (450, 700);
+        // Background polos (rumput) -> 0 hits
+        assert_eq!(clancastle_bg_cyan_hits(&img, cx, cy), 0);
+
+        // False-hit kecil mirip celah spell (~20 sampel cyan) harus di bawah threshold
+        let cyan_tol = Rgba([0x31 + 10, 0xBE - 10, 0xD3 - 10, 255]);
+        for y in 690..705 {
+            for x in 440..452 {
+                img.put_pixel(x, y, cyan_tol);
+            }
+        }
+        let small_hits = clancastle_bg_cyan_hits(&img, cx, cy);
+        assert!(small_hits > 0 && small_hits < CLANCASTLE_BG_MIN_HITS, "small_hits={small_hits}");
+
+        // Kartu CC dengan latar cyan + ikon tengah menutupi bagian dalam (~172 sampel) harus lolos
+        for y in 675..725 {
+            for x in 425..475 {
+                img.put_pixel(x, y, cyan_tol);
+            }
+        }
+        for y in 685..715 {
+            for x in 435..465 {
+                img.put_pixel(x, y, Rgba([180, 175, 165, 255]));
+            }
+        }
+        let card_hits = clancastle_bg_cyan_hits(&img, cx, cy);
+        assert!(card_hits >= CLANCASTLE_BG_MIN_HITS, "card_hits={card_hits}");
     }
 }

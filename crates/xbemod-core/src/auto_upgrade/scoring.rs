@@ -313,9 +313,10 @@ pub fn check_ores_for_upgrade(cost: &OreCost, ores: &OreBalance, cfg: &Blacksmit
     if cost.is_zero() {
         return false;
     }
-    ores.shiny >= cost.shiny.saturating_add(cfg.min_shiny_ore)
-        && ores.glowy >= cost.glowy.saturating_add(cfg.min_glowy_ore)
-        && ores.starry >= cost.starry.saturating_add(cfg.min_starry_ore)
+    let ok_shiny = cost.shiny == 0 || ores.shiny >= cost.shiny.saturating_add(cfg.min_shiny_ore);
+    let ok_glowy = cost.glowy == 0 || ores.glowy >= cost.glowy.saturating_add(cfg.min_glowy_ore);
+    let ok_starry = cost.starry == 0 || ores.starry >= cost.starry.saturating_add(cfg.min_starry_ore);
+    ok_shiny && ok_glowy && ok_starry
 }
 
 /// Cek kecukupan resource untuk Lab / Pet House (bypass `smart_min_*`, tetap hormati `ignore_*`).
@@ -721,6 +722,14 @@ mod tests {
         let low_bal = OreBalance { shiny: 4299, glowy: 700, starry: 130 };
         assert!(check_ores_for_upgrade(&cost, &ok_bal, &cfg));
         assert!(!check_ores_for_upgrade(&cost, &low_bal, &cfg));
+
+        // Equipment common (0 Glowy, 0 Starry) tidak boleh terblokir oleh reserve Glowy/Starry.
+        let shiny_only = OreCost { shiny: 2500, glowy: 0, starry: 0 };
+        let no_starry_bal = OreBalance { shiny: 3500, glowy: 0, starry: 0 };
+        assert!(check_ores_for_upgrade(&shiny_only, &no_starry_bal, &cfg));
+        // Tapi kalau Starry memang dipakai, reserve Starry tetap berlaku.
+        let needs_starry = OreCost { shiny: 2500, glowy: 0, starry: 1 };
+        assert!(!check_ores_for_upgrade(&needs_starry, &no_starry_bal, &cfg));
     }
 
     #[test]

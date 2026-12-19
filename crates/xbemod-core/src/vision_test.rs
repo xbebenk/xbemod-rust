@@ -1041,11 +1041,14 @@ pub async fn inspect_upgrade_drawer_tab(bot: &mut crate::Bot) -> Result<String> 
     );
 
     let ocr = bot.auto_upgrade_ocr.borrow();
+    let mut ores_opt: Option<crate::auto_upgrade::models::OreBalance> = None;
+    let mut res_opt: Option<(u64, u64, u64)> = None;
     let hud_desc = if tab == Some(crate::auto_upgrade::models::UpgradeTab::Blacksmith) {
         for r in [roi.drawer_shiny_hud, roi.drawer_glowy_hud, roi.drawer_starry_hud] {
             crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, (0, 220, 255, 255), 1);
         }
-        match crate::auto_upgrade::vision::read_drawer_ores(&screen, &ocr, roi) {
+        ores_opt = crate::auto_upgrade::vision::read_drawer_ores(&screen, &ocr, roi);
+        match ores_opt.as_ref() {
             Some(o) => format!("Ores(S:{} G:{} St:{})", o.shiny, o.glowy, o.starry),
             None => "Ores(NONE)".to_string(),
         }
@@ -1053,7 +1056,8 @@ pub async fn inspect_upgrade_drawer_tab(bot: &mut crate::Bot) -> Result<String> 
         for r in [roi.drawer_gold_hud, roi.drawer_elixir_hud, roi.drawer_dark_hud] {
             crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, (0, 220, 255, 255), 1);
         }
-        match crate::auto_upgrade::vision::read_drawer_resources(&screen, &ocr, roi, None) {
+        res_opt = crate::auto_upgrade::vision::read_drawer_resources(&screen, &ocr, roi, None);
+        match res_opt {
             Some((g, e, d)) => format!("Res(G:{} E:{} D:{})", g, e, d),
             None => "Res(NONE)".to_string(),
         }
@@ -1090,24 +1094,159 @@ pub async fn inspect_upgrade_drawer_tab(bot: &mut crate::Bot) -> Result<String> 
             | crate::auto_upgrade::models::UpgradeTab::Blacksmith
             | crate::auto_upgrade::models::UpgradeTab::PetHouse
     ) {
-        let cards = crate::auto_upgrade::vision::scan_drawer_tab_rows(
+        let mut cards = crate::auto_upgrade::vision::scan_drawer_tab_rows(
             &screen,
             scan_tab,
             &bot.auto_upgrade_assets,
             roi,
             &ocr,
         );
-        let items: Vec<String> = cards
-            .iter()
-            .map(|c| {
-                if let Some(oc) = c.ore_cost {
-                    format!("{}[{:?}:S{}/G{}/St{}]", c.name, c.section, oc.shiny, oc.glowy, oc.starry)
-                } else {
-                    format!("{}[{:?}:{:?}={}]", c.name, c.section, c.resource, c.cost)
-                }
-            })
-            .collect();
-        format!("{} cards {:?}", items.len(), items)
+        let au_cfg = &bot.auto_upgrade_config;
+        let (cfg_desc, scored_summary, best_desc) = match scan_tab {
+            crate::auto_upgrade::models::UpgradeTab::Blacksmith => {
+                let bs_cfg = &au_cfg.blacksmith;
+                crate::auto_upgrade::scoring::score_blacksmith_candidates(&mut cards, bs_cfg);
+                let ores_val = ores_opt.clone().unwrap_or(crate::auto_upgrade::models::OreBalance {
+                    shiny: 0,
+                    glowy: 0,
+                    starry: 0,
+                });
+                let summary = crate::auto_upgrade::runner::summarize_blacksmith_rows(
+                    &cards,
+                    &ores_val,
+                    bs_cfg,
+                );
+                let best = cards
+                    .iter()
+                    .filter(|c| match (c.score, c.ore_cost.as_ref()) {
+                        (crate::auto_upgrade::models::UpgradeScore::Value(_), Some(oc))
+                            if !oc.is_zero() =>
+                        {
+                            ores_opt
+                                .as_ref()
+                                .map(|o| crate::auto_upgrade::scoring::check_ores_for_upgrade(oc, o, bs_cfg))
+                                .unwrap_or(false)
+                        }
+                        _ => false,
+                    })
+                    .max_by_key(|c| match c.score {
+                        crate::auto_upgrade::models::UpgradeScore::Value(v) => v,
+                        crate::auto_upgrade::models::UpgradeScore::Disabled => 0,
+                    });
+                let best_s = match best {
+                    Some(b) => {
+                        let s = match b.score {
+                            crate::auto_upgrade::models::UpgradeScore::Value(v) => v,
+                            crate::auto_upgrade::models::UpgradeScore::Disabled => 0,
+                        };
+                        format!("{}({})", b.name, s)
+                    }
+                    None => "NONE".to_string(),
+                };
+                let cfg_s = format!(
+                    "cfg(en={} eq={} any={} prio={} minS:{} G:{} St:{})",
+                    bs_cfg.enabled,
+                    bs_cfg.prioritize_equipped,
+                    bs_cfg.upgrade_any,
+                    bs_cfg.priority.len(),
+                    bs_cfg.min_shiny_ore,
+                    bs_cfg.min_glowy_ore,
+                    bs_cfg.min_starry_ore
+                );
+                (cfg_s, summary, best_s)
+            }
+            crate::auto_upgrade::models::UpgradeTab::Laboratory => {
+                let lab_cfg = &au_cfg.lab;
+                crate::auto_upgrade::scoring::score_lab_candidates(&mut cards, lab_cfg);
+                let (_, e, d) = res_opt.unwrap_or((0, 0, 0));
+                let summary = crate::auto_upgrade::runner::summarize_single_tab_rows(
+                    &cards,
+                    e,
+                    d,
+                    au_cfg,
+                );
+                let best = cards
+                    .iter()
+                    .filter(|c| {
+                        matches!(c.score, crate::auto_upgrade::models::UpgradeScore::Value(_))
+                            && c.cost > 0
+                            && res_opt.is_some()
+                            && crate::auto_upgrade::scoring::check_lab_or_pet_resource(c, e, d, au_cfg)
+                    })
+                    .max_by_key(|c| match c.score {
+                        crate::auto_upgrade::models::UpgradeScore::Value(v) => v,
+                        crate::auto_upgrade::models::UpgradeScore::Disabled => 0,
+                    });
+                let best_s = match best {
+                    Some(b) => {
+                        let s = match b.score {
+                            crate::auto_upgrade::models::UpgradeScore::Value(v) => v,
+                            crate::auto_upgrade::models::UpgradeScore::Disabled => 0,
+                        };
+                        format!("{}({})", b.name, s)
+                    }
+                    None => "NONE".to_string(),
+                };
+                let cfg_s = format!(
+                    "cfg(en={} any={} prio={})",
+                    lab_cfg.enabled,
+                    lab_cfg.upgrade_any,
+                    lab_cfg.priority.len()
+                );
+                (cfg_s, summary, best_s)
+            }
+            crate::auto_upgrade::models::UpgradeTab::PetHouse => {
+                let pet_cfg = &au_cfg.pet_house;
+                crate::auto_upgrade::scoring::score_pet_candidates(&mut cards, pet_cfg);
+                let (_, e, d) = res_opt.unwrap_or((0, 0, 0));
+                let summary = crate::auto_upgrade::runner::summarize_single_tab_rows(
+                    &cards,
+                    e,
+                    d,
+                    au_cfg,
+                );
+                let best = cards
+                    .iter()
+                    .filter(|c| {
+                        matches!(c.score, crate::auto_upgrade::models::UpgradeScore::Value(_))
+                            && c.cost > 0
+                            && res_opt.is_some()
+                            && crate::auto_upgrade::scoring::check_lab_or_pet_resource(c, e, d, au_cfg)
+                    })
+                    .max_by_key(|c| match c.score {
+                        crate::auto_upgrade::models::UpgradeScore::Value(v) => v,
+                        crate::auto_upgrade::models::UpgradeScore::Disabled => 0,
+                    });
+                let best_s = match best {
+                    Some(b) => {
+                        let s = match b.score {
+                            crate::auto_upgrade::models::UpgradeScore::Value(v) => v,
+                            crate::auto_upgrade::models::UpgradeScore::Disabled => 0,
+                        };
+                        format!("{}({})", b.name, s)
+                    }
+                    None => "NONE".to_string(),
+                };
+                let cfg_s = format!(
+                    "cfg(en={} assigned={} any={} prio={})",
+                    pet_cfg.enabled,
+                    pet_cfg.prioritize_assigned,
+                    pet_cfg.upgrade_any,
+                    pet_cfg.priority.len()
+                );
+                (cfg_s, summary, best_s)
+            }
+            _ => unreachable!(),
+        };
+        tracing::info!(
+            "Inspect Drawer scoring ({:?}): {} | Best={} | {} cards [{}]",
+            scan_tab,
+            cfg_desc,
+            best_desc,
+            cards.len(),
+            scored_summary
+        );
+        format!("{} | Best={} | {} cards [{}]", cfg_desc, best_desc, cards.len(), scored_summary)
     } else {
         let mut new_hits_desc: Vec<String> = Vec::new();
         for &ay in &anchors {

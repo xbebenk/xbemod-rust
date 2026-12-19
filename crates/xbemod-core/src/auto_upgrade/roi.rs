@@ -210,7 +210,7 @@ impl Default for AutoUpgradeRoiConfig {
             drawer_glowy_hud: (442, 67, 180, 19),
             drawer_starry_hud: (442, 110, 180, 19),
             name_crop_one_icon: (728, 210),
-            name_crop_two_icon: (772, 190),
+            name_crop_two_icon: (773, 190),
         }
     }
 }
