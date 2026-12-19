@@ -803,11 +803,14 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                         report_loot.stars,
                         report_loot.won
                     );
+                    drop(ocr);
+                    bot.save_pending_attack_screenshot(&settled);
                     read_done = true;
                 } else if !read_done {
                     let rh_stars = detect_return_home_stars(&img, &bot.attack_roi);
                     report_loot.stars = Some(rh_stars);
                     report_loot.won = Some(is_victory_screen || rh_stars >= 1);
+                    bot.save_pending_attack_screenshot(&img);
                     read_done = true;
                 }
                 dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;

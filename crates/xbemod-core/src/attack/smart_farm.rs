@@ -1875,6 +1875,10 @@ pub(crate) async fn monitor_battle_with_spells(
                     gain_loot = rh.gain;
                     bonus_loot = rh.bonus;
                     rh_opt = Some(rh);
+                    drop(ocr);
+                    bot.save_pending_attack_screenshot(&settled);
+                } else {
+                    bot.save_pending_attack_screenshot(&img);
                 }
                 won = reconcile_battle_outcome(&mut last_stars, last_pct, rh_opt.as_ref(), Some(is_victory_screen));
                 end_reason = if won == Some(true) { "Victory".to_string() } else { "Defeat".to_string() };

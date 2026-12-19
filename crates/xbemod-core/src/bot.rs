@@ -136,6 +136,12 @@ pub struct Bot {
     visit_attacks_done: u8,
     last_log_cleanup: Instant,
     obstacle_stuck_restarts: u8,
+    /// Discord webhook notifier (non-blocking, with cooldowns).
+    pub notifier: crate::notify::Notifier,
+    last_loot_summary_notify: Option<Instant>,
+    stop_reason: Option<String>,
+    stop_is_fatal: bool,
+    pub pending_attack_screenshot: Option<PathBuf>,
 }
 
 impl Bot {
@@ -276,6 +282,12 @@ impl Bot {
         let cycle_interval = Duration::from_secs(config.village.cycle_interval_secs.max(5));
         let collect_interval = Duration::from_secs(config.village.collect_interval_secs.max(30));
         let upgrade_interval = Duration::from_secs(config.village.upgrade_interval_secs.max(30));
+        let notifier = crate::notify::Notifier::new(
+            config.notify.clone(),
+            config.general.profile_name.clone(),
+            config.general.emulator.clone(),
+            config.general.instance.clone(),
+        );
         let mut bot = Self {
             profile,
             config,
@@ -328,6 +340,11 @@ impl Bot {
             visit_attacks_done: 0,
             last_log_cleanup: Instant::now(),
             obstacle_stuck_restarts: 0,
+            notifier,
+            last_loot_summary_notify: None,
+            stop_reason: None,
+            stop_is_fatal: false,
+            pending_attack_screenshot: None,
         };
         bot.sync_account_th_to_runtime(None);
         bot
@@ -503,6 +520,21 @@ impl Bot {
             return false;
         }
         false
+    }
+
+    /// Capture & store ReturnHome PNG for the upcoming `AttackLoot` Discord notification.
+    pub(crate) fn save_pending_attack_screenshot(&mut self, img: &xbemod_vision::Image) {
+        self.clear_pending_attack_screenshot();
+        if !self.notifier.should_capture_attack_screenshot() {
+            return;
+        }
+        self.pending_attack_screenshot = crate::notify::save_temp_image_png(img);
+    }
+
+    pub(crate) fn clear_pending_attack_screenshot(&mut self) {
+        if let Some(p) = self.pending_attack_screenshot.take() {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     pub(crate) fn record_village_report(&mut self, report: crate::village::report::VillageReport) {
@@ -766,6 +798,8 @@ impl Bot {
             self.visit_attacks_done = idx + 1;
             let active_acc = self.switch_accounts.get(self.account_cursor).copied();
             let entry = self.attack_report.record_attack(active_acc, &summary);
+            let attack_shot = self.pending_attack_screenshot.take();
+            self.notifier.notify_attack_loot(&entry, attack_shot);
             let elapsed_secs = self.session_started.elapsed().as_secs();
             crate::attack::report::log_and_persist_attack_report(
                 &entry,
@@ -897,6 +931,8 @@ impl Bot {
                             "Halt Attack ({:?}): storage penuh pada mode single-account; menghentikan bot di akhir loop.",
                             halt_when
                         );
+                        self.stop_reason = Some(format!("Storage penuh (Halt Attack: {:?})", halt_when));
+                        self.stop_is_fatal = false;
                         if let Ok(mut ctrl) = self.control.lock() {
                             *ctrl = RunState::Stopped;
                         }
@@ -931,6 +967,11 @@ impl Bot {
                             halt_when,
                             removed
                         );
+                        self.stop_reason = Some(format!(
+                            "Akun terakhir (slot #{}) storage penuh ({:?})",
+                            removed, halt_when
+                        ));
+                        self.stop_is_fatal = false;
                         if let Ok(mut ctrl) = self.control.lock() {
                             *ctrl = RunState::Stopped;
                         }
@@ -1028,6 +1069,7 @@ impl Bot {
         if let Ok(mut t) = self.telemetry.lock() {
             t.village_report = self.last_village_report.clone();
         }
+        self.notifier.update_account(Some(self.config.general.account_label(next_account)));
         self.sync_account_th_to_runtime(next_state.detected_th_level);
 
         self.visit_attacks_done = 0;
@@ -1047,6 +1089,15 @@ impl Bot {
         tracing::info!("Bot started for profile {}", self.profile.name);
         let _sleep_guard = xbemod_common::SleepInhibitorGuard::new();
         self.state = BotState::Running;
+        self.last_loot_summary_notify = Some(Instant::now());
+        self.stop_reason = None;
+        self.stop_is_fatal = false;
+        let acc_label = self
+            .switch_accounts
+            .get(self.account_cursor)
+            .map(|&slot| self.config.general.account_label(slot));
+        self.notifier.update_account(acc_label);
+        self.notifier.notify_bot_started();
         if let Ok(mut t) = self.telemetry.lock() {
             t.adb_serial = self.emulator.serial().to_string();
             t.session_elapsed_secs = self.session_started.elapsed().as_secs();
@@ -1063,6 +1114,19 @@ impl Bot {
                     continue;
                 }
                 RunState::Running => {}
+            }
+
+            if let Some(interval) = self.notifier.loot_summary_interval() {
+                if self
+                    .last_loot_summary_notify
+                    .map(|t| t.elapsed() >= interval)
+                    .unwrap_or(true)
+                {
+                    let elapsed = self.session_started.elapsed().as_secs();
+                    self.notifier
+                        .notify_loot_summary("Periodic Loot Summary", &self.attack_report, elapsed);
+                    self.last_loot_summary_notify = Some(Instant::now());
+                }
             }
 
             if self.last_log_cleanup.elapsed() >= Duration::from_secs(6 * 3600) {
@@ -1116,6 +1180,17 @@ impl Bot {
                     });
                     if is_update_required {
                         tracing::error!("Game membutuhkan update; menghentikan bot.");
+                        self.stop_reason = Some("Game membutuhkan update".to_string());
+                        self.stop_is_fatal = true;
+                        let shot = (!self.screenshot_path.as_os_str().is_empty())
+                            .then(|| self.screenshot_path.clone());
+                        self.notifier.notify_error(
+                            crate::notify::NotifyEvent::UpdateRequired,
+                            "Update Required",
+                            "Clash of Clans membutuhkan update; bot dihentikan otomatis.",
+                            shot,
+                            true,
+                        );
                         if let Ok(mut ctrl) = self.control.lock() {
                             *ctrl = RunState::Stopped;
                         }
@@ -1157,20 +1232,48 @@ impl Bot {
                             "Bot dihentikan otomatis karena masih nyangkut obstacle/unknown setelah {}x restart CoC: {e:#}",
                             self.obstacle_stuck_restarts
                         );
+                        self.stop_reason = Some(format!(
+                            "Nyangkut obstacle/unknown setelah {}x restart CoC",
+                            self.obstacle_stuck_restarts
+                        ));
+                        self.stop_is_fatal = true;
+                        let shot = (!self.screenshot_path.as_os_str().is_empty())
+                            .then(|| self.screenshot_path.clone());
+                        self.notifier.notify_error(
+                            crate::notify::NotifyEvent::BotError,
+                            "Obstacle Stuck (Fatal)",
+                            &format!("Bot berhenti otomatis setelah {}x restart CoC:\n{e:#}", self.obstacle_stuck_restarts),
+                            shot,
+                            true,
+                        );
                         if let Ok(mut ctrl) = self.control.lock() {
                             *ctrl = RunState::Stopped;
                         }
                         break;
                     }
                     tracing::error!("Error in main loop iteration: {e:#}");
+                    let shot = (!self.screenshot_path.as_os_str().is_empty())
+                        .then(|| self.screenshot_path.clone());
+                    self.notifier.notify_error(
+                        crate::notify::NotifyEvent::BotError,
+                        "Main Loop Error",
+                        &format!("{e:#}"),
+                        shot,
+                        false,
+                    );
                     self.just_switched_account = false;
                     self.sleep_responsive(Duration::from_secs(5)).await;
                 }
             }
         }
 
+        self.clear_pending_attack_screenshot();
         self.set_telemetry_step("Stopped");
         self.state = BotState::Stopped;
+        let elapsed_secs = self.session_started.elapsed().as_secs();
+        let reason = self.stop_reason.clone().unwrap_or_else(|| "Manual stop".to_string());
+        self.notifier
+            .notify_bot_stopped(&reason, &self.attack_report, elapsed_secs, self.stop_is_fatal);
         tracing::info!("Bot stopped for profile {}", self.profile.name);
         Ok(())
     }

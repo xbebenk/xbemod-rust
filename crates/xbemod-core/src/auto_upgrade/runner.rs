@@ -410,6 +410,18 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                     .await?;
 
                     if success {
+                        if !config.test_mode {
+                            let cost_txt = format!(
+                                "{} {:?}",
+                                crate::notify::format_number(candidate.cost as u64),
+                                candidate.resource
+                            );
+                            bot.notifier.notify_upgrade_started(
+                                &format!("{:?}", candidate.category),
+                                &candidate.name,
+                                &cost_txt,
+                            );
+                        }
                         apply_upgrade_cost(
                             candidate.resource,
                             candidate.cost,
@@ -1005,6 +1017,18 @@ async fn run_drawer_single_tab(
     )
     .await?;
     if ok {
+        if !config.test_mode {
+            let cost_txt = format!(
+                "{} {:?}",
+                crate::notify::format_number(target.cost as u64),
+                target.resource
+            );
+            bot.notifier.notify_upgrade_started(
+                &format!("{:?}", target.category),
+                &target.name,
+                &cost_txt,
+            );
+        }
         let mut dummy_builders = 0u32;
         apply_upgrade_cost(target.resource, target.cost, gold, elixir, dark, &mut dummy_builders);
     }
@@ -1322,6 +1346,15 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
         if !ok || config.test_mode {
             break;
         }
+        let cost_txt = match &target.ore_cost {
+            Some(o) => format!("{:?}", o),
+            None => format!("{:?}", target.resource),
+        };
+        bot.notifier.notify_upgrade_started(
+            &format!("{:?}", target.category),
+            &target.name,
+            &cost_txt,
+        );
         prev_pick = Some((target_scroll, target.score));
         crate::control::sleep_control(Duration::from_millis(450)).await?;
     }

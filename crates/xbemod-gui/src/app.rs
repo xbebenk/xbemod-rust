@@ -404,6 +404,10 @@ pub struct ConfigApp {
     pub prefs_status: String,
     pub prefs_status_err: bool,
     prefs_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    pub notify_test_pending: bool,
+    pub notify_test_status: String,
+    pub notify_test_err: bool,
+    notify_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     last_window_state: Option<crate::WindowState>,
     last_window_save: Option<std::time::Instant>,
     window_state_dirty: bool,
@@ -608,6 +612,10 @@ impl ConfigApp {
             prefs_status: String::new(),
             prefs_status_err: false,
             prefs_rx: None,
+            notify_test_pending: false,
+            notify_test_status: String::new(),
+            notify_test_err: false,
+            notify_test_rx: None,
             last_window_state: None,
             last_window_save: None,
             window_state_dirty: false,
@@ -1493,7 +1501,7 @@ impl eframe::App for ConfigApp {
             }
         }
 
-        if self.running || self.emu.pending || self.vision_pending || self.prefs_pending {
+        if self.running || self.emu.pending || self.vision_pending || self.prefs_pending || self.notify_test_pending {
             let ms = if self.vision_pending { 50 } else { 200 };
             ctx.request_repaint_after(std::time::Duration::from_millis(ms));
         }
@@ -5225,6 +5233,32 @@ impl ConfigApp {
         }
     }
 
+    pub(crate) fn trigger_discord_test(&mut self) {
+        if self.notify_test_pending {
+            return;
+        }
+        let cfg = self.config.notify.clone();
+        let ctx = xbemod_core::notify::NotifyContext::new(
+            self.config.general.profile_name.clone(),
+            self.config.general.emulator.clone(),
+            self.config.general.instance.clone(),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.notify_test_pending = true;
+        self.notify_test_err = false;
+        self.notify_test_status = "Mengirim pesan test...".to_string();
+        self.notify_test_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("discord-test".to_string())
+            .spawn(move || {
+                let res = xbemod_core::notify::send_test_discord(&cfg, &ctx)
+                    .map(|_| "Test Discord terkirim!".to_string())
+                    .map_err(|e| format!("{e}"));
+                let _ = tx.send(res);
+            })
+            .ok();
+    }
+
     fn poll_bg_messages(&mut self) {
         if let Some(prx) = self.prefs_rx.take() {
             match prx.try_recv() {
@@ -5245,6 +5279,29 @@ impl ConfigApp {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.prefs_pending = false;
+                }
+            }
+        }
+
+        if let Some(nrx) = self.notify_test_rx.take() {
+            match nrx.try_recv() {
+                Ok(Ok(msg)) => {
+                    self.notify_test_pending = false;
+                    self.notify_test_err = false;
+                    self.notify_test_status = msg.clone();
+                    self.add_log("INFO", &format!("Discord test: {}", msg));
+                }
+                Ok(Err(err)) => {
+                    self.notify_test_pending = false;
+                    self.notify_test_err = true;
+                    self.notify_test_status = err.clone();
+                    self.add_log("ERROR", &format!("Discord test: {}", err));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.notify_test_rx = Some(nrx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.notify_test_pending = false;
                 }
             }
         }
@@ -5831,6 +5888,10 @@ mod tests {
             prefs_status: String::new(),
             prefs_status_err: false,
             prefs_rx: None,
+            notify_test_pending: false,
+            notify_test_status: String::new(),
+            notify_test_err: false,
+            notify_test_rx: None,
             last_window_state: None,
             last_window_save: None,
             window_state_dirty: false,

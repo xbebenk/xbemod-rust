@@ -10,6 +10,7 @@ pub mod builderbase;
 pub mod control;
 pub mod donate;
 pub mod helpers;
+pub mod notify;
 pub mod screen;
 pub mod state;
 pub mod village;

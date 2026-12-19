@@ -616,15 +616,32 @@ impl Default for DonateConfig {
     }
 }
 
-/// Notification channels (deferred post-v1).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Discord webhook notification settings (via Windows curl.exe).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotifyConfig {
     pub discord_webhook: String,
-    pub telegram_bot_token: String,
-    pub telegram_chat_id: String,
-    pub pushbullet_token: String,
+    /// Optional Discord User ID (digits only) to ping (`<@ID>`) on alert/manual events.
+    pub discord_user_id: String,
+    /// Attach latest screenshot PNG (if available) on AttackLoot & alert/manual events.
+    pub discord_attach_screenshot: bool,
+    /// Send periodic LootSummary notifications every N minutes (`0` = only on BotStopped).
+    pub loot_summary_interval_mins: u64,
+    /// Allowed event names (`BotStarted`, `BotStopped`, `BotError`, `UpdateRequired`,
+    /// `AttackLoot`, `LootSummary`, `UpgradeStarted`, `ManualAction`). Empty = allow all events.
     pub events: Vec<String>,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        Self {
+            discord_webhook: String::new(),
+            discord_user_id: String::new(),
+            discord_attach_screenshot: true,
+            loot_summary_interval_mins: 0,
+            events: Vec::new(),
+        }
+    }
 }
 
 /// Village routine toggles and periodic loop intervals.

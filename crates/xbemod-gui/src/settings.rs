@@ -1855,8 +1855,8 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::BELL,
-            "Notification Channels (Optional)",
-            Some("Discord, Telegram & Pushbullet"),
+            "Discord Notifications (Optional)",
+            Some("Webhook alerts & AttackLoot screenshots"),
             |s, ui| {
                 let w = (ui.available_width() - 155.0).clamp(140.0, 340.0);
                 egui::Grid::new("settings_notify_grid")
@@ -1871,41 +1871,76 @@ impl ConfigApp {
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Telegram Bot Token").color(TEXT_SECONDARY));
+                        ui.label(RichText::new("Discord User ID").color(TEXT_SECONDARY));
                         ui.add(
-                            egui::TextEdit::singleline(&mut s.config.notify.telegram_bot_token)
-                                .desired_width(w)
-                                .hint_text("123456:ABC-DEF..."),
-                        );
-                        ui.end_row();
-
-                        ui.label(RichText::new("Telegram Chat ID").color(TEXT_SECONDARY));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut s.config.notify.telegram_chat_id)
+                            egui::TextEdit::singleline(&mut s.config.notify.discord_user_id)
                                 .desired_width(w.min(220.0))
-                                .hint_text("-100..."),
+                                .hint_text("Opsional: 123456789012345678 (untuk ping @mention)"),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Pushbullet Token").color(TEXT_SECONDARY));
+                        ui.label(RichText::new("Loot Summary (min)").color(TEXT_SECONDARY));
                         ui.add(
-                            egui::TextEdit::singleline(&mut s.config.notify.pushbullet_token)
-                                .desired_width(w)
-                                .hint_text("o.xxxxxxxx"),
+                            egui::DragValue::new(&mut s.config.notify.loot_summary_interval_mins)
+                                .range(0..=1440)
+                                .speed(1)
+                                .suffix(" min"),
                         );
                         ui.end_row();
+
+
                     });
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut s.config.notify.discord_attach_screenshot,
+                    "Attach screenshot PNG pada AttackLoot & alert (BotError / UpdateRequired / ManualAction)",
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let can_test = !s.notify_test_pending
+                        && !s.config.notify.discord_webhook.trim().is_empty();
+                    let label = if s.notify_test_pending {
+                        "Testing..."
+                    } else {
+                        "Test Discord"
+                    };
+                    if ui.add_enabled(can_test, egui::Button::new(label)).clicked() {
+                        s.trigger_discord_test();
+                    }
+                    if !s.notify_test_status.is_empty() {
+                        let color = if s.notify_test_err {
+                            egui::Color32::from_rgb(248, 113, 113)
+                        } else if s.notify_test_pending {
+                            TEXT_MUTED
+                        } else {
+                            egui::Color32::from_rgb(74, 222, 128)
+                        };
+                        ui.label(RichText::new(&s.notify_test_status).small().color(color));
+                    }
+                });
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Catatan: Loot Summary 0 min = hanya dikirim saat bot berhenti. Simpan config setelah edit.")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
             },
         );
 
         self.card_with_icon(ui, icons::SPARKLE, "Notification Events", None, |s, ui| {
+            ui.label(
+                RichText::new("Kosongkan daftar untuk mengaktifkan semua event secara otomatis.")
+                    .small()
+                    .color(TEXT_MUTED),
+            );
+            ui.add_space(4.0);
             widgets::string_list_editor(
                 ui,
                 "notify_events",
                 &mut s.config.notify.events,
                 &mut s.list_drafts,
                 "Event name",
-                &["LootSummary", "UpgradeStarted", "BotError", "BotStopped"],
+                xbemod_core::notify::ALL_EVENT_NAMES,
             );
         });
     }
