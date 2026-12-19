@@ -60,6 +60,9 @@ pub struct AutoUpgradeRoiConfig {
     pub upgrade_btn: (i32, i32, u32, u32),
     /// Tombol Konfirmasi (x,y,w,h).
     pub confirm_btn: (i32, i32, u32, u32),
+    /// Area aman di luar drawer/overlay untuk menutup animasi dimmed (x,y,w,h).
+    #[serde(default = "default_modal_click_away_rect")]
+    pub modal_click_away_rect: (i32, i32, u32, u32),
     /// Tombol Batal (x,y,w,h).
     pub cancel_btn: (i32, i32, u32, u32),
     /// Dialog peringatan TH (x,y,w,h).
@@ -143,6 +146,10 @@ pub struct AutoUpgradeRoiConfig {
     pub name_crop_two_icon: (i32, u32),
 }
 
+fn default_modal_click_away_rect() -> (i32, i32, u32, u32) {
+    (320, 20, 350, 10)
+}
+
 impl Default for AutoUpgradeRoiConfig {
     fn default() -> Self {
         Self {
@@ -159,6 +166,7 @@ impl Default for AutoUpgradeRoiConfig {
             row_click: (850, 28),
             upgrade_btn: (695, 605, 185, 70),
             confirm_btn: (540, 620, 120, 50),
+            modal_click_away_rect: default_modal_click_away_rect(),
             cancel_btn: (1035, 10, 40, 40),
             th_warning: (340, 180, 400, 140),
             gem_open: (540, 300),

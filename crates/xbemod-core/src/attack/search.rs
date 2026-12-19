@@ -543,7 +543,7 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
     // 1. MainScreen -> tap Attack button -> wait MultiplayerWindow
     tracing::info!("Search: membuka MultiplayerWindow...");
     tap_rect_random(&*bot.emulator, bot.attack_roi.main_attack_btn).await?;
-    wait_for_screen_step(
+    let mut mp_img = wait_for_screen_step(
         &*bot.emulator,
         &mut *bot.capture,
         &bot.screenshot_path,
@@ -553,7 +553,52 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
     )
     .await?;
 
-    // 2. MultiplayerWindow -> tap Find a Match
+    // 2. MultiplayerWindow -> jika Find a Match masih cooldown (grey 9D9D9D), tunggu maks 5x10s sampai kuning (F9AE2B)
+    let ready_px = bot.attack_roi.multiplayer_find_match_ready_px;
+    let cooldown_px = bot.attack_roi.multiplayer_find_match_cooldown_px;
+    let tol = bot.screen_cfg.tolerance;
+    let is_grey = analyzer.color_at(&mp_img, cooldown_px.x, cooldown_px.y, cooldown_px.color, tol);
+    let is_yellow = analyzer.color_at(&mp_img, ready_px.x, ready_px.y, ready_px.color, tol);
+    if is_grey && !is_yellow {
+        const MAX_COOLDOWN_ROUNDS: usize = 5;
+        for round in 1..=MAX_COOLDOWN_ROUNDS {
+            tracing::info!(
+                "Search: tombol Find a Match cooldown (grey di {},{}), tunggu 10s ({}/{})...",
+                cooldown_px.x,
+                cooldown_px.y,
+                round,
+                MAX_COOLDOWN_ROUNDS
+            );
+            sleep_control(Duration::from_secs(10)).await?;
+            mp_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if detect_screen_in_context(&analyzer, &mp_img, &bot.screen_cfg, ScreenContext::All)
+                != ScreenStep::MultiplayerWindow
+            {
+                bail!("enter_search: keluar dari MultiplayerWindow saat menunggu cooldown Find a Match");
+            }
+            let now_yellow =
+                analyzer.color_at(&mp_img, ready_px.x, ready_px.y, ready_px.color, tol);
+            let still_grey =
+                analyzer.color_at(&mp_img, cooldown_px.x, cooldown_px.y, cooldown_px.color, tol);
+            let fallback_yellow = !still_grey && {
+                let p = bot.screen_cfg.multiplayer_window[0];
+                analyzer.color_at(&mp_img, p.x, p.y, p.color, tol)
+            };
+            if now_yellow || fallback_yellow {
+                tracing::info!(
+                    "Search: tombol Find a Match sudah aktif (kuning), lanjut klik!"
+                );
+                break;
+            }
+            if round == MAX_COOLDOWN_ROUNDS {
+                bail!(
+                    "enter_search: tombol Find a Match masih cooldown (grey) setelah menunggu {}s",
+                    MAX_COOLDOWN_ROUNDS * 10
+                );
+            }
+        }
+    }
+
     tracing::info!("Search: tap Find a Match...");
     tap_rect_random(&*bot.emulator, bot.attack_roi.multiplayer_find_match_btn).await?;
     sleep_control(Duration::from_millis(800)).await?;

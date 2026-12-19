@@ -133,6 +133,7 @@ pub struct Bot {
     pub last_village_report: Option<crate::village::report::VillageReport>,
     visit_attacks_done: u8,
     last_log_cleanup: Instant,
+    obstacle_stuck_restarts: u8,
 }
 
 impl Bot {
@@ -323,6 +324,7 @@ impl Bot {
             last_village_report: None,
             visit_attacks_done: 0,
             last_log_cleanup: Instant::now(),
+            obstacle_stuck_restarts: 0,
         };
         bot.sync_account_th_to_runtime(None);
         bot
@@ -1059,9 +1061,11 @@ impl Bot {
                 self.last_log_cleanup = Instant::now();
             }
 
+            const MAX_OBSTACLE_COC_RESTARTS: u8 = 2;
             let ctrl = self.control.clone();
             match crate::control::scope_control(ctrl, self.main_loop_iteration()).await {
                 Ok(should_continue) => {
+                    self.obstacle_stuck_restarts = 0;
                     if !should_continue {
                         break;
                     }
@@ -1108,8 +1112,34 @@ impl Bot {
                             .unwrap_or(false)
                     });
                     if is_obstacle_stuck {
+                        if !self.package.is_empty()
+                            && self.obstacle_stuck_restarts < MAX_OBSTACLE_COC_RESTARTS
+                        {
+                            self.obstacle_stuck_restarts += 1;
+                            let attempt = self.obstacle_stuck_restarts;
+                            tracing::warn!(
+                                "Nyangkut obstacle/unknown (restart CoC {}/{}): {e:#}",
+                                attempt,
+                                MAX_OBSTACLE_COC_RESTARTS
+                            );
+                            self.set_telemetry_step(&format!(
+                                "Obstacle stuck: restart CoC ({}/{})",
+                                attempt,
+                                MAX_OBSTACLE_COC_RESTARTS
+                            ));
+                            self.just_switched_account = false;
+                            self.needs_converge = true;
+                            self.village_diamond = None;
+                            if let Err(re) = self.emulator.restart_app(&self.package).await {
+                                tracing::warn!("restart_app saat OBSTACLE_STUCK gagal: {}", re);
+                            } else {
+                                self.sleep_responsive(Duration::from_secs(3)).await;
+                            }
+                            continue;
+                        }
                         tracing::error!(
-                            "Bot dihentikan otomatis karena nyangkut obstacle/unknown: {e:#}"
+                            "Bot dihentikan otomatis karena masih nyangkut obstacle/unknown setelah {}x restart CoC: {e:#}",
+                            self.obstacle_stuck_restarts
                         );
                         if let Ok(mut ctrl) = self.control.lock() {
                             *ctrl = RunState::Stopped;

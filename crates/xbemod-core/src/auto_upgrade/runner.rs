@@ -16,7 +16,7 @@ use crate::auto_upgrade::scoring::{
 };
 use crate::auto_upgrade::vision::{
     find_upgrade_rows, has_active_top_progress_bar, read_drawer_ores, read_drawer_resources,
-    scan_drawer_tab_rows,
+    scan_drawer_tab_rows_with_anchors, scan_drawer_tab_rows_with_config,
 };
 use crate::bot::Bot;
 use crate::helpers::pixels::grab_screen;
@@ -594,15 +594,123 @@ fn score_single_tab_candidates(
     }
 }
 
-fn tab_scroll_signature(rows: &[UpgradeCandidate]) -> Option<(String, String, u32)> {
-    let first = rows.first()?;
-    let last = rows.last()?;
-    Some((first.name.clone(), last.name.clone(), last.cost))
+fn fmt_ore_short(oc: &crate::auto_upgrade::models::OreCost) -> String {
+    let mut parts = Vec::new();
+    if oc.shiny > 0 { parts.push(format!("S:{}", oc.shiny)); }
+    if oc.glowy > 0 { parts.push(format!("G:{}", oc.glowy)); }
+    if oc.starry > 0 { parts.push(format!("St:{}", oc.starry)); }
+    if parts.is_empty() { "0".to_string() } else { parts.join("/") }
 }
 
-async fn scroll_drawer_to_top(bot: &Bot, scrolls_down: usize) -> Result<()> {
+fn summarize_single_tab_rows(
+    rows: &[UpgradeCandidate],
+    elixir: u64,
+    dark: u64,
+    config: &AutoUpgradeConfig,
+) -> String {
+    if rows.is_empty() {
+        return "-".to_string();
+    }
+    rows.iter()
+        .map(|c| {
+            let status = match c.score {
+                UpgradeScore::Disabled => "skip:disabled".to_string(),
+                UpgradeScore::Value(s) => {
+                    if c.cost == 0 {
+                        "skip:cost=0".to_string()
+                    } else if !check_lab_or_pet_resource(c, elixir, dark, config) {
+                        "skip:res kurang".to_string()
+                    } else {
+                        format!("ok:score={}", s)
+                    }
+                }
+            };
+            format!("{}({:?}, {:?}={}, {})", c.name, c.section, c.resource, c.cost, status)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn summarize_blacksmith_rows(
+    rows: &[UpgradeCandidate],
+    ores: &crate::auto_upgrade::models::OreBalance,
+    cfg: &xbemod_common::BlacksmithConfig,
+) -> String {
+    if rows.is_empty() {
+        return "-".to_string();
+    }
+    rows.iter()
+        .map(|c| {
+            let ore_str = c.ore_cost.as_ref().map(fmt_ore_short).unwrap_or_else(|| "none".to_string());
+            let status = match c.score {
+                UpgradeScore::Disabled => "skip:disabled".to_string(),
+                UpgradeScore::Value(s) => match c.ore_cost.as_ref() {
+                    None => "skip:no-ore".to_string(),
+                    Some(oc) if oc.is_zero() => "skip:max/0".to_string(),
+                    Some(oc) if !check_ores_for_upgrade(oc, ores, cfg) => "skip:ore kurang".to_string(),
+                    Some(_) => format!("ok:score={}", s),
+                },
+            };
+            format!("{}({:?}, {}, {})", c.name, c.section, ore_str, status)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn tab_scroll_signature(
+    rows: &[UpgradeCandidate],
+    anchors: &[i32],
+) -> Option<(String, String, usize, i32)> {
+    if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+        return Some((first.name.clone(), last.name.clone(), rows.len(), last.cost as i32));
+    }
+    if let (Some(&first_y), Some(&last_y)) = (anchors.first(), anchors.last()) {
+        return Some((
+            "__EMPTY_CARDS__".to_string(),
+            format!("n={}", anchors.len()),
+            first_y as usize,
+            last_y,
+        ));
+    }
+    None
+}
+
+/// Reset scroll posisi tab drawer ke paling atas.
+/// Untuk Lab / Blacksmith / PetHouse, cukup pindah sebentar ke tab Buildings lalu balik lagi
+/// karena CoC otomatis mereset posisi scroll tab saat berpindah menu (lebih cepat & akurat dari swipe up).
+async fn scroll_drawer_to_top(bot: &mut Bot, tab: UpgradeTab, scrolls_down: usize) -> Result<()> {
     if scrolls_down == 0 {
         return Ok(());
+    }
+    if tab != UpgradeTab::Buildings {
+        let to_buildings = switch_builder_tab(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &bot.auto_upgrade_assets,
+            &*bot.auto_upgrade_ocr.borrow(),
+            &bot.auto_upgrade_roi,
+            UpgradeTab::Buildings,
+        )
+        .await?;
+        if to_buildings {
+            crate::control::sleep_control(Duration::from_millis(150)).await?;
+            let back_to_tab = switch_builder_tab(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.auto_upgrade_assets,
+                &*bot.auto_upgrade_ocr.borrow(),
+                &bot.auto_upgrade_roi,
+                tab,
+            )
+            .await?;
+            if back_to_tab {
+                tracing::debug!("[{:?}] Reset scroll ke atas via tab Buildings -> {:?}", tab, tab);
+                return Ok(());
+            }
+        }
+        tracing::debug!("[{:?}] Tab-switch reset gagal, fallback ke swipe up", tab);
     }
     let (sx, sy_start, sy_end) = bot.auto_upgrade_roi.list_swipe;
     for _ in 0..(scrolls_down + 1) {
@@ -661,8 +769,27 @@ async fn run_drawer_single_tab(
         }
     }
 
+    match tab {
+        UpgradeTab::Laboratory => tracing::info!(
+            "[Laboratory] Rencana upgrade: priority={:?}, upgrade_any={}, saldo=(E={}, D={})",
+            config.lab.priority,
+            config.lab.upgrade_any,
+            *elixir,
+            *dark
+        ),
+        UpgradeTab::PetHouse => tracing::info!(
+            "[PetHouse] Rencana upgrade: priority={:?}, prioritize_assigned={}, upgrade_any={}, saldo=(E={}, D={})",
+            config.pet_house.priority,
+            config.pet_house.prioritize_assigned,
+            config.pet_house.upgrade_any,
+            *elixir,
+            *dark
+        ),
+        _ => {}
+    }
+
     let mut best_overall: Option<(UpgradeCandidate, usize)> = None;
-    let mut last_sig: Option<(String, String, u32)> = None;
+    let mut last_sig: Option<(String, String, usize, i32)> = None;
     let mut same_sig = 0u32;
     let mut current_scroll = 0usize;
 
@@ -680,21 +807,27 @@ async fn run_drawer_single_tab(
             }
         }
 
-        let mut rows = {
+        let (mut rows, anchors) = {
             let ocr = bot.auto_upgrade_ocr.borrow();
-            scan_drawer_tab_rows(
+            scan_drawer_tab_rows_with_anchors(
                 &screen,
                 tab,
                 &bot.auto_upgrade_assets,
                 &bot.auto_upgrade_roi,
                 &ocr,
+                Some(config),
             )
         };
-        let sig = tab_scroll_signature(&rows);
+        if anchors.is_empty() {
+            tracing::info!("[{:?}] Scroll #{}: tidak ada kartu di layar (list kosong), stop scan", tab, scroll_idx);
+            break;
+        }
+        let sig = tab_scroll_signature(&rows, &anchors);
         if let (Some(s), Some(prev)) = (&sig, &last_sig) {
             if s == prev {
                 same_sig += 1;
                 if same_sig >= 2 {
+                    tracing::info!("[{:?}] Scroll #{}: mentok di akhir daftar, stop scan", tab, scroll_idx);
                     break;
                 }
             } else {
@@ -704,6 +837,9 @@ async fn run_drawer_single_tab(
         last_sig = sig;
 
         score_single_tab_candidates(tab, &mut rows, config);
+        let summary = summarize_single_tab_rows(&rows, *elixir, *dark, config);
+        tracing::info!("[{:?}] Scroll #{}: terbaca {} kartu -> [{}]", tab, scroll_idx, rows.len(), summary);
+
         rows.retain(|c| c.score != UpgradeScore::Disabled);
         rows.retain(|c| check_lab_or_pet_resource(c, *elixir, *dark, config));
         rows.sort_by(|a, b| b.score.cmp(&a.score));
@@ -713,10 +849,30 @@ async fn run_drawer_single_tab(
                 .as_ref()
                 .map_or(true, |(cur, _)| top.score > cur.score);
             if is_better {
+                tracing::info!(
+                    "[{:?}] Kandidat terbaik ditemukan: '{}' di ({}, {}) [scroll={}, {:?}, {:?}={}, {:?}]",
+                    tab,
+                    top.name,
+                    top.click_x,
+                    top.click_y,
+                    scroll_idx,
+                    top.section,
+                    top.resource,
+                    top.cost,
+                    top.score
+                );
                 best_overall = Some((top.clone(), scroll_idx));
             }
             // Early stop jika prioritas #1 (score 10_000) langsung ketemu di layar
             if top.score == UpgradeScore::Value(10_000) {
+                tracing::info!(
+                    "[{:?}] Target prioritas '{}' ketemu di ({}, {}) [scroll={}] -> attempt to upgrade",
+                    tab,
+                    top.name,
+                    top.click_x,
+                    top.click_y,
+                    scroll_idx
+                );
                 break;
             }
         }
@@ -734,23 +890,40 @@ async fn run_drawer_single_tab(
         return Ok(());
     };
 
-    // Jika kandidat terbaik ada di posisi scroll sebelumnya, gulir ulang dari atas & cari lagi
+    // Jika kandidat terbaik ada di posisi scroll sebelumnya, reset ke atas via Buildings -> tab & cari ulang
     let target = if target_scroll != current_scroll {
-        scroll_drawer_to_top(bot, current_scroll).await?;
+        tracing::info!(
+            "[{:?}] Kandidat terbaik '{}' ada di scroll={} (posisi saat ini scroll={}), reset ke atas via tab Buildings -> {:?}",
+            tab,
+            chosen.name,
+            target_scroll,
+            current_scroll,
+            tab
+        );
+        scroll_drawer_to_top(bot, tab, current_scroll).await?;
         let mut refound: Option<UpgradeCandidate> = None;
         for s_idx in 0..=target_scroll.saturating_add(1) {
             let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
             let rows = {
                 let ocr = bot.auto_upgrade_ocr.borrow();
-                scan_drawer_tab_rows(
+                scan_drawer_tab_rows_with_config(
                     &screen,
                     tab,
                     &bot.auto_upgrade_assets,
                     &bot.auto_upgrade_roi,
                     &ocr,
+                    Some(config),
                 )
             };
             if let Some(m) = rows.into_iter().find(|r| r.name.eq_ignore_ascii_case(&chosen.name)) {
+                tracing::info!(
+                    "[{:?}] Attempt to upgrade '{}': found at ({}, {}) [scroll={}]",
+                    tab,
+                    m.name,
+                    m.click_x,
+                    m.click_y,
+                    s_idx
+                );
                 refound = Some(m);
                 break;
             }
@@ -768,6 +941,14 @@ async fn run_drawer_single_tab(
             }
         }
     } else {
+        tracing::info!(
+            "[{:?}] Attempt to upgrade '{}': found at ({}, {}) [scroll={}]",
+            tab,
+            chosen.name,
+            chosen.click_x,
+            chosen.click_y,
+            target_scroll
+        );
         chosen
     };
 
@@ -813,7 +994,8 @@ async fn run_drawer_single_tab(
 
 /// Jalankan Tab Blacksmith (`Hero Equipment`) dengan precheck Ore realtime & opsi cadangan Ore.
 async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) -> Result<()> {
-    const MAX_EQUIPMENT_UPGRADES_PER_RUN: usize = 5;
+    const MAX_EQUIPMENT_UPGRADES_PER_RUN: usize = 2;
+    let mut prev_pick: Option<(usize, UpgradeScore)> = None;
 
     for run_idx in 0..MAX_EQUIPMENT_UPGRADES_PER_RUN {
         crate::control::check_control_or(&bot.control).await?;
@@ -844,10 +1026,70 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
         }
 
         let mut best_overall: Option<(UpgradeCandidate, usize)> = None;
-        let mut last_sig: Option<(String, String, u32)> = None;
+        let mut last_sig: Option<(String, String, usize, i32)> = None;
         let mut same_sig = 0u32;
         let mut current_scroll = 0usize;
 
+        // Pada attempt ke-2+: cek cepat layar yang sedang terbuka (tanpa reset/scroll ulang)
+        // bila masih ada kandidat dengan skor >= pilihan sebelumnya.
+        if let Some((prev_scroll, prev_score)) = prev_pick {
+            let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if let Some(ores) = {
+                let ocr = bot.auto_upgrade_ocr.borrow();
+                read_drawer_ores(&screen, &ocr, &bot.auto_upgrade_roi)
+            } {
+                tracing::info!(
+                    "[Blacksmith] Cek cepat layar saat ini (run {}/{}, scroll={}) | saldo_ore=(S:{}, G:{}, St:{})",
+                    run_idx + 1,
+                    MAX_EQUIPMENT_UPGRADES_PER_RUN,
+                    prev_scroll,
+                    ores.shiny,
+                    ores.glowy,
+                    ores.starry
+                );
+                let mut rows = {
+                    let ocr = bot.auto_upgrade_ocr.borrow();
+                    scan_drawer_tab_rows_with_config(
+                        &screen,
+                        UpgradeTab::Blacksmith,
+                        &bot.auto_upgrade_assets,
+                        &bot.auto_upgrade_roi,
+                        &ocr,
+                        Some(config),
+                    )
+                };
+                score_blacksmith_candidates(&mut rows, &config.blacksmith);
+                let summary = summarize_blacksmith_rows(&rows, &ores, &config.blacksmith);
+                tracing::info!("[Blacksmith] Layar saat ini: {} kartu -> [{}]", rows.len(), summary);
+                rows.retain(|c| c.score != UpgradeScore::Disabled);
+                rows.retain(|c| {
+                    c.ore_cost
+                        .as_ref()
+                        .map(|oc| check_ores_for_upgrade(oc, &ores, &config.blacksmith))
+                        .unwrap_or(false)
+                });
+                rows.sort_by(|a, b| b.score.cmp(&a.score));
+                if let Some(top) = rows.into_iter().next() {
+                    if top.score >= prev_score {
+                        tracing::info!(
+                            "[Blacksmith] Kandidat '{}' masih tersedia di layar ini ({}, {}) [score={:?}] -> langsung upgrade",
+                            top.name,
+                            top.click_x,
+                            top.click_y,
+                            top.score
+                        );
+                        best_overall = Some((top, prev_scroll));
+                        current_scroll = prev_scroll;
+                    }
+                }
+            }
+            if best_overall.is_none() && prev_scroll > 0 {
+                tracing::info!("[Blacksmith] Kandidat sebelumnya tidak lagi cukup Ore di layar ini, reset ke atas via Buildings -> Blacksmith");
+                scroll_drawer_to_top(bot, UpgradeTab::Blacksmith, prev_scroll).await?;
+            }
+        }
+
+        if best_overall.is_none() {
         for scroll_idx in 0..8 {
             crate::control::check_control_or(&bot.control).await?;
             let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
@@ -859,21 +1101,44 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
                 return Ok(());
             };
 
-            let mut rows = {
+            if scroll_idx == 0 {
+                tracing::info!(
+                    "[Blacksmith] Rencana upgrade (run {}/{}): priority={:?}, prioritize_equipped={}, upgrade_any={}, cadangan_ore=(S:{}, G:{}, St:{}), saldo_ore=(S:{}, G:{}, St:{})",
+                    run_idx + 1,
+                    MAX_EQUIPMENT_UPGRADES_PER_RUN,
+                    config.blacksmith.priority,
+                    config.blacksmith.prioritize_equipped,
+                    config.blacksmith.upgrade_any,
+                    config.blacksmith.min_shiny_ore,
+                    config.blacksmith.min_glowy_ore,
+                    config.blacksmith.min_starry_ore,
+                    ores.shiny,
+                    ores.glowy,
+                    ores.starry
+                );
+            }
+
+            let (mut rows, anchors) = {
                 let ocr = bot.auto_upgrade_ocr.borrow();
-                scan_drawer_tab_rows(
+                scan_drawer_tab_rows_with_anchors(
                     &screen,
                     UpgradeTab::Blacksmith,
                     &bot.auto_upgrade_assets,
                     &bot.auto_upgrade_roi,
                     &ocr,
+                    Some(config),
                 )
             };
-            let sig = tab_scroll_signature(&rows);
+            if anchors.is_empty() {
+                tracing::info!("[Blacksmith] Scroll #{}: tidak ada kartu di layar (list kosong), stop scan", scroll_idx);
+                break;
+            }
+            let sig = tab_scroll_signature(&rows, &anchors);
             if let (Some(s), Some(prev)) = (&sig, &last_sig) {
                 if s == prev {
                     same_sig += 1;
                     if same_sig >= 2 {
+                        tracing::info!("[Blacksmith] Scroll #{}: mentok di akhir daftar, stop scan", scroll_idx);
                         break;
                     }
                 } else {
@@ -883,6 +1148,9 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
             last_sig = sig;
 
             score_blacksmith_candidates(&mut rows, &config.blacksmith);
+            let summary = summarize_blacksmith_rows(&rows, &ores, &config.blacksmith);
+            tracing::info!("[Blacksmith] Scroll #{}: terbaca {} kartu -> [{}]", scroll_idx, rows.len(), summary);
+
             rows.retain(|c| c.score != UpgradeScore::Disabled);
             rows.retain(|c| {
                 c.ore_cost
@@ -897,9 +1165,27 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
                     .as_ref()
                     .map_or(true, |(cur, _)| top.score > cur.score);
                 if is_better {
+                    let ore_str = top.ore_cost.as_ref().map(fmt_ore_short).unwrap_or_else(|| "none".to_string());
+                    tracing::info!(
+                        "[Blacksmith] Kandidat terbaik ditemukan: '{}' di ({}, {}) [scroll={}, {:?}, {}, {:?}]",
+                        top.name,
+                        top.click_x,
+                        top.click_y,
+                        scroll_idx,
+                        top.section,
+                        ore_str,
+                        top.score
+                    );
                     best_overall = Some((top.clone(), scroll_idx));
                 }
                 if top.score == UpgradeScore::Value(10_000) {
+                    tracing::info!(
+                        "[Blacksmith] Target prioritas '{}' ketemu di ({}, {}) [scroll={}] -> attempt to upgrade",
+                        top.name,
+                        top.click_x,
+                        top.click_y,
+                        scroll_idx
+                    );
                     break;
                 }
             }
@@ -911,30 +1197,43 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
                 crate::control::sleep_control(Duration::from_millis(1000)).await?;
             }
         }
+        }
 
         let Some((chosen, target_scroll)) = best_overall else {
-            if run_idx == 0 {
-                tracing::info!("[Blacksmith] Tidak ada equipment yang memenuhi prioritas & batas simpan Ore");
-            }
+            tracing::info!("[Blacksmith] Run {}/{}: tidak ada equipment yang memenuhi prioritas & batas simpan Ore", run_idx + 1, MAX_EQUIPMENT_UPGRADES_PER_RUN);
             return Ok(());
         };
 
         let target = if target_scroll != current_scroll {
-            scroll_drawer_to_top(bot, current_scroll).await?;
+            tracing::info!(
+                "[Blacksmith] Kandidat terbaik '{}' ada di scroll={} (posisi saat ini scroll={}), reset ke atas via tab Buildings -> Blacksmith",
+                chosen.name,
+                target_scroll,
+                current_scroll
+            );
+            scroll_drawer_to_top(bot, UpgradeTab::Blacksmith, current_scroll).await?;
             let mut refound: Option<UpgradeCandidate> = None;
             for s_idx in 0..=target_scroll.saturating_add(1) {
                 let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
                 let rows = {
                     let ocr = bot.auto_upgrade_ocr.borrow();
-                    scan_drawer_tab_rows(
+                    scan_drawer_tab_rows_with_config(
                         &screen,
                         UpgradeTab::Blacksmith,
                         &bot.auto_upgrade_assets,
                         &bot.auto_upgrade_roi,
                         &ocr,
+                        Some(config),
                     )
                 };
                 if let Some(m) = rows.into_iter().find(|r| r.name.eq_ignore_ascii_case(&chosen.name)) {
+                    tracing::info!(
+                        "[Blacksmith] Attempt to upgrade '{}': found at ({}, {}) [scroll={}]",
+                        m.name,
+                        m.click_x,
+                        m.click_y,
+                        s_idx
+                    );
                     refound = Some(m);
                     break;
                 }
@@ -946,9 +1245,19 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
             }
             match refound {
                 Some(c) => c,
-                None => return Ok(()),
+                None => {
+                    tracing::warn!("[Blacksmith] Kandidat '{}' tidak ditemukan ulang setelah scroll", chosen.name);
+                    return Ok(());
+                }
             }
         } else {
+            tracing::info!(
+                "[Blacksmith] Attempt to upgrade '{}': found at ({}, {}) [scroll={}]",
+                chosen.name,
+                chosen.click_x,
+                chosen.click_y,
+                target_scroll
+            );
             chosen
         };
 
@@ -994,7 +1303,26 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
         if !ok || config.test_mode {
             break;
         }
+        prev_pick = Some((target_scroll, target.score));
         crate::control::sleep_control(Duration::from_millis(450)).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_anchors_produce_no_scroll_signature() {
+        assert_eq!(tab_scroll_signature(&[], &[]), None);
+    }
+
+    #[test]
+    fn empty_rows_with_anchors_still_produce_signature() {
+        let sig1 = tab_scroll_signature(&[], &[120, 200]);
+        let sig2 = tab_scroll_signature(&[], &[120, 200]);
+        assert!(sig1.is_some());
+        assert_eq!(sig1, sig2);
+    }
 }

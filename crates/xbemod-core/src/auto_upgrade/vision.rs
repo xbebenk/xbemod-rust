@@ -1251,6 +1251,7 @@ fn read_card_ore_cost(
     y1: i32,
     ocr: &SymbolOcr,
     assets: &AutoUpgradeAssets,
+    card_name: &str,
 ) -> OreCost {
     let mut cost = OreCost::default();
     let h = y1 - y0;
@@ -1328,7 +1329,8 @@ fn read_card_ore_cost(
         let crop = image::imageops::crop_imm(screen, cx as u32, cy as u32, cw, ch).to_image();
         let (val, raw_txt) = ocr_scaled_cost_line(&crop, ocr);
         tracing::debug!(
-            "card ore y={}..{} band={}..{} kind={:?} ocr={:?} -> {}",
+            "card ore [{}] y={}..{} band={}..{} kind={:?} ocr={:?} -> {}",
+            card_name,
             y0,
             y1,
             ly0,
@@ -1418,9 +1420,35 @@ pub fn scan_drawer_tab_rows(
     roi: &AutoUpgradeRoiConfig,
     ocr: &SymbolOcr,
 ) -> Vec<UpgradeCandidate> {
+    scan_drawer_tab_rows_with_config(screen, tab, assets, roi, ocr, None)
+}
+
+/// Varian `scan_drawer_tab_rows` dengan `config` opsional untuk langsung melewati OCR biaya/Ore
+/// pada kartu yang skornya sudah pasti `Disabled`.
+pub fn scan_drawer_tab_rows_with_config(
+    screen: &Image,
+    tab: UpgradeTab,
+    assets: &AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+    ocr: &SymbolOcr,
+    config: Option<&AutoUpgradeConfig>,
+) -> Vec<UpgradeCandidate> {
+    scan_drawer_tab_rows_with_anchors(screen, tab, assets, roi, ocr, config).0
+}
+
+/// Varian `scan_drawer_tab_rows_with_config` yang juga mengembalikan daftar Y corner anchor kartu
+/// agar runner bisa membedakan tab kosong (0 kartu) vs kartu yang semuanya ter-skip (maxed/disabled).
+pub fn scan_drawer_tab_rows_with_anchors(
+    screen: &Image,
+    tab: UpgradeTab,
+    assets: &AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+    ocr: &SymbolOcr,
+    config: Option<&AutoUpgradeConfig>,
+) -> (Vec<UpgradeCandidate>, Vec<i32>) {
     let anchors = find_card_corner_anchors(screen, assets, roi);
     if anchors.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
 
     let mut cur_section = match tab {
@@ -1435,7 +1463,7 @@ pub fn scan_drawer_tab_rows(
     let mut prev_card_bot = list_top;
     let mut out = Vec::new();
 
-    for anchor_y in anchors {
+    for &anchor_y in &anchors {
         // Celah >= 18px di atas kartu pertama atau di antara dua kartu adalah Section Header
         if anchor_y - prev_card_bot >= 18 {
             if let Some(sec) = classify_section_header(screen, prev_card_bot, anchor_y, assets, ocr) {
@@ -1457,8 +1485,33 @@ pub fn scan_drawer_tab_rows(
         let click_x = roi.row_click.0;
         let click_y = anchor_y + roi.row_click.1;
 
+        if let Some(cfg) = config {
+            let mut probe = [UpgradeCandidate {
+                resource: ResourceType::Unknown,
+                click_x,
+                click_y,
+                anchor_y,
+                name: name.clone(),
+                cost: 0,
+                score: UpgradeScore::Value(1),
+                category: UpgradeCategory::Common,
+                section: cur_section,
+                ore_cost: None,
+            }];
+            match tab {
+                UpgradeTab::Blacksmith => crate::auto_upgrade::scoring::score_blacksmith_candidates(&mut probe, &cfg.blacksmith),
+                UpgradeTab::PetHouse => crate::auto_upgrade::scoring::score_pet_candidates(&mut probe, &cfg.pet_house),
+                UpgradeTab::Laboratory => crate::auto_upgrade::scoring::score_lab_candidates(&mut probe, &cfg.lab),
+                UpgradeTab::Buildings => {}
+            }
+            if probe[0].score == UpgradeScore::Disabled {
+                out.push(probe.into_iter().next().unwrap());
+                continue;
+            }
+        }
+
         if tab == UpgradeTab::Blacksmith {
-            let ore_cost = read_card_ore_cost(screen, anchor_y, anchor_y + 60, ocr, assets);
+            let ore_cost = read_card_ore_cost(screen, anchor_y, anchor_y + 60, ocr, assets, &name);
             if ore_cost.is_zero() {
                 continue;
             }
@@ -1493,7 +1546,7 @@ pub fn scan_drawer_tab_rows(
             });
         }
     }
-    out
+    (out, anchors)
 }
 
 #[cfg(test)]

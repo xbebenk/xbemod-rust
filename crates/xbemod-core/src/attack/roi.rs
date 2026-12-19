@@ -26,6 +26,10 @@ pub struct AttackRoiConfig {
     pub main_attack_btn: Rect,
     /// "Find a Match" button inside MultiplayerWindow.
     pub multiplayer_find_match_btn: Rect,
+    /// Ready (yellow) pixel on "Find a Match" button (`290, 560 = F9AE2B`).
+    pub multiplayer_find_match_ready_px: PixelPoint,
+    /// Cooldown (grey) pixel on "Find a Match" button (`290, 560 = 9D9D9D`).
+    pub multiplayer_find_match_cooldown_px: PixelPoint,
     /// Green "Attack!" button inside ArmyOverviewWindow (normal village).
     pub army_overview_attack_btn: Rect,
     /// Search bounds `(x1, y1, x2, y2)` for the CC Request button inside `ArmyOverviewWindow`.
@@ -147,6 +151,8 @@ impl Default for AttackRoiConfig {
         Self {
             main_attack_btn: (20, 640, 100, 100),
             multiplayer_find_match_btn: (50, 500, 240, 65),
+            multiplayer_find_match_ready_px: PixelPoint::rgb(290, 560, 0xF9, 0xAE, 0x2B),
+            multiplayer_find_match_cooldown_px: PixelPoint::rgb(290, 560, 0x9D, 0x9D, 0x9D),
             army_overview_attack_btn: (835, 580, 170, 32),
             army_overview_request_btn_search_rect: (920, 510, 1010, 570),
             confirm_attack_ok_btn: (825, 580, 175, 35),

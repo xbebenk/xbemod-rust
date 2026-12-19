@@ -700,9 +700,23 @@ pub async fn do_drawer_upgrade(
         return Ok(false);
     }
 
-    // Jika popup detail masih terbuka (misal Blacksmith instant upgrade), tutup rapi
+    if is_blacksmith {
+        // Blacksmith memutar animasi upgrade ~5 detik di atas overlay dimmed;
+        // tunggu animasi selesai lalu tap area aman modal_click_away_rect untuk menutup overlay.
+        tracing::info!(
+            "[Blacksmith] Menunggu animasi upgrade '{}' (5s) lalu click away {:?}",
+            candidate.name,
+            roi.modal_click_away_rect
+        );
+        wait_ms(4500).await;
+        tap_rect_random(emu, roi.modal_click_away_rect).await?;
+        wait_ms(500).await;
+    }
+
+    // Jika popup detail masih terbuka, tutup rapi
+    let fresh_after = grab_screen(emu, capture, screenshot_path).await?;
     let analyzer = ColorAnalyzer::new();
-    if detect_screen(&analyzer, &screen, screen_cfg) == ScreenStep::UpgradeWindow {
+    if detect_screen(&analyzer, &fresh_after, screen_cfg) == ScreenStep::UpgradeWindow {
         let _ = dismiss_screen_step(emu, ScreenStep::UpgradeWindow, screen_cfg).await?;
         wait_ms(350).await;
     }

@@ -499,7 +499,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(25, 640, 0xD3, 0xC6, 0x96),
                 PixelPoint::rgb(120, 640, 0xD3, 0xC7, 0x96),
             ],
-            post_defense_ok: (20, 635, 100, 100),
+            post_defense_ok: (24, 640, 100, 100),
 
             star_bonus_page: [
                 PixelPoint::rgb(545, 615, 0x8B, 0xD4, 0x3B), // green dismiss button
@@ -637,7 +637,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "return_home", roi: (450, 600, 200, 100) }, //done
     ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "return_home_bb", roi: (775, 495, 50, 50) }, // done
-    ScreenTemplateSpec { stage_key: "post_defense", roi: (20, 635, 80, 80) },
+    ScreenTemplateSpec { stage_key: "post_defense", roi: (24, 640, 100, 100) },
     ScreenTemplateSpec { stage_key: "live_replay", roi: (960, 330, 70, 70) }, //done
     ScreenTemplateSpec { stage_key: "star_bonus_page", roi: (520, 570, 80, 50) },
     ScreenTemplateSpec { stage_key: "builder_menu", roi: (1020, 15, 60, 60) },
@@ -919,6 +919,21 @@ fn stage_match(
 ) -> bool {
     all_match(analyzer, img, pixels, cfg.tolerance)
         && verify_optional_stage_template(img, cfg, stage_key)
+}
+
+#[inline]
+fn verify_required_stage_template(img: &Image, cfg: &CoCScreenConfig, stage_key: &str) -> bool {
+    if !cfg.use_screen_templates {
+        return false;
+    }
+    let templates = loaded_screen_templates();
+    let Some(tmpl) = templates.get(stage_key) else {
+        return false;
+    };
+    let Some(roi) = screen_template_roi(stage_key) else {
+        return false;
+    };
+    verify_template_in_rect(img, tmpl, roi, cfg.screen_template_confidence, stage_key)
 }
 
 /// High-level screen/page state detected from a single frame.
@@ -1666,7 +1681,7 @@ pub fn check_obstacles_in_context(
         ScreenStep::AttackPage
     } else if allow_attack && !is_main_screen(analyzer, img, cfg) && is_attack_page_bb(analyzer, img, cfg) {
         ScreenStep::AttackPageBb
-    } else if allow_village && is_live_replay(img) && verify_optional_stage_template(img, cfg, "live_replay") {
+    } else if allow_village && is_live_replay(img, cfg) {
         ScreenStep::LiveReplay
     } else if allow_village && is_army_overview_window(analyzer, img, cfg) {
         ScreenStep::ArmyOverviewWindow
@@ -1752,7 +1767,7 @@ pub fn matching_screens(
     let mut hits = Vec::new();
     if is_problem_affect(analyzer, img, cfg) { hits.push(ScreenStep::Problem); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
-    if is_live_replay(img) && verify_optional_stage_template(img, cfg, "live_replay") { hits.push(ScreenStep::LiveReplay); }
+    if is_live_replay(img, cfg) { hits.push(ScreenStep::LiveReplay); }
     if is_builder_screen(analyzer, img, cfg) && is_middle_builder_tunnel(img, cfg) { hits.push(ScreenStep::MiddleBuilderTunnel); }
     if is_star_bonus_page(analyzer, img, cfg) { hits.push(ScreenStep::StarBonusPage); }
     if is_return_home(analyzer, img, cfg) {
@@ -1832,6 +1847,48 @@ pub const MAX_OBSTACLE_ATTEMPTS: usize = 18;
 #[inline]
 pub fn is_obstacle_stuck_xbemod_error(err: &XbeModError) -> bool {
     matches!(err, XbeModError::Capture(msg) if msg.contains("OBSTACLE_STUCK:"))
+}
+
+#[cfg(windows)]
+pub fn stuck_obstacle_debug_filename() -> String {
+    #[repr(C)]
+    struct SystemTimeWin {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+    }
+    let mut st = SystemTimeWin {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    format!(
+        "stuck_obstacle_{:04}{:02}{:02}_{:02}{:02}{:02}_{:03}.png",
+        st.year, st.month, st.day, st.hour, st.minute, st.second, st.milliseconds
+    )
+}
+
+#[cfg(not(windows))]
+pub fn stuck_obstacle_debug_filename() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => format!("stuck_obstacle_{}_{:03}.png", d.as_secs(), d.subsec_millis()),
+        Err(_) => "stuck_obstacle_0_000.png".to_string(),
+    }
 }
 
 /// Save an informative overlay image showing main/village/builder pixel checks and ROIs
@@ -2287,62 +2344,24 @@ pub fn is_return_home_lose(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScree
     stage_match(analyzer, img, cfg, &cfg.return_home_lose, "return_home_lose")
 }
 
-/// Post-defense ("While you were away!") screen.
+/// Post-defense ("While you were away!") / Live Replay Return Home kiri-bawah.
+/// Cocok via pixel anchor+template (`stage_match`) atau langsung via template `post_defense.png`
+/// di `(24, 640, 100, 100)` selama bukan `MainScreen` dan bukan `DailyChallengeWindow`.
 pub fn is_post_defense(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    stage_match(analyzer, img, cfg, &cfg.post_defense, "post_defense") && !is_dailychallenge_window(analyzer, img, cfg)
+    if is_dailychallenge_window(analyzer, img, cfg) {
+        return false;
+    }
+    if stage_match(analyzer, img, cfg, &cfg.post_defense, "post_defense") {
+        return true;
+    }
+    !is_main_screen(analyzer, img, cfg)
+        && verify_required_stage_template(img, cfg, "post_defense")
 }
 
 /// Live Replay screen shown when switching into an account currently under attack:
-/// red `"Live Replay"` text at `(852, 576, 216, 40)` beneath the dark `"Overall Damage"` box
-/// at `(900, 500, 165, 65)`.
-pub fn is_live_replay(img: &Image) -> bool {
-    let (iw, ih) = img.dimensions();
-    if iw < 1070 || ih < 620 {
-        return false;
-    }
-
-    let mut red_px = 0usize;
-    for y in 576u32..652 {
-        for x in 852u32..1072 {
-            let p = img.get_pixel(x, y).0;
-            if p[0] >= 195
-                && p[1] <= 115
-                && p[2] <= 120
-                && p[0] >= p[1].saturating_add(95)
-                && p[0] >= p[2].saturating_add(85)
-            {
-                red_px += 1;
-                if red_px >= 90 {
-                    break;
-                }
-            }
-        }
-        if red_px >= 90 {
-            break;
-        }
-    }
-    if red_px < 90 {
-        return false;
-    }
-
-    let mut dark_px = 0usize;
-    let mut white_px = 0usize;
-    for y in 500u32..608 {
-        for x in 900u32..1072 {
-            let p = img.get_pixel(x, y).0;
-            if p[0] <= 55 && p[1] <= 55 && p[2] <= 55 {
-                dark_px += 1;
-            } else {
-                let min_c = p[0].min(p[1]).min(p[2]);
-                let max_c = p[0].max(p[1]).max(p[2]);
-                if min_c >= 205 && max_c.saturating_sub(min_c) <= 40 {
-                    white_px += 1;
-                }
-            }
-        }
-    }
-
-    dark_px >= 400 && white_px >= 40
+/// template-only memakai `assets/templates/screens/live_replay.png` di ROI `(960, 330, 70, 70)`.
+pub fn is_live_replay(img: &Image, cfg: &CoCScreenConfig) -> bool {
+    verify_required_stage_template(img, cfg, "live_replay")
 }
 
 /// Builder Base `Star Bonus!` popup (blue gradient modal + white header + centered green `Okay` button
@@ -2486,7 +2505,17 @@ pub fn is_multiplayer_window(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    stage_match(analyzer, img, cfg, &cfg.multiplayer_window, "multiplayer_window")
+    if stage_match(analyzer, img, cfg, &cfg.multiplayer_window, "multiplayer_window") {
+        return true;
+    }
+    // Saat Find a Match sedang cooldown (mis. baru reconnect setelah battle), tombol abu-abu 0x9D9D9D.
+    let border_pt = cfg.multiplayer_window[1];
+    let border_ok = analyzer.color_at(img, border_pt.x, border_pt.y, border_pt.color, cfg.tolerance);
+    let grey = Rgba([0x9D, 0x9D, 0x9D, 255]);
+    let btn_pt = cfg.multiplayer_window[0];
+    let grey_btn_ok = analyzer.color_at(img, 290, 560, grey, cfg.tolerance)
+        || analyzer.color_at(img, btn_pt.x, btn_pt.y, grey, cfg.tolerance);
+    border_ok && grey_btn_ok && verify_optional_stage_template(img, cfg, "multiplayer_window")
 }
 
 
@@ -3236,10 +3265,11 @@ pub async fn wait_main_screen_kind(
                             dismiss_screen_step_with_image(emulator, confirm_step, Some(&confirm_img), cfg).await?;
                         }
                         if obstacle_attempts >= MAX_OBSTACLE_ATTEMPTS {
-                            save_screen_debug_overlay_as(&analyzer, &confirm_img, cfg, ScreenCheck::Obstacle(confirm_step), "stuck_obstacle_latest.png");
+                            let dbg_file = stuck_obstacle_debug_filename();
+                            save_screen_debug_overlay_as(&analyzer, &confirm_img, cfg, ScreenCheck::Obstacle(confirm_step), &dbg_file);
                             return Err(XbeModError::Capture(format!(
-                                "OBSTACLE_STUCK: gagal mencapai MainScreen setelah {}x obstacle ({:?}); lihat Logs/vision_debug/stuck_obstacle_latest.png",
-                                obstacle_attempts, confirm_step
+                                "OBSTACLE_STUCK: gagal mencapai MainScreen setelah {}x obstacle ({:?}); lihat {}/{}",
+                                obstacle_attempts, confirm_step, VISION_DEBUG_DIR, dbg_file
                             )));
                         }
                         deadline += crate::control::sleep_control(interval).await?;
@@ -3252,10 +3282,11 @@ pub async fn wait_main_screen_kind(
                             save_screen_debug_overlay(&analyzer, &confirm_img, cfg, ScreenCheck::Unknown);
                         }
                         if obstacle_attempts >= MAX_OBSTACLE_ATTEMPTS {
-                            save_screen_debug_overlay_as(&analyzer, &confirm_img, cfg, ScreenCheck::Unknown, "stuck_obstacle_latest.png");
+                            let dbg_file = stuck_obstacle_debug_filename();
+                            save_screen_debug_overlay_as(&analyzer, &confirm_img, cfg, ScreenCheck::Unknown, &dbg_file);
                             return Err(XbeModError::Capture(format!(
-                                "OBSTACLE_STUCK: screen tetap Unknown setelah {}x percobaan; lihat Logs/vision_debug/stuck_obstacle_latest.png",
-                                obstacle_attempts
+                                "OBSTACLE_STUCK: screen tetap Unknown setelah {}x percobaan; lihat {}/{}",
+                                obstacle_attempts, VISION_DEBUG_DIR, dbg_file
                             )));
                         }
                         deadline += crate::control::sleep_control(Duration::from_millis(1200)).await?;
@@ -3365,19 +3396,21 @@ pub async fn wait_main_screen_kind(
         }
 
         if obstacle_attempts >= MAX_OBSTACLE_ATTEMPTS {
-            save_screen_debug_overlay_as(&analyzer, &img, cfg, check, "stuck_obstacle_latest.png");
+            let dbg_file = stuck_obstacle_debug_filename();
+            save_screen_debug_overlay_as(&analyzer, &img, cfg, check, &dbg_file);
             return Err(XbeModError::Capture(format!(
-                "OBSTACLE_STUCK: gagal mencapai MainScreen setelah {}x obstacle/unknown ({:?}); cek Logs/vision_debug/stuck_obstacle_latest.png",
-                obstacle_attempts, check
+                "OBSTACLE_STUCK: gagal mencapai MainScreen setelah {}x obstacle/unknown ({:?}); cek {}/{}",
+                obstacle_attempts, check, VISION_DEBUG_DIR, dbg_file
             )));
         }
 
         deadline += crate::control::check_control().await?;
         if tokio::time::Instant::now() >= deadline {
-            save_screen_debug_overlay_as(&analyzer, &img, cfg, check, "stuck_obstacle_latest.png");
+            let dbg_file = stuck_obstacle_debug_filename();
+            save_screen_debug_overlay_as(&analyzer, &img, cfg, check, &dbg_file);
             return Err(XbeModError::Capture(format!(
-                "timed out waiting for main screen ({}s)",
-                timeout.as_secs()
+                "timed out waiting for main screen ({}s); cek {}/{}",
+                timeout.as_secs(), VISION_DEBUG_DIR, dbg_file
             )));
         }
         deadline += crate::control::sleep_control(interval).await?;
@@ -3629,6 +3662,17 @@ mod tests {
             ScreenStep::MultiplayerWindow
         );
         assert_eq!(
+            detect_screen(
+                &analyzer,
+                &img_with(&[
+                    PixelPoint::rgb(290, 560, 0x9D, 0x9D, 0x9D),
+                    cfg.multiplayer_window[1],
+                ]),
+                &cfg
+            ),
+            ScreenStep::MultiplayerWindow
+        );
+        assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.army_overview_window), &cfg),
             ScreenStep::ArmyOverviewWindow
         );
@@ -3729,31 +3773,27 @@ mod tests {
     }
 
     #[test]
-    fn live_replay_detected_only_with_red_text_and_damage_box() {
-        let cfg = synthetic_cfg();
+    fn live_replay_detected_via_template_only() {
+        let mut cfg = synthetic_cfg();
         let analyzer = ColorAnalyzer::new();
         let mut img = ImageBuf::from_pixel(1080, 760, Rgba([90, 120, 70, 255]));
-        assert!(!is_live_replay(&img));
+        assert!(!is_live_replay(&img, &cfg));
 
-        // Dark Overall Damage box + white text at (900..1065, 500..565)
-        for y in 505u32..560 {
-            for x in 910u32..1055 {
-                img.put_pixel(x, y, Rgba([28, 28, 28, 255]));
-            }
-        }
-        for y in 535u32..545 {
-            for x in 1000u32..1020 {
-                img.put_pixel(x, y, Rgba([245, 245, 245, 255]));
-            }
-        }
-        // Red "Live Replay" text at (852..1068, 576..616)
-        for y in 585u32..600 {
-            for x in 870u32..900 {
-                img.put_pixel(x, y, Rgba([235, 55, 65, 255]));
+        let Some(tmpl) = loaded_screen_templates().get("live_replay") else {
+            return;
+        };
+        let (rx, ry, _, _) = screen_template_roi("live_replay").unwrap();
+        for ty in 0..tmpl.image.height() {
+            for tx in 0..tmpl.image.width() {
+                let p = *tmpl.image.get_pixel(tx, ty);
+                img.put_pixel(rx as u32 + tx, ry as u32 + ty, p);
             }
         }
 
-        assert!(is_live_replay(&img));
+        // Disabled when use_screen_templates = false
+        assert!(!is_live_replay(&img, &cfg));
+        cfg.use_screen_templates = true;
+        assert!(is_live_replay(&img, &cfg));
         assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::LiveReplay);
         assert_eq!(
             detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Village),
