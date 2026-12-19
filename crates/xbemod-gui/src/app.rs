@@ -348,6 +348,8 @@ pub struct ConfigApp {
     hovered_log_row: Option<usize>,
     pub vision_status: String,
     pub vision_village_dry_run: bool,
+    pub vision_gembox_margin_x: i32,
+    pub vision_gembox_margin_y: i32,
     pub vision_builderbase_status: String,
     pub vision_builderbase_collect_tap: bool,
     pub vision_builderbase_upgrade_dry_run: bool,
@@ -546,6 +548,8 @@ impl ConfigApp {
             hovered_log_row: None,
             vision_status: String::new(),
             vision_village_dry_run: true,
+            vision_gembox_margin_x: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_X,
+            vision_gembox_margin_y: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_Y,
             vision_builderbase_status: String::new(),
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,
@@ -3259,6 +3263,68 @@ impl ConfigApp {
                                 },
                             );
                         }
+                        let gembox_mx = s.vision_gembox_margin_x;
+                        let gembox_my = s.vision_gembox_margin_y;
+                        if ui
+                            .button(format!("{}  Collect Gembox", icons::SPARKLE))
+                            .on_hover_text(
+                                "Normal MainScreen -> converge -> collect resources -> scan gembox*.png di diamond +/- (X,Y) -> tap -> tunggu 1s -> scan & tap elixir_remove_gembox.png di (420,560,240,100). Dry-run: no tap + simpan Logs/village_crops/gembox_overlay.png",
+                            )
+                            .clicked()
+                        {
+                            let mode_lbl = if village_dry_run { "dry-run" } else { "live" };
+                            s.add_log(
+                                "INFO",
+                                &format!(
+                                    "VisionTester: running Collect Gembox ({}, margin={}x{}px)...",
+                                    mode_lbl, gembox_mx, gembox_my
+                                ),
+                            );
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Collect Gembox...",
+                                move |mut b| async move {
+                                    match xbemod_core::village::gembox::collect_gembox_with_options(
+                                        &mut b,
+                                        gembox_mx,
+                                        gembox_my,
+                                        village_dry_run,
+                                    )
+                                    .await
+                                    {
+                                        Ok((_removed, msg)) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            log: Some(format!(
+                                                "VisionTester [Collect Gembox]: {}",
+                                                msg
+                                            )),
+                                            status: msg,
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("gembox error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
+                        ui.label(RichText::new("Gembox X:").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.vision_gembox_margin_x)
+                                .range(0..=200)
+                                .suffix(" px"),
+                        );
+                        ui.label(RichText::new("Y:").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.vision_gembox_margin_y)
+                                .range(0..=200)
+                                .suffix(" px"),
+                        );
                         ui.checkbox(
                             &mut s.vision_village_dry_run,
                             "Dry-run (no tap / claim)",
@@ -5497,6 +5563,8 @@ mod tests {
             hovered_log_row: None,
             vision_status: String::new(),
             vision_village_dry_run: true,
+            vision_gembox_margin_x: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_X,
+            vision_gembox_margin_y: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_Y,
             vision_builderbase_status: String::new(),
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,
