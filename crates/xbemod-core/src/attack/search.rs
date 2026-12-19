@@ -786,8 +786,8 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
             ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
                 let is_victory_screen = step == ScreenStep::ReturnHome;
                 if !read_done && (has_any_return_home_roi(&bot.attack_roi) || is_victory_screen) {
-                    tracing::info!("ReturnHome terdeteksi ({:?}), tunggu 5.6s untuk baca loot...", step);
-                    deadline += sleep_control(Duration::from_millis(5600)).await?;
+                    tracing::info!("ReturnHome terdeteksi ({:?}), tunggu 6s untuk baca loot...", step);
+                    deadline += sleep_control(Duration::from_secs(6)).await?;
                     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
                     let dbg = xbemod_common::save_debug_images(bot.config.advanced.debug_images);
                     let ocr = bot.auto_upgrade_ocr.borrow();
@@ -811,7 +811,7 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                     read_done = true;
                 }
                 dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
-                sleep_control(Duration::from_millis(1000)).await?;
+                deadline += Duration::from_secs(5);
             }
             ScreenStep::AttackPage => {
                 if last_end_tap.map_or(true, |t| t.elapsed() >= Duration::from_secs(3)) {
@@ -826,17 +826,17 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                             .await?;
                     let next_step = detect_screen_in_context(&analyzer, &after, &bot.screen_cfg, ScreenContext::Attack);
                     if matches!(next_step, ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow | ScreenStep::AttackPage) {
-                        tracing::info!("Attack: tap confirm Surrender OK (tunggu 5s)...");
+                        tracing::info!("Attack: tap confirm Surrender OK (tunggu 6s)...");
                         tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
-                        deadline += sleep_control(Duration::from_secs(5)).await?;
+                        deadline += sleep_control(Duration::from_secs(6)).await?;
                         continue;
                     }
                 }
             }
             ScreenStep::ConfirmSurrenderWindow | ScreenStep::ConfirmAttackWindow => {
-                tracing::info!("Attack: {:?} terdeteksi -> tap confirm Surrender OK (tunggu 5s)...", step);
+                tracing::info!("Attack: {:?} terdeteksi -> tap confirm Surrender OK (tunggu 6s)...", step);
                 tap_rect_random(&*bot.emulator, bot.attack_roi.surrender_ok_btn).await?;
-                deadline += sleep_control(Duration::from_secs(5)).await?;
+                deadline += sleep_control(Duration::from_secs(6)).await?;
                 continue;
             }
             other => {

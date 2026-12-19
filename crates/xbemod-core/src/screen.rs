@@ -2864,7 +2864,11 @@ pub async fn dismiss_screen_step_with_image(
             tap_if_calibrated(emulator, "Builder Base Attack page", cfg.attack_page_bb_close).await
         }
         ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose => {
-            tap_if_calibrated(emulator, "Return Home screen", cfg.return_home_ok).await
+            let tapped = tap_if_calibrated(emulator, "Return Home screen", cfg.return_home_ok).await?;
+            if tapped {
+                crate::control::sleep_control(Duration::from_secs(5)).await?;
+            }
+            Ok(tapped)
         }
         ScreenStep::ReturnHomeBb => {
             tap_if_calibrated(emulator, "Builder Base Return Home screen", cfg.return_home_bb_ok).await

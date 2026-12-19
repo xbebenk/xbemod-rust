@@ -1860,8 +1860,8 @@ pub(crate) async fn monitor_battle_with_spells(
                     || bot.attack_roi.win_bonus_elixir.2 > 0;
                 let mut rh_opt: Option<ReturnHomeReportLoot> = None;
                 if any_rh_roi || is_victory_screen {
-                    tracing::info!("ReturnHome terdeteksi ({:?}), tunggu 5.6s untuk baca loot...", step);
-                    sleep_control(Duration::from_millis(5600)).await?;
+                    tracing::info!("ReturnHome terdeteksi ({:?}), tunggu 6s untuk baca loot...", step);
+                    sleep_control(Duration::from_secs(6)).await?;
                     let settled = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.unwrap_or(img);
                     let dbg = xbemod_common::save_debug_images(bot.config.advanced.debug_images);
                     let ocr = bot.auto_upgrade_ocr.borrow();
