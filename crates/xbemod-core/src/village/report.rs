@@ -251,7 +251,7 @@ pub async fn run_village_report(
 
     // Debug: save crops for inspection (only when --ocr-debug is set).
     if ocr_debug {
-        let dbg = Path::new("Logs").join("village_crops");
+        let dbg = xbemod_common::logs_path("village_crops");
         let _ = std::fs::create_dir_all(&dbg);
         let _ = crop(&img, cfg.gold, cfg.invert).save(dbg.join("gold.png"));
         let _ = crop(&img, cfg.elixir, cfg.invert).save(dbg.join("elixir.png"));
@@ -266,7 +266,7 @@ pub async fn run_village_report(
         let _ = crop(&img, gems_region, false).save(dbg.join("gems_orig.png"));
         let _ = crop(&img, cfg.builders, false).save(dbg.join("builders_orig.png"));
     }
-    let dbg = Path::new("Logs").join("village_crops");
+    let dbg = xbemod_common::logs_path("village_crops");
 
     let want = |f: &str| only.map(|o| o.eq_ignore_ascii_case(f) || o.eq_ignore_ascii_case("all")).unwrap_or(true);
 
@@ -487,7 +487,7 @@ pub async fn inspect_main_storage(
     let analyzer = ColorAnalyzer::new();
     let status = detect_main_storage_full(&img, cfg, screen_cfg);
 
-    let dbg_dir = Path::new("Logs").join("village_crops");
+    let dbg_dir = xbemod_common::logs_path("village_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = img.save(dbg_dir.join("main_storage_raw.png"));
 

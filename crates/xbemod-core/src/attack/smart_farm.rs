@@ -411,7 +411,7 @@ fn save_smartfarm_debug_overlay(
         draw_rect(&mut ov, mx - 5, my - 5, 11, 11, color, 2);
     }
 
-    let dir = Path::new("Logs").join("attack_crops");
+    let dir = xbemod_common::logs_path("attack_crops");
     let _ = std::fs::create_dir_all(&dir);
     let _ = ov.save(dir.join("smartfarm_debug.png"));
 }
@@ -539,7 +539,7 @@ pub fn inspect_smartfarm_plan(screen: &Image, roi: &AttackRoiConfig, save_debug:
     let airdef_hits = scan_static_heavy_defenses(screen, deploy_diamond, &ad_dir);
     let heavy_defenses = scan_static_heavy_defenses(screen, deploy_diamond, &freeze_dir);
     if save_debug {
-        let dir = Path::new("Logs").join("attack_crops");
+        let dir = xbemod_common::logs_path("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
         let _ = screen.save(dir.join("smartfarm_raw.png"));
         let mut extra = Vec::new();
@@ -1551,7 +1551,7 @@ fn read_damage_pct_raw(
     let raw_sub = image::imageops::crop_imm(img, x, y, w, h).to_image();
     let crop = isolate_white_digits_pct(&raw_sub, 200);
     if save_crop {
-        let dir = Path::new("Logs").join("attack_crops");
+        let dir = xbemod_common::logs_path("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
         let _ = raw_sub.save(dir.join("damage_pct.png"));
         let _ = crop.save(dir.join("damage_pct_iso.png"));
@@ -1760,7 +1760,7 @@ pub fn inspect_battle_ebo(
                 draw_rect(&mut ov, p.x as i32 - 3, p.y as i32 - 3, 7, 7, c, 2);
             }
         }
-        let dir = Path::new("Logs").join("attack_crops");
+        let dir = xbemod_common::logs_path("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
         let _ = ov.save(dir.join("ebo_overlay.png"));
     }

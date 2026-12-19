@@ -314,6 +314,13 @@ impl VisionSessionKey {
     }
 }
 
+#[derive(Clone, Debug)]
+struct LockAlertModal {
+    title: String,
+    message: String,
+    show_open_emulator_btn: bool,
+}
+
 struct VisionTaskOutcome {
     result: VisionTaskResult,
     new_cache: Option<(VisionSessionKey, CachedEmulatorEndpoint)>,
@@ -393,6 +400,9 @@ pub struct ConfigApp {
     last_active_account: Option<u32>,
     last_run_was_single_account: bool,
     attack_report_filter_account: Option<u32>,
+    profile_lock: Option<xbemod_common::InstanceLockGuard>,
+    lock_alert_modal: Option<LockAlertModal>,
+    title_dirty: bool,
     rt: tokio::runtime::Runtime,
 }
 
@@ -495,6 +505,7 @@ impl ConfigApp {
         let mut emu = EmulatorTabState::default();
         if let Some(p) = &profile {
             emu.instance = p.config.general.instance.clone();
+            xbemod_common::set_logs_dir(&p.logs_path);
         }
         let profiles_dir = profile
             .as_ref()
@@ -593,9 +604,56 @@ impl ConfigApp {
             last_active_account: None,
             last_run_was_single_account: false,
             attack_report_filter_account: None,
+            profile_lock: None,
+            lock_alert_modal: None,
+            title_dirty: false,
             rt: tokio::runtime::Runtime::new().expect("failed to build tokio runtime"),
         };
         app.sync_emulator_visibility();
+        app
+    }
+
+    pub fn new_with_startup(
+        cc: &eframe::CreationContext<'_>,
+        startup: xbemod_common::GuiProfileStartup,
+    ) -> Self {
+        let mut app = Self::new(cc, Some(startup.profile));
+        app.profile_lock = Some(startup.lock);
+        app.title_dirty = true;
+        if let Some(from) = startup.redirected_from {
+            let active = app
+                .profile
+                .as_ref()
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            let detail = if startup.created_new {
+                format!(
+                    "Profile '{}' sedang digunakan oleh instance lain.\n\nInstance ini otomatis dibuatkan profile baru '{}' (pengaturan disalin dari '{}').\n\nPastikan Emulator / Instance pada tab Emulator berbeda sebelum menekan Start!",
+                    from, active, from
+                )
+            } else {
+                format!(
+                    "Profile '{}' sedang digunakan oleh instance lain.\n\nInstance ini otomatis dialihkan ke profile '{}' yang sedang tidak aktif.\n\nPastikan Emulator / Instance pada tab Emulator berbeda sebelum menekan Start!",
+                    from, active
+                )
+            };
+            app.add_log(
+                "WARN",
+                &format!(
+                    "Profile '{}' sedang aktif di instance lain -> dialihkan ke '{}'",
+                    from, active
+                ),
+            );
+            app.set_config_status(
+                format!("Dialihkan ke profile '{}' ('{}' sedang aktif).", active, from),
+                false,
+            );
+            app.lock_alert_modal = Some(LockAlertModal {
+                title: "Peringatan Multi-Instance".to_string(),
+                message: detail,
+                show_open_emulator_btn: true,
+            });
+        }
         app
     }
 
@@ -661,6 +719,24 @@ impl ConfigApp {
     pub(crate) fn save_current_profile(&mut self) -> anyhow::Result<()> {
         self.sync_instance_to_config();
         validate_config(&self.config)?;
+        if !self.running
+            && xbemod_common::is_emulator_in_use(
+                &self.profiles_dir,
+                &self.config.general.emulator,
+                &self.config.general.instance,
+            )
+        {
+            let msg = format!(
+                "Emulator {} instance {} sedang dijalankan oleh instance lain! Ganti nomor Instance sebelum Save.",
+                self.config.general.emulator, self.config.general.instance
+            );
+            self.lock_alert_modal = Some(LockAlertModal {
+                title: "Bentrok Emulator Instance".to_string(),
+                message: msg.clone(),
+                show_open_emulator_btn: true,
+            });
+            anyhow::bail!(msg);
+        }
 
         let mut profile = match self.profile.take() {
             Some(p) => p,
@@ -689,11 +765,17 @@ impl ConfigApp {
         if target.join("config.toml").exists() {
             anyhow::bail!("profile '{}' already exists", trimmed);
         }
+        let Some(new_lock) = xbemod_common::try_acquire_profile_lock(&target)? else {
+            anyhow::bail!("profile '{}' sedang digunakan oleh instance lain", trimmed);
+        };
         let mut profile = Profile::load(&target)?;
         profile.config.general.profile_name = trimmed.to_string();
         profile.save()?;
         self.emu.instance = profile.config.general.instance.clone();
         self.config = profile.config.clone();
+        xbemod_common::set_logs_dir(&profile.logs_path);
+        self.profile_lock = Some(new_lock);
+        self.title_dirty = true;
         self.profile = Some(profile);
         let msg = format!("Created profile '{}'.", trimmed);
         self.add_log("INFO", &msg);
@@ -720,6 +802,19 @@ impl ConfigApp {
     fn make_action_bot_with(&mut self, load_ocr: bool, load_attack_bar: bool) -> anyhow::Result<Bot> {
         let profile = self.build_runtime_profile()?;
         let sess_cfg = self.session_config_from_gui();
+        if !self.running
+            && xbemod_common::is_emulator_in_use(
+                &self.profiles_dir,
+                &sess_cfg.emulator,
+                &sess_cfg.instance,
+            )
+        {
+            anyhow::bail!(
+                "Emulator {} instance {} sedang dijalankan oleh instance lain!",
+                sess_cfg.emulator,
+                sess_cfg.instance
+            );
+        }
 
         let session = if let Some(ep) = self.matching_vision_cache(&sess_cfg) {
             build_cached_session(&ep, &sess_cfg)
@@ -892,6 +987,34 @@ impl ConfigApp {
     }
 
     fn reload_profile(&mut self, name: &str) {
+        if self.profile.as_ref().map(|p| p.name.as_str()) == Some(name) {
+            return;
+        }
+        let target_dir = self.profiles_dir.join(name);
+        let new_lock = match xbemod_common::try_acquire_profile_lock(&target_dir) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                let msg = format!(
+                    "Profile '{}' sedang digunakan oleh instance lain! Pilih profile lain atau buat profile baru.",
+                    name
+                );
+                self.add_log("WARN", &msg);
+                self.set_config_status(msg.clone(), true);
+                self.lock_alert_modal = Some(LockAlertModal {
+                    title: "Profile Sedang Dipakai".to_string(),
+                    message: msg,
+                    show_open_emulator_btn: false,
+                });
+                return;
+            }
+            Err(e) => {
+                let msg = format!("Lock profile '{}': {}", name, e);
+                self.add_log("ERROR", &msg);
+                self.set_config_status(msg, true);
+                return;
+            }
+        };
+
         let prev_name = self
             .profile
             .as_ref()
@@ -903,7 +1026,7 @@ impl ConfigApp {
         let keep_following = self.prefs_dir_input.trim().is_empty()
             || self.prefs_dir_input.trim() == prev_default;
 
-        match Profile::load(self.profiles_dir.join(name)) {
+        match Profile::load(&target_dir) {
             Ok(p) => {
                 self.emu.instance = p.config.general.instance.clone();
                 if keep_following {
@@ -914,6 +1037,9 @@ impl ConfigApp {
                 self.log_show_debug = p.config.general.debug_log;
                 apply_runtime_debug_flag(self.log_show_debug);
                 self.config = p.config.clone();
+                xbemod_common::set_logs_dir(&p.logs_path);
+                self.profile_lock = Some(new_lock);
+                self.title_dirty = true;
                 self.profile = Some(p);
                 self.sync_emulator_visibility();
                 let msg = format!("Loaded profile '{}'.", name);
@@ -921,6 +1047,7 @@ impl ConfigApp {
                 self.set_config_status(msg, false);
             }
             Err(e) => {
+                drop(new_lock);
                 let msg = format!("Load profile '{}': {}", name, e);
                 self.add_log("ERROR", &msg);
                 self.set_config_status(msg, true);
@@ -952,6 +1079,19 @@ impl ConfigApp {
 
 impl eframe::App for ConfigApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.title_dirty {
+            self.title_dirty = false;
+            let active = self
+                .profile
+                .as_ref()
+                .map(|p| p.name.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&self.config.general.profile_name);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                "xbeMod - CoC [{}]",
+                active
+            )));
+        }
         self.poll_bg_messages();
         self.poll_tray_events(ctx);
         self.track_window_state(ctx);
@@ -1298,6 +1438,41 @@ impl eframe::App for ConfigApp {
                 }
             });
 
+        if let Some(modal) = self.lock_alert_modal.clone() {
+            let mut close = false;
+            let mut go_emu = false;
+            egui::Window::new(&modal.title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.set_max_width(440.0);
+                    ui.label(
+                        RichText::new(&modal.message)
+                            .size(13.0)
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if modal.show_open_emulator_btn
+                            && ui.button("Buka Tab Emulator").clicked()
+                        {
+                            go_emu = true;
+                            close = true;
+                        }
+                        if ui.button("Mengerti").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if go_emu {
+                self.active_tab = NAV_EMULATOR;
+            }
+            if close {
+                self.lock_alert_modal = None;
+            }
+        }
+
         if self.running || self.emu.pending || self.vision_pending || self.prefs_pending {
             let ms = if self.vision_pending { 50 } else { 200 };
             ctx.request_repaint_after(std::time::Duration::from_millis(ms));
@@ -1435,8 +1610,8 @@ impl ConfigApp {
 
     fn open_logs_subdir(&self, sub: Option<&str>) {
         let dir = match sub {
-            Some(s) => PathBuf::from("Logs").join(s),
-            None => PathBuf::from("Logs"),
+            Some(s) => xbemod_common::logs_path(s),
+            None => xbemod_common::logs_dir(),
         };
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(windows)]
@@ -1446,14 +1621,14 @@ impl ConfigApp {
     }
 
     fn clear_logs_subdir(&mut self, sub: &str, label: &str) {
-        let dir = PathBuf::from("Logs").join(sub);
+        let dir = xbemod_common::logs_path(sub);
         if dir.exists() {
             match std::fs::remove_dir_all(&dir) {
-                Ok(()) => self.add_log("INFO", &format!("{}: Logs/{} dibersihkan.", label, sub)),
-                Err(e) => self.add_log("WARN", &format!("{}: gagal hapus Logs/{}: {}", label, sub, e)),
+                Ok(()) => self.add_log("INFO", &format!("{}: {} dibersihkan.", label, dir.display())),
+                Err(e) => self.add_log("WARN", &format!("{}: gagal hapus {}: {}", label, dir.display(), e)),
             }
         } else {
-            self.add_log("INFO", &format!("{}: Logs/{} sudah kosong.", label, sub));
+            self.add_log("INFO", &format!("{}: {} sudah kosong.", label, dir.display()));
         }
     }
 
@@ -1550,7 +1725,17 @@ impl ConfigApp {
                 })
                 .show_ui(ui, |ui| {
                     for n in &names {
-                        ui.selectable_value(&mut selected, n.clone(), n);
+                        let is_cur = *n == current;
+                        let in_use = !is_cur
+                            && xbemod_common::is_profile_locked(&self.profiles_dir.join(n));
+                        let label = if in_use {
+                            format!("{} (dipakai instance lain)", n)
+                        } else {
+                            n.clone()
+                        };
+                        ui.add_enabled_ui(!in_use, |ui| {
+                            ui.selectable_value(&mut selected, n.clone(), label);
+                        });
                     }
                 });
             if selected != current && !selected.is_empty() {
@@ -4854,6 +5039,33 @@ impl ConfigApp {
             }
         };
         let sess_cfg = self.session_config_from_gui();
+        let emu_lock = match xbemod_common::try_acquire_emulator_lock(
+            &self.profiles_dir,
+            &sess_cfg.emulator,
+            &sess_cfg.instance,
+        ) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                let msg = format!(
+                    "Emulator {} instance {} sedang dijalankan oleh instance/profile lain! Ganti Instance di tab Emulator terlebih dahulu.",
+                    sess_cfg.emulator, sess_cfg.instance
+                );
+                self.add_log("ERROR", &msg);
+                self.set_config_status(msg.clone(), true);
+                self.lock_alert_modal = Some(LockAlertModal {
+                    title: "Emulator Sedang Dipakai".to_string(),
+                    message: msg,
+                    show_open_emulator_btn: true,
+                });
+                return;
+            }
+            Err(e) => {
+                let msg = format!("Gagal mengunci emulator lock: {}", e);
+                self.add_log("ERROR", &msg);
+                self.set_config_status(msg, true);
+                return;
+            }
+        };
 
         let control = Arc::new(Mutex::new(RunState::Running));
         let telemetry = Arc::new(Mutex::new(BotTelemetry::default()));
@@ -4876,6 +5088,7 @@ impl ConfigApp {
 
         let tx_prog = tx.clone();
         std::thread::spawn(move || {
+            let _emu_lock = emu_lock;
             let msg = (|| -> anyhow::Result<String> {
                 let rt = tokio::runtime::Runtime::new()?;
                 rt.block_on(async move {
@@ -5614,6 +5827,9 @@ mod tests {
             last_active_account: None,
             last_run_was_single_account: false,
             attack_report_filter_account: None,
+            profile_lock: None,
+            lock_alert_modal: None,
+            title_dirty: false,
             rt: tokio::runtime::Runtime::new().unwrap(),
         }
     }

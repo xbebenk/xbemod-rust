@@ -194,7 +194,7 @@ fn read_loot_field(
         isolate_loot_digits(&cropped)
     };
     if let Some(fname) = debug_name {
-        let dir = Path::new("Logs").join("attack_crops");
+        let dir = xbemod_common::logs_path("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
         let stem = Path::new(fname)
             .file_stem()
@@ -230,7 +230,7 @@ fn read_loot_field(
 }
 
 fn save_loot_overlay(img: &Image, roi: &AttackRoiConfig, filename: &str) {
-    let dir = Path::new("Logs").join("attack_crops");
+    let dir = xbemod_common::logs_path("attack_crops");
     let _ = std::fs::create_dir_all(&dir);
     let mut ov = img.clone();
     let (g, e, d) = (roi.enemy_gold, roi.enemy_elixir, roi.enemy_dark);
@@ -375,7 +375,7 @@ pub fn read_return_home_loot(
     save_debug: bool,
 ) -> ReturnHomeReportLoot {
     if save_debug {
-        let dir = Path::new("Logs").join("attack_crops");
+        let dir = xbemod_common::logs_path("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
         let mut ov = img.clone();
         for (r, c) in [

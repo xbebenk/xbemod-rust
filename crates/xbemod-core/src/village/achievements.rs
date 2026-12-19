@@ -215,7 +215,7 @@ fn save_achievements_overlay(
     matches: &[(i32, i32, u32, u32, f32)],
     near_misses: &[(i32, i32, u32, u32, f32)],
 ) -> bool {
-    let dir = Path::new("Logs").join("village_crops");
+    let dir = xbemod_common::logs_path("village_crops");
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }

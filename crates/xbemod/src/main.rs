@@ -228,7 +228,82 @@ fn main() -> Result<()> {
         }
     }
 
-    let file_appender = rolling::daily("Logs", "xbemod.log");
+    let is_gui = matches!(
+        cli.command,
+        None | Some(Commands::Gui) | Some(Commands::Run { gui: true })
+    );
+    let is_headless = matches!(cli.command, Some(Commands::Run { gui: false }));
+
+    let mut gui_startup = if is_gui {
+        Some(xbemod_common::resolve_or_auto_create_gui_profile(
+            &cli.profiles_dir,
+            &cli.profile,
+        )?)
+    } else {
+        None
+    };
+
+    let mut headless_profile_lock = if is_headless {
+        let prof_dir = cli.profiles_dir.join(&cli.profile);
+        let lock = xbemod_common::try_acquire_profile_lock(&prof_dir)?
+            .ok_or_else(|| {
+                anyhow!(
+                    "Profile '{}' sedang digunakan oleh instance lain. Gunakan profile lain (-p <nama>) atau tutup instance tersebut.",
+                    cli.profile
+                )
+            })?;
+        Some(lock)
+    } else {
+        None
+    };
+
+    let use_profile_logs = !matches!(
+        cli.command,
+        Some(Commands::ListProfiles | Commands::ListInstances)
+    );
+    let initial_logs_dir = if let Some(ref startup) = gui_startup {
+        startup.profile.logs_path.clone()
+    } else if use_profile_logs {
+        cli.profiles_dir.join(&cli.profile).join("Logs")
+    } else {
+        PathBuf::from("Logs")
+    };
+    let _ = std::fs::create_dir_all(&initial_logs_dir);
+    xbemod_common::set_logs_dir(&initial_logs_dir);
+
+    struct SwitchableLogWriter(
+        std::sync::Arc<std::sync::Mutex<rolling::RollingFileAppender>>,
+    );
+    struct LockedLogWriter<'a>(
+        std::sync::MutexGuard<'a, rolling::RollingFileAppender>,
+    );
+    impl std::io::Write for LockedLogWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SwitchableLogWriter {
+        type Writer = LockedLogWriter<'a>;
+        fn make_writer(&'a self) -> Self::Writer {
+            LockedLogWriter(self.0.lock().unwrap_or_else(|e| e.into_inner()))
+        }
+    }
+
+    let file_appender = std::sync::Arc::new(std::sync::Mutex::new(
+        rolling::daily(&initial_logs_dir, "xbemod.log"),
+    ));
+    let writer_for_cb = std::sync::Arc::clone(&file_appender);
+    xbemod_common::set_logs_dir_handler(Box::new(move |next_dir| {
+        let _ = std::fs::create_dir_all(next_dir);
+        let next_appender = rolling::daily(next_dir, "xbemod.log");
+        if let Ok(mut guard) = writer_for_cb.lock() {
+            *guard = next_appender;
+        }
+    }));
+    let file_writer = SwitchableLogWriter(file_appender);
     let has_rust_log = std::env::var_os("RUST_LOG").is_some();
     let initial_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let (filter_layer, reload_handle) = tracing_subscriber::reload::Layer::new(initial_filter);
@@ -507,7 +582,7 @@ fn main() -> Result<()> {
         .with(
             fmt::layer()
                 .with_timer(LocalTimer)
-                .with_writer(file_appender)
+                .with_writer(file_writer)
                 .with_ansi(false),
         )
         .with(GuiLogLayer)
@@ -529,11 +604,16 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Commands::Gui => run_gui(cli.profile, cli.profiles_dir),
-        Commands::Run { gui: true } => run_gui(cli.profile, cli.profiles_dir),
-        Commands::Run { gui: false } => {
-            block_on_async(run_headless(cli.profile, cli.profiles_dir, cli.instance))
+        Commands::Gui => run_gui(gui_startup.take().expect("gui startup resolved")),
+        Commands::Run { gui: true } => {
+            run_gui(gui_startup.take().expect("gui startup resolved"))
         }
+        Commands::Run { gui: false } => block_on_async(run_headless(
+            cli.profile,
+            cli.profiles_dir,
+            cli.instance,
+            headless_profile_lock.take().expect("headless lock resolved"),
+        )),
         Commands::ListInstances => {
             block_on_async(list_instances(cli.profile, cli.profiles_dir, cli.instance))
         }
@@ -1008,7 +1088,22 @@ async fn run_headless(
     profile_name: String,
     profiles_dir: PathBuf,
     instance_override: Option<String>,
+    _profile_lock: xbemod_common::InstanceLockGuard,
 ) -> Result<()> {
+    let pre_prof = Profile::load(profiles_dir.join(&profile_name))?;
+    let eff_emu = pre_prof.config.general.emulator.clone();
+    let eff_inst = instance_override
+        .clone()
+        .unwrap_or_else(|| pre_prof.config.general.instance.clone());
+    let _emu_lock = xbemod_common::try_acquire_emulator_lock(&profiles_dir, &eff_emu, &eff_inst)?
+        .ok_or_else(|| {
+            anyhow!(
+                "Emulator {} instance {} sedang dijalankan oleh instance/profile lain! Gunakan --instance lain atau hentikan instance tersebut.",
+                eff_emu,
+                eff_inst
+            )
+        })?;
+
     tracing::info!("Starting headless bot for profile '{}'", profile_name);
     let mut bot = crate::setup::setup_bot(profile_name.clone(), profiles_dir.clone(), instance_override.clone()).await?;
 
@@ -1162,12 +1257,8 @@ fn spawn_cli_commands(
 }
 
 /// Run the GUI config window.
-fn run_gui(profile_name: String, profiles_dir: PathBuf) -> Result<()> {
-    let mut profile = Profile::load(profiles_dir.join(&profile_name))?;
-    if !profile.config_path.exists() {
-        profile.config.general.profile_name = profile.name.clone();
-        profile.save()?;
-    }
+fn run_gui(startup: xbemod_common::GuiProfileStartup) -> Result<()> {
+    let title = format!("xbeMod - CoC [{}]", startup.profile.name);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1150.0, 900.0])
         .with_min_inner_size([560.0, 480.0]);
@@ -1184,10 +1275,10 @@ fn run_gui(profile_name: String, profiles_dir: PathBuf) -> Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "xbeMod - CoC",
+        &title,
         native_options,
         Box::new(|cc| {
-            Ok(Box::new(xbemod_gui::ConfigApp::new(cc, Some(profile)))
+            Ok(Box::new(xbemod_gui::ConfigApp::new_with_startup(cc, startup))
                 as Box<dyn eframe::App>)
         }),
     )

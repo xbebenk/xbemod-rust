@@ -334,7 +334,7 @@ fn read_resource_cost(
     }
 
     // Save debug icon crop
-    let dbg_dir = Path::new("Logs").join("upgrade_crops");
+    let dbg_dir = xbemod_common::logs_path("upgrade_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     
     if best_resource == ResourceType::Unknown {

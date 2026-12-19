@@ -6,7 +6,7 @@ use crate::screen::{capture_screen, check_main_screen, wait_main_screen_kind, Ma
 use crate::village::scenery::{is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 use xbemod_vision::template::RegionCache;
@@ -341,7 +341,7 @@ pub fn detect_th_with_probe_in_dir(
     }
 
     if save_debug {
-        let dbg_dir = PathBuf::from("Logs").join("village_crops");
+        let dbg_dir = xbemod_common::logs_path("village_crops");
         let _ = std::fs::create_dir_all(&dbg_dir);
         let _ = img.save(dbg_dir.join(format!("{}_raw.png", debug_prefix)));
         let mut ov = img.clone();

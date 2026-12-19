@@ -3,7 +3,7 @@
 use crate::setup::setup_bot;
 use anyhow::Result;
 use image::imageops;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use xbemod_core::auto_upgrade::models::{ResourceType, UpgradeSession};
 use xbemod_core::auto_upgrade::vision::find_upgrade_rows;
 use xbemod_core::helpers::pixels::draw_rect;
@@ -47,7 +47,7 @@ pub async fn test_upgrades_cmd(
     // Ambil screenshot setelah find_upgrade_rows (tanpa take_screenshot ulang)
     let mut screen = bot.capture.capture(None).await?;
 
-    let dbg_dir = Path::new("Logs").join("upgrade_crops");
+    let dbg_dir = xbemod_common::logs_path("upgrade_crops");
     std::fs::create_dir_all(&dbg_dir)?;
 
     let (ncx, _ncy, ncw, nch) = bot.auto_upgrade_roi.name_crop;

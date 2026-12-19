@@ -292,7 +292,7 @@ fn ocr_slot_amount_opt(
     let crop = isolate_white_digits(&raw_crop, 215);
     let white_px = crop.pixels().filter(|p| p[0] == 255).count();
     if let Some(fname) = debug_crop_name {
-        let dir = Path::new("Logs").join("attack_crops");
+        let dir = xbemod_common::logs_path("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
         let _ = raw_crop.save(dir.join(fname));
     }
@@ -621,7 +621,7 @@ pub fn scan_attack_bar(
     }
 
     if let Some(ov) = overlay {
-        let dir = Path::new("Logs").join("attack_crops");
+        let dir = xbemod_common::logs_path("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
         let _ = ov.save(dir.join("attack_bar_overlay.png"));
     }

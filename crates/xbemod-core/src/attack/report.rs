@@ -4,7 +4,6 @@ use crate::attack::models::{AttackSummary, LootInfo};
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct AttackReportEntry {
@@ -346,8 +345,8 @@ pub fn log_and_persist_attack_report(
         tracing::info!("{}", line);
     }
 
-    let logs_dir = Path::new("Logs");
-    if let Err(e) = std::fs::create_dir_all(logs_dir) {
+    let logs_dir = xbemod_common::logs_dir();
+    if let Err(e) = std::fs::create_dir_all(&logs_dir) {
         tracing::warn!("Gagal buat folder Logs: {}", e);
         return;
     }

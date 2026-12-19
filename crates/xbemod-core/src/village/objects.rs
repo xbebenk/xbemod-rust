@@ -185,7 +185,7 @@ pub fn find_stone_with_scope(screen: &Image, scope: ScanScope) -> StoneResult {
 
     let (x0, y0, x1, y1) = STONE_REGION;
     let crop = image::imageops::crop_imm(screen, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
-    let dbg = Path::new("Logs").join("village_crops");
+    let dbg = xbemod_common::logs_path("village_crops");
     let _ = std::fs::create_dir_all(&dbg);
     let _ = crop.save(dbg.join("stone_region.png"));
 
@@ -414,7 +414,7 @@ pub fn find_tree_with_probe(
     let trees = load_templates(&base.join("tree"), "tree", ScanScope::AllSceneries);
     let (x0, y0, x1, y1) = TREE_REGION;
     let crop = image::imageops::crop_imm(screen, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
-    let dbg = Path::new("Logs").join("village_crops");
+    let dbg = xbemod_common::logs_path("village_crops");
     let _ = std::fs::create_dir_all(&dbg);
     let _ = crop.save(dbg.join("tree_region.png"));
 

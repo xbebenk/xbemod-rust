@@ -1129,7 +1129,7 @@ fn log_image_cache_result(
         })
         .collect();
     let saved = save_image_debug_hit_in(
-        Path::new("Logs").join("image_debug").as_path(),
+        xbemod_common::logs_path("image_debug").as_path(),
         tmpl_label,
         crop,
         &local_matches,
@@ -1205,7 +1205,7 @@ fn log_image_haystack_result(
         })
         .collect();
     let saved = save_image_debug_hit_in(
-        Path::new("Logs").join("image_debug").as_path(),
+        xbemod_common::logs_path("image_debug").as_path(),
         tmpl_label,
         crop,
         &local_matches,

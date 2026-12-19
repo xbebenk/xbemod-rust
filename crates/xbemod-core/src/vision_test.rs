@@ -69,7 +69,7 @@ pub async fn read_upgrade_menu(
     let mut ocr = SymbolOcr::new();
     ocr.load_font(font_name, font_dir)?;
 
-    let dbg_dir = Path::new("Logs").join("upgrade_crops");
+    let dbg_dir = xbemod_common::logs_path("upgrade_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
 
     let au_dir = Path::new("assets").join("templates").join("auto_upgrade");
@@ -227,7 +227,7 @@ pub async fn test_chat_badge(
         emulator.take_screenshot(screenshot_path).await?;
     }
     let screen = capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let dbg_dir = xbemod_common::logs_path("donate_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("chat_badge_raw.png"));
 
@@ -293,7 +293,7 @@ pub async fn test_donate_window(
     let sw = screen.width() as i32;
     let sh = screen.height() as i32;
 
-    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let dbg_dir = xbemod_common::logs_path("donate_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("donate_window_raw.png"));
 
@@ -557,7 +557,7 @@ pub async fn test_chat_scroll_buttons(
         emulator.take_screenshot(screenshot_path).await?;
     }
     let screen = capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let dbg_dir = xbemod_common::logs_path("donate_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("chat_scroll_raw.png"));
 
@@ -647,7 +647,7 @@ pub async fn test_request_button(
         emulator.take_screenshot(screenshot_path).await?;
     }
     let screen = capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let dbg_dir = xbemod_common::logs_path("donate_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("request_btn_raw.png"));
 
@@ -718,7 +718,7 @@ pub async fn test_donate_button(
         emulator.take_screenshot(screenshot_path).await?;
     }
     let screen = capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let dbg_dir = xbemod_common::logs_path("donate_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("donate_btn_raw.png"));
 
@@ -822,7 +822,7 @@ pub async fn test_donate_cards(
         emulator.take_screenshot(screenshot_path).await?;
     }
     let screen = capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("donate_crops");
+    let dbg_dir = xbemod_common::logs_path("donate_crops");
     let glyph_dir = dbg_dir.join("glyphs");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = std::fs::create_dir_all(&glyph_dir);
@@ -1000,7 +1000,7 @@ pub async fn inspect_upgrade_drawer_tab(bot: &mut crate::Bot) -> Result<String> 
         bot.emulator.take_screenshot(&bot.screenshot_path).await?;
     }
     let screen = bot.capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("upgrade_crops");
+    let dbg_dir = xbemod_common::logs_path("upgrade_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("drawer_raw.png"));
 
@@ -1548,7 +1548,7 @@ pub async fn test_builderbase_boat_detect(bot: &mut crate::Bot) -> Result<String
         bot.emulator.take_screenshot(&bot.screenshot_path).await?;
     }
     let screen = bot.capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("builderbase_crops");
+    let dbg_dir = xbemod_common::logs_path("builderbase_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("boat_raw.png"));
 
@@ -1659,7 +1659,7 @@ pub async fn test_builderbase_collect_scan(
         bot.emulator.take_screenshot(&bot.screenshot_path).await?;
     }
     let screen = bot.capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("builderbase_crops");
+    let dbg_dir = xbemod_common::logs_path("builderbase_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("collect_raw.png"));
 
@@ -1757,7 +1757,7 @@ pub async fn test_builderbase_upgrade_scan(
         bot.emulator.take_screenshot(&bot.screenshot_path).await?;
     }
     let screen = bot.capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("builderbase_crops");
+    let dbg_dir = xbemod_common::logs_path("builderbase_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("upgrade_raw.png"));
 
@@ -1833,7 +1833,7 @@ pub async fn test_builderbase_main_status_and_stars(bot: &mut crate::Bot) -> Res
         bot.emulator.take_screenshot(&bot.screenshot_path).await?;
     }
     let screen = bot.capture.capture(None).await?;
-    let dbg_dir = Path::new("Logs").join("builderbase_crops");
+    let dbg_dir = xbemod_common::logs_path("builderbase_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = screen.save(dbg_dir.join("bb_main_status_raw.png"));
 
@@ -1923,7 +1923,7 @@ pub async fn test_builderbase_attack_open_find_now(bot: &mut crate::Bot) -> Resu
     let fut = async {
         let roi = crate::builderbase::roi::BuilderBaseRoiConfig::default();
         let analyzer = xbemod_vision::ColorAnalyzer::new();
-        let dbg_dir = Path::new("Logs").join("builderbase_crops");
+        let dbg_dir = xbemod_common::logs_path("builderbase_crops");
         let _ = std::fs::create_dir_all(&dbg_dir);
 
         let initial = crate::helpers::pixels::grab_screen(

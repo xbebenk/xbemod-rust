@@ -45,7 +45,7 @@ fn save_collect_overlay(
     roi: (i32, i32, i32, i32),
     targets: &[(String, i32, i32, f32)],
 ) -> bool {
-    let dir = Path::new("Logs").join("village_crops");
+    let dir = xbemod_common::logs_path("village_crops");
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }

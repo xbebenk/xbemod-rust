@@ -175,7 +175,7 @@ fn save_gembox_overlay(
     hit: Option<&GemboxHit>,
     near_miss: Option<&GemboxHit>,
 ) -> bool {
-    let dir = Path::new("Logs").join("village_crops");
+    let dir = xbemod_common::logs_path("village_crops");
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }
@@ -212,7 +212,7 @@ fn save_remove_overlay(
     hit: Option<&GemboxHit>,
     near_miss: Option<&GemboxHit>,
 ) -> bool {
-    let dir = Path::new("Logs").join("village_crops");
+    let dir = xbemod_common::logs_path("village_crops");
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }

@@ -1,7 +1,62 @@
 //! Automatic retention cleanup for `Logs/` (rotated logs and temporary debug images).
 
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
+
+type LogsDirHandler = Box<dyn Fn(&Path) + Send + Sync>;
+
+static LOGS_DIR: OnceLock<RwLock<PathBuf>> = OnceLock::new();
+static LOGS_DIR_HANDLER: OnceLock<RwLock<Option<LogsDirHandler>>> = OnceLock::new();
+
+fn logs_dir_lock() -> &'static RwLock<PathBuf> {
+    LOGS_DIR.get_or_init(|| RwLock::new(PathBuf::from("Logs")))
+}
+
+fn logs_dir_handler_lock() -> &'static RwLock<Option<LogsDirHandler>> {
+    LOGS_DIR_HANDLER.get_or_init(|| RwLock::new(None))
+}
+
+/// Return the active Logs directory (defaults to `Logs`, or `Profiles/<profile>/Logs` when set).
+pub fn logs_dir() -> PathBuf {
+    logs_dir_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|e| e.into_inner().clone())
+}
+
+/// Return `<active_logs_dir>/<sub>` (e.g. `Profiles/<profile>/Logs/village_crops`).
+pub fn logs_path(sub: impl AsRef<Path>) -> PathBuf {
+    logs_dir().join(sub)
+}
+
+/// Register a callback invoked whenever `set_logs_dir` switches to a different folder (e.g. file logger).
+pub fn set_logs_dir_handler(handler: LogsDirHandler) {
+    if let Ok(mut g) = logs_dir_handler_lock().write() {
+        *g = Some(handler);
+    }
+}
+
+/// Switch the active Logs directory (e.g. `Profiles/<name>/Logs`) and notify the registered handler.
+pub fn set_logs_dir(dir: impl AsRef<Path>) {
+    let next = dir.as_ref().to_path_buf();
+    let changed = {
+        let mut g = logs_dir_lock().write().unwrap_or_else(|e| e.into_inner());
+        if *g == next {
+            false
+        } else {
+            *g = next.clone();
+            true
+        }
+    };
+    if changed {
+        if let Ok(h) = logs_dir_handler_lock().read() {
+            if let Some(cb) = h.as_ref() {
+                cb(&next);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct LogCleanupConfig {
@@ -34,7 +89,7 @@ pub struct LogCleanupSummary {
 
 /// Clean `Logs/` using default retention limits. Never fails; I/O errors on locked files are ignored.
 pub fn cleanup_default_logs() -> LogCleanupSummary {
-    cleanup_logs_dir(Path::new("Logs"), &LogCleanupConfig::default())
+    cleanup_logs_dir(&logs_dir(), &LogCleanupConfig::default())
 }
 
 pub fn cleanup_logs_dir(logs_dir: &Path, cfg: &LogCleanupConfig) -> LogCleanupSummary {
@@ -184,6 +239,16 @@ fn prune_dir_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logs_dir_defaults_and_switches() {
+        let prev = logs_dir();
+        let custom = std::env::temp_dir().join("xbemod_test_profile").join("Logs");
+        set_logs_dir(&custom);
+        assert_eq!(logs_dir(), custom);
+        assert_eq!(logs_path("village_crops"), custom.join("village_crops"));
+        set_logs_dir(&prev);
+    }
 
     #[test]
     fn cleanup_missing_dir_returns_zero() {

@@ -11,7 +11,6 @@ use crate::village::scenery::{
     compute_dynamic_diamond, expand_diamond_tiles, format_scenery_tag, get_scenery_ref,
     resolve_ref_1080, resolve_stone_ref_1080, ScanScope,
 };
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use xbemod_vision::Image;
 
@@ -73,7 +72,7 @@ fn get_village_size_inner(
 
     if candidates.is_empty() {
         if save_unknown {
-            let dbg = Path::new("Logs").join("unknown_sceneries");
+            let dbg = xbemod_common::logs_path("unknown_sceneries");
             let _ = std::fs::create_dir_all(&dbg);
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -375,7 +374,7 @@ pub fn save_village_debug_image(screen: &Image, vs: &VillageSizeResult) {
         ty += line_h + line_gap;
     }
 
-    let dbg = Path::new("Logs").join("village_crops");
+    let dbg = xbemod_common::logs_path("village_crops");
     let _ = std::fs::create_dir_all(&dbg);
     let out_path = dbg.join("village_debug.png");
     if let Err(e) = canvas.save(&out_path) {

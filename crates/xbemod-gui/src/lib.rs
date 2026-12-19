@@ -57,7 +57,7 @@ pub fn window_state_path() -> std::path::PathBuf {
             .join("xbeMod")
             .join("window_state.json");
     }
-    std::path::PathBuf::from("Logs").join("window_state.json")
+    xbemod_common::logs_path("window_state.json")
 }
 
 pub fn load_window_state() -> Option<WindowState> {

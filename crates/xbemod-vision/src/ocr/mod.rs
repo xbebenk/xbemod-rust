@@ -949,7 +949,7 @@ fn save_ocr_debug_bundle(
     segs: &[OcrDebugSeg],
 ) -> Option<(u64, &'static str, PathBuf, bool)> {
     save_ocr_debug_bundle_in(
-        Path::new("Logs").join("ocr_debug").as_path(),
+        xbemod_common::logs_path("ocr_debug").as_path(),
         raw,
         bin,
         font_name,

@@ -1022,7 +1022,7 @@ async fn cast_spell_at(
             draw_rect(&mut ov, h.x - 2, h.y - 2, 5, 5, c, 1);
         }
         draw_rect(&mut ov, target.0 - 12, target.1 - 12, 24, 24, (255, 215, 0, 255), 2);
-        let dir = Path::new("Logs").join("attack_crops");
+        let dir = xbemod_common::logs_path("attack_crops");
         let _ = std::fs::create_dir_all(&dir);
         let _ = ov.save(dir.join(format!("spell_cast_{}s.png", elapsed_secs)));
     }

@@ -410,7 +410,7 @@ async fn tap_bb_upgrade_button(
     }
 
     if is_lab {
-        let dbg_dir = Path::new("Logs").join("builderbase_crops");
+        let dbg_dir = xbemod_common::logs_path("builderbase_crops");
         let _ = std::fs::create_dir_all(&dbg_dir);
         let mut ov = screen.clone();
         crate::helpers::pixels::draw_rect(
