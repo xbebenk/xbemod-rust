@@ -10,8 +10,7 @@ use crate::auto_upgrade::scoring::{
     check_lab_or_pet_resource, check_resource_for_upgrade, score_lab_candidates,
 };
 use crate::auto_upgrade::vision::{
-    detect_active_drawer_tab, find_upgrade_rows, has_active_top_progress_bar,
-    read_drawer_header_text, read_drawer_resources, scan_drawer_tab_rows,
+    find_upgrade_rows, has_active_top_progress_bar, read_drawer_resources, scan_drawer_tab_rows,
 };
 use crate::bot::Bot;
 use crate::builderbase::roi::{asset_paths, BuilderBaseRoiConfig};
@@ -159,12 +158,8 @@ pub fn load_bb_upgrade_assets() -> AutoUpgradeAssets {
     if let Some(t) = load_if_exists(asset_paths::UPGRADE_RES_ELIXIR) {
         assets.resources.insert(ResourceType::Elixir, t);
     }
-    if let Some(t) = load_if_exists(asset_paths::UPGRADE_TAB_BUILDINGS) {
-        assets.tab_buildings = Some(t);
-    }
-    if let Some(t) = load_if_exists(asset_paths::UPGRADE_TAB_LAB) {
-        assets.tab_lab = Some(t);
-    }
+    assets.tab_buildings = load_if_exists(asset_paths::UPGRADE_TAB_BUILDINGS);
+    assets.tab_lab = load_if_exists(asset_paths::UPGRADE_TAB_LAB);
     if let Some(t) = load_if_exists(asset_paths::UPGRADE_BUTTON) {
         assets.upgrade_button = Some(t);
     }
@@ -205,149 +200,48 @@ pub fn classify_bb_drawer_header(header_text: &str) -> Option<UpgradeTab> {
 pub fn detect_bb_active_drawer_tab(
     screen: &Image,
     assets: &AutoUpgradeAssets,
-    ocr: &SymbolOcr,
+    _ocr: &SymbolOcr,
     roi: &AutoUpgradeRoiConfig,
 ) -> Option<UpgradeTab> {
-    // 1. Header template match (preferred if user cropped BB headers)
     let (hx, hy, hw, hh) = roi.drawer_header_title;
-    if hx >= 0
-        && hy >= 0
-        && (hx as u32).saturating_add(hw) <= screen.width()
-        && (hy as u32).saturating_add(hh) <= screen.height()
+    if hx < 0
+        || hy < 0
+        || (hx as u32).saturating_add(hw) > screen.width()
+        || (hy as u32).saturating_add(hh) > screen.height()
     {
-        let region = (hx, hy, hx + hw as i32, hy + hh as i32);
-        let matcher = TemplateMatcher {
-            min_confidence: 0.85,
-            scales: vec![1.0],
-            ..Default::default()
-        };
-        let mut best: Option<(UpgradeTab, f32)> = None;
-        for (tab, opt) in [
-            (UpgradeTab::Buildings, assets.tab_buildings.as_ref()),
-            (UpgradeTab::Laboratory, assets.tab_lab.as_ref()),
-        ] {
-            if let Some(t) = opt {
-                if let Some(m) = matcher.find_best_region(screen, t, region) {
-                    if best.map_or(true, |(_, c)| m.confidence > c) {
-                        best = Some((tab, m.confidence));
-                    }
+        return None;
+    }
+    let region = (hx, hy, hx + hw as i32, hy + hh as i32);
+    let matcher = TemplateMatcher {
+        min_confidence: 0.85,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let mut best: Option<(UpgradeTab, f32)> = None;
+    for (tab, opt) in [
+        (UpgradeTab::Buildings, assets.tab_buildings.as_ref()),
+        (UpgradeTab::Laboratory, assets.tab_lab.as_ref()),
+    ] {
+        if let Some(t) = opt {
+            if let Some(m) = matcher.find_best_region(screen, t, region) {
+                if best.map_or(true, |(_, c)| m.confidence > c) {
+                    best = Some((tab, m.confidence));
                 }
             }
         }
-        if let Some((tab, _)) = best {
-            return Some(tab);
-        }
     }
-
-    // 2. OCR header text
-    if let Some(txt) = read_drawer_header_text(screen, ocr, roi) {
-        if let Some(tab) = classify_bb_drawer_header(&txt) {
-            return Some(tab);
-        }
-    }
-
-    // 3. Fallback: two-tab brightness check
-    let y = roi.tab_active_check_y;
-    if y >= 0 && (y as u32) < screen.height() {
-        let mut scores = Vec::with_capacity(2);
-        for (tab, cx) in [
-            (UpgradeTab::Buildings, roi.tab_buildings.0),
-            (UpgradeTab::Laboratory, roi.tab_lab.0),
-        ] {
-            let mut sum = 0u32;
-            let mut cnt = 0u32;
-            for dy in -2..=2 {
-                for dx in -12..=12 {
-                    let px = cx + dx;
-                    let py = y + dy;
-                    if px >= 0
-                        && py >= 0
-                        && (px as u32) < screen.width()
-                        && (py as u32) < screen.height()
-                    {
-                        let p = screen.get_pixel(px as u32, py as u32);
-                        sum += p[0] as u32 + p[1] as u32 + p[2] as u32;
-                        cnt += 1;
-                    }
-                }
-            }
-            scores.push((tab, if cnt > 0 { sum / cnt } else { 0 }));
-        }
-        scores.sort_by(|a, b| b.1.cmp(&a.1));
-        if let (Some(best), Some(second)) = (scores.first(), scores.get(1)) {
-            if best.1 >= 230 && best.1 >= second.1 + 12 {
-                return Some(best.0);
-            }
-        }
-    }
-
-    // Final fallback to core detector
-    detect_active_drawer_tab(screen, Some(assets), Some(ocr), roi)
+    best.map(|(tab, _)| tab)
 }
-
-async fn open_bb_builder_menu(bot: &mut Bot, bb_roi: &BuilderBaseRoiConfig) -> Result<bool> {
-    let analyzer = ColorAnalyzer::new();
-    let mut screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    let step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
-
-    if step == ScreenStep::BuilderMenu {
-        return Ok(true);
-    }
-
-    if step == ScreenStep::UpgradeWindow {
-        let _ = dismiss_screen_step_with_image(&*bot.emulator, ScreenStep::UpgradeWindow, Some(&screen), &bot.screen_cfg).await?;
-        wait_ms(400).await;
-        screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::BuilderMenu {
-            return Ok(true);
-        }
-    }
-
-    let orange_ok = check_pixel(
-        &screen,
-        bb_roi.bb_builder_btn_pixel,
-        bb_roi.bb_builder_btn_orange,
-        35,
-    );
-    if orange_ok || step == ScreenStep::MainScreen {
-        if !orange_ok {
-            let px = screen
-                .get_pixel(
-                    bb_roi.bb_builder_btn_pixel.0 as u32,
-                    bb_roi.bb_builder_btn_pixel.1 as u32,
-                )
-                .0;
-            tracing::info!(
-                "BB: opening Master Builder menu (fallback MainScreen; pixel {:?}=#{:02X}{:02X}{:02X})",
-                bb_roi.bb_builder_btn_pixel,
-                px[0],
-                px[1],
-                px[2]
-            );
-        } else {
-            tracing::info!("BB: opening Master Builder menu");
-        }
-        tap_rect_random(&*bot.emulator, bb_roi.bb_builder_btn_rect).await?;
-    }
-
-    match wait_for_screen_step(
+async fn open_bb_builder_menu(bot: &mut Bot, _bb_roi: &BuilderBaseRoiConfig) -> Result<bool> {
+    crate::auto_upgrade::actions::open_main_builder(
         &*bot.emulator,
         &mut *bot.capture,
         &bot.screenshot_path,
+        &bot.auto_upgrade_roi,
         &bot.screen_cfg,
-        ScreenStep::BuilderMenu,
-        Duration::from_millis(2500),
     )
     .await
-    {
-        Ok(_) => Ok(true),
-        Err(_) => {
-            tracing::warn!("BB open_bb_builder_menu: BuilderMenu tidak muncul dalam 2500ms");
-            Ok(false)
-        }
-    }
 }
-
 async fn dismiss_upgrade_modal(bot: &mut Bot, roi: &AutoUpgradeRoiConfig) -> Result<()> {
     let analyzer = ColorAnalyzer::new();
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
@@ -524,28 +418,37 @@ async fn switch_bb_tab(
         }
     }
 
-    let (tx, ty) = match target {
+    let tab_rect = match target {
         UpgradeTab::Buildings => roi.tab_buildings,
         UpgradeTab::Laboratory => roi.tab_lab,
         _ => return Ok(false),
     };
 
+    let mut last_detected = None;
     for attempt in 1..=2 {
         tracing::info!(
-            "BB BuilderMenu: switch tab -> {:?} (attempt {}/2) tap ({},{})",
+            "BB BuilderMenu: switch tab -> {:?} (attempt {}/2) tap random rect {:?}",
             target,
             attempt,
-            tx,
-            ty
+            tab_rect
         );
-        tap(&*bot.emulator, tx, ty).await?;
+        tap_rect_random(&*bot.emulator, tab_rect).await?;
         crate::control::sleep_control(Duration::from_millis(500)).await?;
         let fresh = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         let ocr = bot.auto_upgrade_ocr.borrow();
-        if detect_bb_active_drawer_tab(&fresh, assets, &ocr, roi) == Some(target) {
+        let detected = detect_bb_active_drawer_tab(&fresh, assets, &ocr, roi);
+        if detected == Some(target) {
             return Ok(true);
         }
+        last_detected = detected;
     }
+    tracing::info!(
+        "BB BuilderMenu: tab {:?} tidak aktif setelah tap rect {:?} (detected={:?}, roi={:?})",
+        target,
+        tab_rect,
+        last_detected,
+        roi.drawer_header_title
+    );
     Ok(false)
 }
 
@@ -622,7 +525,7 @@ pub async fn run_builder_base_upgrade(
         let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         let ocr = bot.auto_upgrade_ocr.borrow();
         summary.active_tab = detect_bb_active_drawer_tab(&screen, &assets, &ocr, &roi);
-        summary.drawer_header = read_drawer_header_text(&screen, &ocr, &roi);
+        summary.drawer_header = summary.active_tab.map(|t| format!("{:?}", t));
         if let Some((dg, de, _)) = read_drawer_resources(&screen, &ocr, &roi, Some(false)) {
             gold = dg;
             elixir = de;

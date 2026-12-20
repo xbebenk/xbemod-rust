@@ -4,7 +4,7 @@ use crate::village::report::{run_village_report, VillageConfig, VillageReport};
 use crate::auto_upgrade::models::{
     AutoUpgradeConfig, UpgradeCandidate, UpgradeSession, UpgradeTab,
 };
-use crate::auto_upgrade::vision::{detect_active_drawer_tab, read_drawer_header_text};
+use crate::auto_upgrade::vision::detect_active_drawer_tab;
 use crate::auto_upgrade::assets::AutoUpgradeAssets;
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
 use crate::helpers::click::{click_away, tap, tap_rect_center, tap_rect_random, wait_ms};
@@ -29,55 +29,135 @@ pub async fn open_main_builder(
     roi: &AutoUpgradeRoiConfig,
     screen_cfg: &CoCScreenConfig,
 ) -> Result<bool> {
+    use std::time::Instant;
+
+    let fmt_bm_pixels = |img: &Image| -> String {
+        let mut parts = Vec::new();
+        for (idx, p) in screen_cfg.builder_menu.iter().enumerate() {
+            if p.x < img.width() && p.y < img.height() {
+                let a = img.get_pixel(p.x, p.y).0;
+                let e = p.color.0;
+                let md = (a[0] as i32 - e[0] as i32)
+                    .abs()
+                    .max((a[1] as i32 - e[1] as i32).abs())
+                    .max((a[2] as i32 - e[2] as i32).abs());
+                let st = if md <= screen_cfg.tolerance as i32 { "OK" } else { "MISS" };
+                parts.push(format!(
+                    "p{}({},{})=#{:02X}{:02X}{:02X}(diff={} {})",
+                    idx + 1, p.x, p.y, a[0], a[1], a[2], md, st
+                ));
+            } else {
+                parts.push(format!("p{}({},{})=OOB", idx + 1, p.x, p.y));
+            }
+        }
+        format!("tol={} [{}]", screen_cfg.tolerance, parts.join(" | "))
+    };
+
     let analyzer = ColorAnalyzer::new();
-    let mut screen = grab_screen(emulator, capture, screenshot_path).await?;
-    let step = detect_screen(&analyzer, &screen, screen_cfg);
 
-    if step == ScreenStep::BuilderMenu {
-        return Ok(true);
-    }
+    // Step 1 & 2: Pastikan sudah BuilderMenu ATAU tunggu sampai MainScreen terlihat.
+    let wait_main_start = Instant::now();
+    let wait_main_timeout = Duration::from_millis(4000);
+    let main_screen_img = loop {
+        let screen = grab_screen(emulator, capture, screenshot_path).await?;
+        let step = detect_screen(&analyzer, &screen, screen_cfg);
 
-    if step == ScreenStep::UpgradeWindow {
-        let _ = dismiss_screen_step(emulator, ScreenStep::UpgradeWindow, screen_cfg).await?;
-        wait_ms(400).await;
-        screen = grab_screen(emulator, capture, screenshot_path).await?;
-        if detect_screen(&analyzer, &screen, screen_cfg) == ScreenStep::BuilderMenu {
+        if crate::screen::is_builder_menu(&analyzer, &screen, screen_cfg) {
+            if step != ScreenStep::BuilderMenu {
+                tracing::warn!(
+                    "open_main_builder: is_builder_menu=true tapi detect_screen={:?} (shadowed)",
+                    step
+                );
+            }
             return Ok(true);
         }
-    }
 
-    // 1. Cek tombol builder oranye (toleransi 35 untuk dim/scenery/0-builder), atau fallback tap jika sudah MainScreen
-    let orange_ok = check_pixel(&screen, roi.builder_btn_pixel, roi.builder_btn_orange, 35);
-    if orange_ok || step == ScreenStep::MainScreen {
-        if !orange_ok {
-            let px = screen.get_pixel(roi.builder_btn_pixel.0 as u32, roi.builder_btn_pixel.1 as u32).0;
-            tracing::info!("Opening Builder menu (fallback MainScreen; pixel {:?}=#{:02X}{:02X}{:02X})", roi.builder_btn_pixel, px[0], px[1], px[2]);
-        } else {
-            tracing::info!("Opening Builder menu");
+        if crate::screen::is_main_screen(&analyzer, &screen, screen_cfg) {
+            break screen;
         }
-        let (bx, by) = roi.builder_btn;
-        tap(emulator, bx, by).await?;
-    }
 
-    // 2. Tunggu ScreenStep::BuilderMenu terdeteksi
-    match wait_for_screen_step(
-        emulator,
-        capture,
-        screenshot_path,
-        screen_cfg,
-        ScreenStep::BuilderMenu,
-        Duration::from_millis(2500),
-    )
-    .await
-    {
-        Ok(_) => Ok(true),
-        Err(_) => {
-            tracing::warn!("open_main_builder: BuilderMenu tidak muncul dalam 2500ms");
-            Ok(false)
+        if step == ScreenStep::UpgradeWindow {
+            let _ = crate::screen::dismiss_screen_step_with_image(
+                emulator,
+                ScreenStep::UpgradeWindow,
+                Some(&screen),
+                screen_cfg,
+            )
+            .await?;
+            wait_ms(400).await;
+            continue;
         }
+
+        if wait_main_start.elapsed() >= wait_main_timeout {
+            let (bx, by) = (roi.builder_btn_pixel.0.max(0) as u32, roi.builder_btn_pixel.1.max(0) as u32);
+            let btn_hex = if bx < screen.width() && by < screen.height() {
+                let p = screen.get_pixel(bx, by).0;
+                format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2])
+            } else {
+                "OOB".to_string()
+            };
+            tracing::warn!(
+                "open_main_builder: MainScreen tidak terlihat dalam {}ms (batal klik buta) | step={:?} is_rh_bb={} btn({},{})={} | {}",
+                wait_main_timeout.as_millis(),
+                step,
+                crate::screen::is_return_home_bb(&analyzer, &screen, screen_cfg),
+                bx,
+                by,
+                btn_hex,
+                fmt_bm_pixels(&screen)
+            );
+            return Ok(false);
+        }
+
+        wait_ms(300).await;
+    };
+
+    // Step 3: MainScreen terkonfirmasi -> cek pixel tombol Builder (permisif) & tap random di rectangle.
+    let orange_ok = check_pixel(&main_screen_img, roi.builder_btn_pixel, roi.builder_btn_orange, 35);
+    if !orange_ok {
+        let (bx, by) = (roi.builder_btn_pixel.0.max(0) as u32, roi.builder_btn_pixel.1.max(0) as u32);
+        let px = main_screen_img.get_pixel(bx, by).0;
+        tracing::info!(
+            "Opening Builder menu (MainScreen OK; pixel {:?}=#{:02X}{:02X}{:02X}, tap random rect {:?})",
+            roi.builder_btn_pixel, px[0], px[1], px[2], roi.builder_btn_rect
+        );
+    } else {
+        tracing::info!("Opening Builder menu (tap random rect {:?})", roi.builder_btn_rect);
     }
+    tap_rect_random(emulator, roi.builder_btn_rect).await?;
+
+    // Step 4: Verifikasi BuilderMenu terbuka (poll 250ms, maks 2500ms).
+    let poll_start = Instant::now();
+    let poll_timeout = Duration::from_millis(2500);
+    let last_img = loop {
+        wait_ms(250).await;
+        let fresh = grab_screen(emulator, capture, screenshot_path).await?;
+        let step = detect_screen(&analyzer, &fresh, screen_cfg);
+        if crate::screen::is_builder_menu(&analyzer, &fresh, screen_cfg) {
+            if step != ScreenStep::BuilderMenu {
+                tracing::warn!(
+                    "open_main_builder: is_builder_menu=true dalam {}ms tapi detect_screen={:?} (shadowed)",
+                    poll_start.elapsed().as_millis(),
+                    step
+                );
+            }
+            return Ok(true);
+        }
+        if poll_start.elapsed() >= poll_timeout {
+            break fresh;
+        }
+    };
+
+    let fail_step = detect_screen(&analyzer, &last_img, screen_cfg);
+    tracing::warn!(
+        "open_main_builder: BuilderMenu tidak muncul dalam 2500ms | step={:?} is_main={} is_rh_bb={} | {}",
+        fail_step,
+        crate::screen::is_main_screen(&analyzer, &last_img, screen_cfg),
+        crate::screen::is_return_home_bb(&analyzer, &last_img, screen_cfg),
+        fmt_bm_pixels(&last_img)
+    );
+    Ok(false)
 }
-
 /// Tutup builder menu (dan `UpgradeWindow` jika masih terbuka) via `screen.rs`.
 pub async fn close_builder_menu(
     emulator: &dyn EmulatorControl,
@@ -615,40 +695,41 @@ pub async fn switch_builder_tab(
     capture: &mut dyn ScreenCapture,
     screenshot_path: &Path,
     assets: &AutoUpgradeAssets,
-    ocr: &SymbolOcr,
+    _ocr: &SymbolOcr,
     roi: &AutoUpgradeRoiConfig,
     target: UpgradeTab,
 ) -> Result<bool> {
     let screen = grab_screen(emu, capture, screenshot_path).await?;
-    if detect_active_drawer_tab(&screen, Some(assets), Some(ocr), roi) == Some(target) {
+    if detect_active_drawer_tab(&screen, Some(assets), None, roi) == Some(target) {
         return Ok(true);
     }
 
-    let (tx, ty) = match target {
+    let tab_rect = match target {
         UpgradeTab::Buildings => roi.tab_buildings,
         UpgradeTab::Laboratory => roi.tab_lab,
         UpgradeTab::Blacksmith => roi.tab_blacksmith,
         UpgradeTab::PetHouse => roi.tab_pet_house,
     };
 
+    let mut last_detected = None;
     for attempt in 1..=2 {
-        tracing::info!("Switch BuilderMenu tab -> {:?} (attempt {}/2) tap ({}, {})", target, attempt, tx, ty);
-        tap(emu, tx, ty).await?;
+        tracing::info!("Switch BuilderMenu tab -> {:?} (attempt {}/2) tap random rect {:?}", target, attempt, tab_rect);
+        tap_rect_random(emu, tab_rect).await?;
         wait_ms(500).await;
         let fresh = grab_screen(emu, capture, screenshot_path).await?;
-        if detect_active_drawer_tab(&fresh, Some(assets), Some(ocr), roi) == Some(target) {
+        let detected = detect_active_drawer_tab(&fresh, Some(assets), None, roi);
+        if detected == Some(target) {
             return Ok(true);
         }
-        if let Some(hdr) = read_drawer_header_text(&fresh, ocr, roi) {
-            tracing::debug!("switch_builder_tab: header terbaca {:?}", hdr);
-        }
+        last_detected = detected;
     }
 
     tracing::info!(
-        "Tab {:?} tidak aktif setelah tap ({}, {}); kemungkinan tab belum terbuka di TH ini",
+        "Tab {:?} tidak aktif setelah tap rect {:?} (detected={:?}); kemungkinan tab belum terbuka atau template header belum cocok di {:?}",
         target,
-        tx,
-        ty
+        tab_rect,
+        last_detected,
+        roi.drawer_header_title
     );
     Ok(false)
 }

@@ -90,17 +90,12 @@ pub struct BuilderBaseRoiConfig {
     pub bb_builders_hud: Rect,
 
     /// Pixel check `(x, y)` for Builder Base Master Builder button.
-    pub bb_builder_btn_pixel: (i32, i32),
     /// Orange color RGBA for Master Builder button pixel (`#F9CD0D`).
-    pub bb_builder_btn_orange: (u8, u8, u8, u8),
     /// Tap rectangle `(x, y, w, h)` for Builder Base Master Builder button.
-    pub bb_builder_btn_rect: Rect,
     /// Bottom tab tap `(x, y)` for Master Builder (Buildings) inside BB BuilderMenu.
-    pub bb_tab_buildings: (i32, i32),
+    pub bb_tab_buildings: Rect,
     /// Bottom tab tap `(x, y)` for Star Laboratory inside BB BuilderMenu.
-    pub bb_tab_lab: (i32, i32),
-    /// Y coordinate to check active tab brightness inside BB BuilderMenu.
-    pub bb_tab_active_check_y: i32,
+    pub bb_tab_lab: Rect,
 
     // --- Builder Base Attack (1080x760) ---
     /// Bottom-left Battle button on BB MainScreen.
@@ -147,12 +142,8 @@ impl Default for BuilderBaseRoiConfig {
             bb_elixir_hud: (900, 68, 125, 18),
             bb_gems_hud: (950, 113, 80, 15),
             bb_builders_hud: (954, 606, 48, 18),
-            bb_builder_btn_pixel: (1046, 646),
-            bb_builder_btn_orange: (0xF9, 0xCD, 0x0D, 255),
-            bb_builder_btn_rect: (960, 640, 100, 100),
-            bb_tab_buildings: (770, 715),
-            bb_tab_lab: (965, 715),
-            bb_tab_active_check_y: 678,
+            bb_tab_buildings: (670, 680, 180, 70),
+            bb_tab_lab: (880, 680, 180, 70),
 
             bb_attack_btn: (20, 640, 100, 100),
             bb_star_bonus_rect: (52, 605, 45, 18),
@@ -174,13 +165,9 @@ impl BuilderBaseRoiConfig {
     /// Build an [`AutoUpgradeRoiConfig`] adjusted with Builder Base drawer button & tab positions.
     pub fn as_auto_upgrade_roi(&self, base: &AutoUpgradeRoiConfig) -> AutoUpgradeRoiConfig {
         let mut roi = base.clone();
-        roi.builder_btn_pixel = self.bb_builder_btn_pixel;
-        roi.builder_btn_orange = self.bb_builder_btn_orange;
-        roi.builder_btn = rect_center(self.bb_builder_btn_rect);
         roi.upgrade_btn = self.upgrade_button_search_rect;
         roi.tab_buildings = self.bb_tab_buildings;
         roi.tab_lab = self.bb_tab_lab;
-        roi.tab_active_check_y = self.bb_tab_active_check_y;
         roi
     }
 }

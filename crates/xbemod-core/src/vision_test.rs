@@ -1781,10 +1781,10 @@ pub async fn test_builderbase_upgrade_scan(
     }
     crate::helpers::pixels::draw_rect(
         &mut overlay,
-        roi.bb_builder_btn_rect.0,
-        roi.bb_builder_btn_rect.1,
-        roi.bb_builder_btn_rect.2,
-        roi.bb_builder_btn_rect.3,
+        bot.auto_upgrade_roi.builder_btn_rect.0,
+        bot.auto_upgrade_roi.builder_btn_rect.1,
+        bot.auto_upgrade_roi.builder_btn_rect.2,
+        bot.auto_upgrade_roi.builder_btn_rect.3,
         (255, 140, 0, 255),
         2,
     );
@@ -2100,4 +2100,172 @@ pub async fn test_builderbase_attack_full_loop(bot: &mut crate::Bot) -> Result<S
         }
         Err(e) => Err(e),
     }
+}
+
+/// Vision Tester: strict BuilderMenu entry-point flow test for both Home Village and Builder Base:
+/// 1) Verify MainScreen (auto-detect Normal vs Builder)
+/// 2) Log builder button pixel & tap builder button
+/// 3) Poll `is_builder_menu` + `detect_screen` for up to 2500ms and report exact pixel diffs.
+pub async fn test_builder_menu_entry_flow(bot: &mut crate::Bot) -> Result<String> {
+    use std::time::{Duration, Instant};
+
+    let dbg_dir = xbemod_common::logs_path("upgrade_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+
+
+    async fn grab(
+        emu: &dyn xbemod_emulator::EmulatorControl,
+        cap: &mut dyn xbemod_vision::ScreenCapture,
+        sp: &std::path::Path,
+    ) -> Result<xbemod_vision::Image> {
+        if !sp.as_os_str().is_empty() {
+            emu.take_screenshot(sp).await?;
+        }
+        Ok(cap.capture(None).await?)
+    }
+
+    let fmt_bm_pixels = |img: &xbemod_vision::Image, cfg: &crate::screen::CoCScreenConfig| -> String {
+        let mut parts = Vec::new();
+        for (idx, p) in cfg.builder_menu.iter().enumerate() {
+            if p.x < img.width() && p.y < img.height() {
+                let a = img.get_pixel(p.x, p.y).0;
+                let e = p.color.0;
+                let dr = (a[0] as i32 - e[0] as i32).abs();
+                let dg = (a[1] as i32 - e[1] as i32).abs();
+                let db = (a[2] as i32 - e[2] as i32).abs();
+                let md = dr.max(dg).max(db);
+                let ok = if md <= cfg.tolerance as i32 { "OK" } else { "MISS" };
+                parts.push(format!(
+                    "p{}({},{})=#{:02X}{:02X}{:02X}/exp#{:02X}{:02X}{:02X}(diff={} {})",
+                    idx + 1,
+                    p.x,
+                    p.y,
+                    a[0],
+                    a[1],
+                    a[2],
+                    e[0],
+                    e[1],
+                    e[2],
+                    md,
+                    ok
+                ));
+            } else {
+                parts.push(format!("p{}({},{})=OOB", idx + 1, p.x, p.y));
+            }
+        }
+        format!("tol={} [{}]", cfg.tolerance, parts.join(" | "))
+    };
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let cfg = bot.screen_cfg.clone();
+
+    // STEP 1: Verify MainScreen
+    let before = grab(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let step_before = crate::screen::detect_screen(&analyzer, &before, &cfg);
+    let is_main = crate::screen::is_main_screen(&analyzer, &before, &cfg);
+    let main_kind = if is_main {
+        crate::screen::detect_main_kind(&analyzer, &before, &cfg)
+    } else {
+        crate::screen::MainKind::Unknown
+    };
+    let is_bm_before = crate::screen::is_builder_menu(&analyzer, &before, &cfg);
+    let is_rh_bb_before = crate::screen::is_return_home_bb(&analyzer, &before, &cfg);
+
+    if !is_main || !matches!(main_kind, crate::screen::MainKind::Normal | crate::screen::MainKind::Builder) {
+        let _ = before.save(dbg_dir.join("bm_flow_fail_not_main.png"));
+        let px_info = fmt_bm_pixels(&before, &cfg);
+        let msg = format!(
+            "FAIL [Step 1 MainScreen] | step={:?} is_main={} kind={:?} is_bm={} is_rh_bb={} | {} | saved Logs/upgrade_crops/bm_flow_fail_not_main.png",
+            step_before, is_main, main_kind, is_bm_before, is_rh_bb_before, px_info
+        );
+        tracing::warn!("VisionTester BuilderMenuFlow: {}", msg);
+        return Ok(msg);
+    }
+
+    // STEP 2: Read shared builder button pixel & tap random inside shared rectangle (HV & BB)
+    let mode = if main_kind == crate::screen::MainKind::Builder { "BB" } else { "HV" };
+    let roi = &bot.auto_upgrade_roi;
+    let btn_px = roi.builder_btn_pixel;
+    let btn_exp = roi.builder_btn_orange;
+    let btn_rect = roi.builder_btn_rect;
+    let (tap_x, tap_y) = (btn_rect.0, btn_rect.1);
+
+    let (bx, by) = (btn_px.0.max(0) as u32, btn_px.1.max(0) as u32);
+    let (btn_hex, btn_diff) = if bx < before.width() && by < before.height() {
+        let a = before.get_pixel(bx, by).0;
+        let dr = (a[0] as i32 - btn_exp.0 as i32).abs();
+        let dg = (a[1] as i32 - btn_exp.1 as i32).abs();
+        let db = (a[2] as i32 - btn_exp.2 as i32).abs();
+        (format!("#{:02X}{:02X}{:02X}", a[0], a[1], a[2]), dr.max(dg).max(db))
+    } else {
+        ("OOB".to_string(), 999)
+    };
+    let btn_ok = btn_diff <= 35;
+
+    tracing::info!(
+        "VisionTester BuilderMenuFlow [{}]: Step 1 OK (MainScreen/{:?}) -> Step 2 tap random rect {:?} | btn({},{})={} exp#{:02X}{:02X}{:02X} diff={} ok={}",
+        mode, main_kind, btn_rect, bx, by, btn_hex, btn_exp.0, btn_exp.1, btn_exp.2, btn_diff, btn_ok
+    );
+    crate::helpers::click::tap_rect_random(&*bot.emulator, btn_rect).await?;
+
+    // STEP 3: Poll is_builder_menu & detect_screen up to 2500ms
+    let started = Instant::now();
+    let timeout = Duration::from_millis(2500);
+    let mut polls = 0u32;
+    let (last_img, last_step, last_bm, last_main, last_rh_bb) = loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        polls += 1;
+        let img = grab(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let step = crate::screen::detect_screen(&analyzer, &img, &cfg);
+        let bm = crate::screen::is_builder_menu(&analyzer, &img, &cfg);
+        let main = crate::screen::is_main_screen(&analyzer, &img, &cfg);
+        let rh_bb = crate::screen::is_return_home_bb(&analyzer, &img, &cfg);
+
+        if bm {
+            let elapsed = started.elapsed().as_millis();
+            let px_info = fmt_bm_pixels(&img, &cfg);
+            if step == crate::screen::ScreenStep::BuilderMenu {
+                let _ = img.save(dbg_dir.join("bm_flow_open_ok.png"));
+                let msg = format!(
+                    "PASS [{}] | {}ms ({} polls) | tap({},{}) btn={} (ok={}) | step=BuilderMenu is_bm=true | {} | left open | saved Logs/upgrade_crops/bm_flow_open_ok.png",
+                    mode, elapsed, polls, tap_x, tap_y, btn_hex, btn_ok, px_info
+                );
+                tracing::info!("VisionTester BuilderMenuFlow: {}", msg);
+                return Ok(msg);
+            } else {
+                let _ = img.save(dbg_dir.join("bm_flow_shadowed.png"));
+                let msg = format!(
+                    "SHADOWED [{}] | {}ms ({} polls) | is_bm=true TAPI detect_screen={:?} | is_main={} is_rh_bb={} | tap({},{}) btn={} | {} | saved Logs/upgrade_crops/bm_flow_shadowed.png",
+                    mode, elapsed, polls, step, main, rh_bb, tap_x, tap_y, btn_hex, px_info
+                );
+                tracing::warn!("VisionTester BuilderMenuFlow: {}", msg);
+                return Ok(msg);
+            }
+        }
+
+        if started.elapsed() >= timeout {
+            break (img, step, bm, main, rh_bb);
+        }
+    };
+
+    let _ = last_img.save(dbg_dir.join("bm_flow_open_fail.png"));
+    let px_info = fmt_bm_pixels(&last_img, &cfg);
+    let msg = format!(
+        "FAIL [{}] [Step 3 is_builder_menu] | {}ms ({} polls) | tap({},{}) btn={} (diff={}, ok={}) | step={:?} is_bm={} is_main={} is_rh_bb={} | {} | saved Logs/upgrade_crops/bm_flow_open_fail.png",
+        mode,
+        started.elapsed().as_millis(),
+        polls,
+        tap_x,
+        tap_y,
+        btn_hex,
+        btn_diff,
+        btn_ok,
+        last_step,
+        last_bm,
+        last_main,
+        last_rh_bb,
+        px_info
+    );
+    tracing::warn!("VisionTester BuilderMenuFlow: {}", msg);
+    Ok(msg)
 }

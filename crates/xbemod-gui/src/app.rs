@@ -4838,6 +4838,25 @@ impl ConfigApp {
                             }
 
                             if ui
+                                .button(format!("{}  Test BuilderMenu Entry (HV/BB)", icons::HAMMER))
+                                .on_hover_text(
+                                    "Tes flow ketat: 1) Wajib MainScreen (auto HV/BB) -> 2) Tap tombol Builder -> 3) Poll is_builder_menu (2.5s) & lapor diff pixel",
+                                )
+                                .clicked()
+                            {
+                                s.spawn_vision_task(
+                                    VisionTarget::Upgrade,
+                                    true,
+                                    false,
+                                    "Testing BuilderMenu Entry Flow (HV/BB)...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_builder_menu_entry_flow(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Upgrade, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
                                 .button(format!("{}  Inspect Drawer Tab & HUD", icons::EYE))
                                 .on_hover_text(
                                     "Deteksi Tab aktif (Buildings/Lab/Blacksmith/PetHouse), stok HUD kiri, progress bar, & kartu di drawer",

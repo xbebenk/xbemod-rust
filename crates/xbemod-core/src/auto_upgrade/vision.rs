@@ -498,92 +498,43 @@ pub fn classify_drawer_header(header_text: &str) -> Option<UpgradeTab> {
     }
 }
 
-/// Deteksi tab mana yang sedang aktif di Builder Menu:
-/// 1) Template matching header (`menu/tab_*.png`)
-/// 2) Fallback OCR header
-/// 3) Fallback kecerahan tab bawah
+/// Deteksi tab mana yang sedang aktif di Builder Menu (murni template matching header
+/// di `roi.drawer_header_title`, tanpa OCR dan tanpa fallback kecerahan tab bawah).
 pub fn detect_active_drawer_tab(
     screen: &Image,
     assets: Option<&AutoUpgradeAssets>,
-    ocr: Option<&SymbolOcr>,
+    _ocr: Option<&SymbolOcr>,
     roi: &AutoUpgradeRoiConfig,
 ) -> Option<UpgradeTab> {
-    if let Some(ocr) = ocr {
-        if let Some(txt) = read_drawer_header_text(screen, ocr, roi) {
-            if let Some(tab) = classify_drawer_header(&txt) {
-                return Some(tab);
-            }
-        }
-    }
-
-    if let Some(assets) = assets {
-        let (hx, hy, hw, hh) = roi.drawer_header_title;
-        if rect_in_bounds(screen, hx, hy, hw, hh) {
-            let region = (hx, hy, hx + hw as i32, hy + hh as i32);
-            let matcher = TemplateMatcher {
-                min_confidence: 0.88,
-                scales: vec![1.0],
-                ..Default::default()
-            };
-            let candidates: [(UpgradeTab, Option<&Template>); 4] = [
-                (UpgradeTab::Buildings, assets.tab_buildings.as_ref()),
-                (UpgradeTab::Laboratory, assets.tab_lab.as_ref()),
-                (UpgradeTab::Blacksmith, assets.tab_blacksmith.as_ref()),
-                (UpgradeTab::PetHouse, assets.tab_pet_house.as_ref()),
-            ];
-            let mut best: Option<(UpgradeTab, f32)> = None;
-            for (tab, opt) in candidates {
-                if let Some(t) = opt {
-                    if let Some(m) = matcher.find_best_region(screen, t, region) {
-                        if best.map_or(true, |(_, c)| m.confidence > c) {
-                            best = Some((tab, m.confidence));
-                        }
-                    }
-                }
-            }
-            if let Some((tab, _)) = best {
-                return Some(tab);
-            }
-        }
-    }
-    let y = roi.tab_active_check_y;
-    if y < 0 || (y as u32) >= screen.height() {
+    let assets = assets?;
+    let (hx, hy, hw, hh) = roi.drawer_header_title;
+    if !rect_in_bounds(screen, hx, hy, hw, hh) {
         return None;
     }
-    let tabs = [
-        (UpgradeTab::Buildings, roi.tab_buildings.0),
-        (UpgradeTab::Laboratory, roi.tab_lab.0),
-        (UpgradeTab::Blacksmith, roi.tab_blacksmith.0),
-        (UpgradeTab::PetHouse, roi.tab_pet_house.0),
+    let region = (hx, hy, hx + hw as i32, hy + hh as i32);
+    let matcher = TemplateMatcher {
+        min_confidence: 0.85,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let candidates: [(UpgradeTab, Option<&Template>); 4] = [
+        (UpgradeTab::Buildings, assets.tab_buildings.as_ref()),
+        (UpgradeTab::Laboratory, assets.tab_lab.as_ref()),
+        (UpgradeTab::Blacksmith, assets.tab_blacksmith.as_ref()),
+        (UpgradeTab::PetHouse, assets.tab_pet_house.as_ref()),
     ];
-    let mut scores: Vec<(UpgradeTab, u32)> = Vec::with_capacity(4);
-    for (tab, cx) in tabs {
-        let mut sum = 0u32;
-        let mut cnt = 0u32;
-        for dy in -2..=2 {
-            for dx in -12..=12 {
-                let px = cx + dx;
-                let py = y + dy;
-                if px >= 0 && py >= 0 && (px as u32) < screen.width() && (py as u32) < screen.height() {
-                    let p = screen.get_pixel(px as u32, py as u32);
-                    sum += p[0] as u32 + p[1] as u32 + p[2] as u32;
-                    cnt += 1;
+    let mut best: Option<(UpgradeTab, f32)> = None;
+    for (tab, opt) in candidates {
+        if let Some(t) = opt {
+            if let Some(m) = matcher.find_best_region(screen, t, region) {
+                if best.map_or(true, |(_, c)| m.confidence > c) {
+                    best = Some((tab, m.confidence));
                 }
             }
         }
-        scores.push((tab, if cnt > 0 { sum / cnt } else { 0 }));
     }
-    scores.sort_by(|a, b| b.1.cmp(&a.1));
-    let best = scores.first()?;
-    let second = scores.get(1)?;
-    // Tab aktif terang (#63554F -> ~265), tab nonaktif gelap (#2B231E / #4E433D -> < 235)
-    if best.1 >= 230 && best.1 >= second.1 + 12 {
-        Some(best.0)
-    } else {
-        None
-    }
+    best.map(|(tab, _)| tab)
 }
-
 /// Guard Anti-Goblin untuk Lab & Pet House: cek apakah baris teratas punya progress bar hijau aktif.
 pub fn has_active_top_progress_bar(screen: &Image, roi: &AutoUpgradeRoiConfig) -> bool {
     let is_bar_green = |p: &Rgba<u8>| -> bool {

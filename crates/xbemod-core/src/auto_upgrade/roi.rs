@@ -70,7 +70,7 @@ pub struct AutoUpgradeRoiConfig {
     /// Deteksi gem terbuka (x,y) single pixel.
     pub gem_open: (i32, i32),
     /// Tombol Builder utama di main screen (x,y).
-    pub builder_btn: (i32, i32),
+    pub builder_btn_rect: (i32, i32, u32, u32),
     /// Badge Goblin Builder hijau (x,y) single pixel.
     pub goblin_badge: (i32, i32),
     /// Topi Goblin Builder ke-2 oranye (x,y) single pixel.
@@ -120,12 +120,10 @@ pub struct AutoUpgradeRoiConfig {
     /// Region teks waktu pada progress bar upgrade baris ke-1 (x, y, w, h).
     pub least_upgrade_time: (i32, i32, u32, u32),
     /// Koordinat tap 4 tab bawah Builder Menu: Buildings, Lab, Blacksmith, Pet House.
-    pub tab_buildings: (i32, i32),
-    pub tab_lab: (i32, i32),
-    pub tab_blacksmith: (i32, i32),
-    pub tab_pet_house: (i32, i32),
-    /// Y garis pengecekan tab aktif (tab aktif lebih terang & sedikit lebih tinggi).
-    pub tab_active_check_y: i32,
+    pub tab_buildings: (i32, i32, u32, u32),
+    pub tab_lab: (i32, i32, u32, u32),
+    pub tab_blacksmith: (i32, i32, u32, u32),
+    pub tab_pet_house: (i32, i32, u32, u32),
     /// Region judul header tab Builder Menu di atas kanan (x, y, w, h).
     pub drawer_header_title: (i32, i32, u32, u32),
     /// Area daftar kartu/section di dalam Builder Menu (x0, y0, x1, y1).
@@ -155,7 +153,7 @@ impl Default for AutoUpgradeRoiConfig {
         Self {
             builder_btn_pixel: (1046, 646),
             builder_btn_orange: (0xF9, 0xCD, 0x0D, 255),
-            builder_btn: (1046, 660),
+            builder_btn_rect: (960, 640, 100, 100),
             builder_close_pixel: (1054, 42),
             builder_close_red: (0xCF, 0x1B, 0x24, 255),
             corner_search: (1030, 40, 1080, 665),
@@ -194,12 +192,11 @@ impl Default for AutoUpgradeRoiConfig {
             apprentice_confirm_btn: (410, 530, 270, 95),
             list_swipe: (850, 580, 250),
             least_upgrade_time: (990, 70, 30, 25),
-            tab_buildings: (715, 715),
-            tab_lab: (818, 715),
-            tab_blacksmith: (921, 715),
-            tab_pet_house: (1024, 715),
-            tab_active_check_y: 678,
-            drawer_header_title: (715, 14, 320, 42),
+            tab_buildings: (670, 680, 80, 70),
+            tab_lab: (780, 680, 80, 70),
+            tab_blacksmith: (890, 680, 80, 70),
+            tab_pet_house: (990, 680, 80, 70),
+            drawer_header_title: (750, 0, 260, 50),
             drawer_list_bounds: (668, 66, 1072, 664),
             top_progress_bar_region: (668, 74, 24, 8),
             drawer_gold_hud: (442, 24, 180, 19),
