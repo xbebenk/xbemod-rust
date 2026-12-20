@@ -1,52 +1,58 @@
-//! Builder Apprentice handling (porting CheckBuilderApprentice AutoIt).
+//! Builder Apprentice & Lab Assistant handling (shared Helper Hut flow).
 
-use crate::auto_upgrade::models::{AutoUpgradeConfig};
 use crate::auto_upgrade::assets::AutoUpgradeAssets;
+use crate::auto_upgrade::models::AutoUpgradeConfig;
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
-use crate::helpers::click::{tap, tap_rect_random, wait_ms, click_away};
+use crate::helpers::click::{click_away, tap, tap_rect_random, wait_ms};
 use crate::helpers::image_search::{match_in_rect, rect_bounds};
-use crate::helpers::pixels::{check_pixel, grab_screen, wait_for_pixel};use anyhow::Result;
+use crate::helpers::pixels::{check_pixel, grab_screen, wait_for_pixel};
+use anyhow::Result;
 use std::path::Path;
 use xbemod_emulator::EmulatorControl;
 use xbemod_vision::ScreenCapture;
 
-/// Cek & aktifkan Builder Apprentice (porting lengkap CheckBuilderApprentice AutoIt).
-pub async fn check_builder_apprentice(
+/// Flow bersama untuk mengaktifkan Builder Apprentice (tab Buildings) atau Lab Assistant (tab Laboratory).
+async fn check_helper_assign(
+    label: &str,
+    badge_tpl: Option<&xbemod_vision::Template>,
+    badge_rel: &str,
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
     screenshot_path: &Path,
     assets: &AutoUpgradeAssets,
     roi: &AutoUpgradeRoiConfig,
     config: &AutoUpgradeConfig,
-) -> Result<()> {
-    // 1. Cek bar progress hijau (0x6FB131, tol 20)
+) -> Result<bool> {
+    // 1. Cek bar progress hijau (#83CC38, tol 20)
     let screen = grab_screen(emulator, capture, screenshot_path).await?;
     let (px, py, _, _) = roi.apprentice_progress;
     if !check_pixel(&screen, (px, py), roi.apprentice_green, 20) {
         if px >= 0 && py >= 0 && (px as u32) < screen.width() && (py as u32) < screen.height() {
             let p = screen.get_pixel(px as u32, py as u32);
             tracing::info!(
-                "Apprentice progress ({}, {}) bukan hijau 0x6FB131, terbaca #{:02X}{:02X}{:02X}",
-                px, py, p.0[0], p.0[1], p.0[2]
+                "{} progress ({}, {}) bukan hijau #83CC38, terbaca #{:02X}{:02X}{:02X}",
+                label, px, py, p.0[0], p.0[1], p.0[2]
             );
         }
-        return Ok(());
+        return Ok(false);
     }
 
-    // 2. Hanya jalan di TH >= 9
+    // 2. Helper Hut hanya tersedia di TH >= 9
     if config.town_hall_level < 9 {
-        return Ok(());
+        return Ok(false);
     }
 
-    tracing::info!("Checking BuilderApprentice");
+    tracing::info!("Checking {}", label);
 
-    // 3. Cek ikon Builder Apprentice di menu builder
-    let Some(icon_tpl) = &assets.apprentice_badge else {
+    // 3. Cek ikon badge helper di Builder Menu
+    let Some(icon_tpl) = badge_tpl else {
         tracing::warn!(
-            "check_builder_apprentice: {}/dialogs/apprentice_badge.png belum dimuat",
-            assets.base.display()
+            "{}: {}/{} belum dimuat",
+            label,
+            assets.base.display(),
+            badge_rel
         );
-        return Ok(());
+        return Ok(false);
     };
     let Some(icon_match) = match_in_rect(
         &screen,
@@ -54,7 +60,6 @@ pub async fn check_builder_apprentice(
         rect_bounds(roi.apprentice_icon_region),
         0.80,
     ) else {
-        // Hint kalibrasi: cek di seluruh layar dengan threshold lebih longgar
         if let Some(hint) = match_in_rect(
             &screen,
             icon_tpl,
@@ -62,7 +67,8 @@ pub async fn check_builder_apprentice(
             0.50,
         ) {
             tracing::info!(
-                "BuilderApprentice tidak di {:?}, tapi ditemukan di ({}, {}, w={}, h={}) conf={:.2}",
+                "{} tidak di {:?}, tapi ditemukan di ({}, {}, w={}, h={}) conf={:.2}",
+                label,
                 roi.apprentice_icon_region,
                 hint.x,
                 hint.y,
@@ -72,11 +78,12 @@ pub async fn check_builder_apprentice(
             );
         } else {
             tracing::info!(
-                "BuilderApprentice not Available (tidak ketemu di {:?} maupun layar penuh)",
+                "{} not Available (tidak ketemu di {:?} maupun layar penuh)",
+                label,
                 roi.apprentice_icon_region
             );
         }
-        return Ok(());
+        return Ok(false);
     };
 
     // 4. Cek indikator "Available" (kalau template tersedia), lalu klik titik match-nya
@@ -87,7 +94,6 @@ pub async fn check_builder_apprentice(
             rect_bounds(roi.apprentice_available_region),
             0.70,
         ) else {
-            // Hint kalibrasi: cek di seluruh layar dengan threshold lebih longgar
             if let Some(hint) = match_in_rect(
                 &screen,
                 avail_tpl,
@@ -95,7 +101,8 @@ pub async fn check_builder_apprentice(
                 0.50,
             ) {
                 tracing::info!(
-                    "BuilderApprentice tidak di {:?}, tapi ditemukan di ({}, {}, w={}, h={}) conf={:.2}",
+                    "{} Available tidak di {:?}, tapi ditemukan di ({}, {}, w={}, h={}) conf={:.2}",
+                    label,
                     roi.apprentice_available_region,
                     hint.x,
                     hint.y,
@@ -105,11 +112,12 @@ pub async fn check_builder_apprentice(
                 );
             } else {
                 tracing::info!(
-                    "BuilderApprentice not Available (tidak ketemu di {:?} maupun layar penuh)",
+                    "{} not Available (tidak ketemu di {:?} maupun layar penuh)",
+                    label,
                     roi.apprentice_available_region
                 );
             }
-            return Ok(());
+            return Ok(false);
         };
         (
             avail_match.x + avail_match.w as i32 / 2,
@@ -122,11 +130,11 @@ pub async fn check_builder_apprentice(
         )
     };
 
-    tracing::info!("BuilderApprentice Available, tap ({}, {})", click_target.0, click_target.1);
+    tracing::info!("{} Available, tap ({}, {})", label, click_target.0, click_target.1);
     tap(emulator, click_target.0, click_target.1).await?;
     wait_ms(500).await;
 
-    // 5. Tunggu window Builder Apprentice / Helper Hut terbuka (0x635550, tol 10, timeout 2s)
+    // 5. Tunggu window Helper Hut terbuka (#E82125 tombol X, tol 10, timeout 2s)
     let Some(helper_screen) = wait_for_pixel(
         emulator,
         capture,
@@ -143,10 +151,10 @@ pub async fn check_builder_apprentice(
         let (wx, wy) = roi.apprentice_window_pixel;
         let p = s.get_pixel(wx as u32, wy as u32);
         tracing::warn!(
-            "BuilderApprentice window tidak muncul di ({}, {}), terbaca #{:02X}{:02X}{:02X} (cek Logs/debug_helper_hut.png)",
-            wx, wy, p.0[0], p.0[1], p.0[2]
+            "{} window tidak muncul di ({}, {}), terbaca #{:02X}{:02X}{:02X} (cek Logs/debug_helper_hut.png)",
+            label, wx, wy, p.0[0], p.0[1], p.0[2]
         );
-        return Ok(());
+        return Ok(false);
     };
 
     // 6. Cari & klik tombol Assign di Helper Hut
@@ -159,8 +167,8 @@ pub async fn check_builder_apprentice(
         ) {
             tap_rect_random(emulator, (m.x, m.y, m.w, m.h)).await?;
         } else {
-            tracing::debug!("Tombol Assign Apprentice tidak ditemukan di Helper Hut");
-            return Ok(());
+            tracing::debug!("Tombol Assign {} tidak ditemukan di Helper Hut", label);
+            return Ok(false);
         }
     } else {
         tracing::warn!("dialogs/apprentice_assign.png belum dimuat, fallback tap tengah region");
@@ -168,7 +176,7 @@ pub async fn check_builder_apprentice(
     }
     wait_ms(500).await;
 
-    // 7. Tunggu tombol Confirm hijau muncul (0x8BD43A, tol 10, timeout 2s)
+    // 7. Tunggu tombol Confirm hijau muncul (#8BD43A, tol 10, timeout 2s)
     if wait_for_pixel(
         emulator,
         capture,
@@ -181,8 +189,8 @@ pub async fn check_builder_apprentice(
     .await?
     .is_none()
     {
-        tracing::warn!("Popup konfirmasi BuilderApprentice tidak muncul");
-        return Ok(());
+        tracing::warn!("Popup konfirmasi {} tidak muncul", label);
+        return Ok(false);
     }
 
     // 8. Klik Keep Assign -> Confirm -> ClickAway
@@ -195,6 +203,53 @@ pub async fn check_builder_apprentice(
     click_away(emulator, roi.cancel_btn).await?;
     wait_ms(1000).await;
 
-    tracing::info!("SpeedUp Upgrade, activating BuilderApprentice");
+    tracing::info!("SpeedUp Upgrade, activating {}", label);
+    Ok(true)
+}
+
+/// Cek & aktifkan Builder Apprentice di tab Buildings.
+pub async fn check_builder_apprentice(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    assets: &AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+    config: &AutoUpgradeConfig,
+) -> Result<()> {
+    let _ = check_helper_assign(
+        "BuilderApprentice",
+        assets.apprentice_badge.as_ref(),
+        "dialogs/apprentice_badge.png",
+        emulator,
+        capture,
+        screenshot_path,
+        assets,
+        roi,
+        config,
+    )
+    .await?;
     Ok(())
+}
+
+/// Cek & aktifkan Lab Assistant di tab Laboratory (saat ada riset aktif).
+pub async fn check_lab_assistant(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    assets: &AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+    config: &AutoUpgradeConfig,
+) -> Result<bool> {
+    check_helper_assign(
+        "LabAssistant",
+        assets.lab_assistant_badge.as_ref(),
+        "dialogs/lab_assistant_badge.png",
+        emulator,
+        capture,
+        screenshot_path,
+        assets,
+        roi,
+        config,
+    )
+    .await
 }

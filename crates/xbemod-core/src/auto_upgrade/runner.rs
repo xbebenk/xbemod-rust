@@ -5,7 +5,7 @@ use crate::auto_upgrade::actions::{
     find_th_in_upgrade_progress, is_goblin_builder, is_least_upgrade_time_over_one_day,
     is_second_goblin_hat, open_main_builder, refresh_village_report, switch_builder_tab,
 };
-use crate::auto_upgrade::apprentice::check_builder_apprentice;
+use crate::auto_upgrade::apprentice::{check_builder_apprentice, check_lab_assistant};
 use crate::auto_upgrade::models::{
     AutoUpgradeConfig, ResourceType, UpgradeCandidate, UpgradeCategory, UpgradeScore, UpgradeTab,
 };
@@ -793,6 +793,17 @@ async fn run_drawer_single_tab(
     {
         let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         if has_active_top_progress_bar(&screen, &bot.auto_upgrade_roi) {
+            if tab == UpgradeTab::Laboratory {
+                let _ = check_lab_assistant(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                    &bot.auto_upgrade_assets,
+                    &bot.auto_upgrade_roi,
+                    config,
+                )
+                .await?;
+            }
             tracing::info!(
                 "[{:?}] Progress bar aktif terdeteksi di baris atas (anti-Goblin guard), skip",
                 tab
