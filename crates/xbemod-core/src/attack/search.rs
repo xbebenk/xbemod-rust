@@ -775,11 +775,16 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
     let mut last_end_tap: Option<tokio::time::Instant> = None;
     let mut report_loot = ReturnHomeReportLoot::default();
     let mut read_done = false;
+    let mut tapped_return_home = false;
 
     loop {
         deadline += check_control().await?;
         let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let step = detect_screen_in_context(&analyzer, &img, &bot.screen_cfg, ScreenContext::Attack);
+        let step = if tapped_return_home {
+            detect_screen(&analyzer, &img, &bot.screen_cfg)
+        } else {
+            detect_screen_in_context(&analyzer, &img, &bot.screen_cfg, ScreenContext::Attack)
+        };
 
         match step {
             ScreenStep::MainScreen => return Ok(report_loot),
@@ -814,6 +819,7 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                     read_done = true;
                 }
                 dismiss_screen_step(&*bot.emulator, step, &bot.screen_cfg).await?;
+                tapped_return_home = true;
                 deadline += Duration::from_secs(5);
             }
             ScreenStep::AttackPage => {
@@ -843,7 +849,14 @@ pub async fn end_battle_and_return_home_with_report(bot: &mut Bot) -> Result<Ret
                 continue;
             }
             other => {
-                dismiss_screen_step_with_image(&*bot.emulator, other, Some(&img), &bot.screen_cfg)
+                let resolved = if other == ScreenStep::Unknown
+                    && crate::screen::is_star_bonus_page(&analyzer, &img, &bot.screen_cfg)
+                {
+                    ScreenStep::StarBonusPage
+                } else {
+                    other
+                };
+                dismiss_screen_step_with_image(&*bot.emulator, resolved, Some(&img), &bot.screen_cfg)
                     .await?;
             }
         }
