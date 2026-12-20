@@ -1056,7 +1056,7 @@ impl Bot {
                     last_collect: self.last_collect,
                     last_gembox_check: self.last_gembox_check,
                     last_achievements_check: self.last_achievements_check,
-            last_free_magic_check: self.last_free_magic_check,
+                    last_free_magic_check: self.last_free_magic_check,
                     last_upgrade_check: self.last_upgrade_check,
                     last_request: self.last_request,
                     last_donate: self.last_donate,

@@ -6,7 +6,6 @@ members = [
     "crates/xbemod-emulator",
     "crates/xbemod-core",
     "crates/xbemod-gui",
-    "crates/xbemod-ipc",
     "crates/xbemod",
     "xtask",
     "tools/ocr-symbol-converter",

@@ -1,4 +1,4 @@
-//! MuMu-first emulator control via ADB + shared folder + DXGI/WinAPI.
+//! MuMu 12 & BlueStacks 5 emulator control via ADB, minitouch, shared folder, and WinAPI.
 //!
 //! Provides a unified EmulatorControl trait with MuMu-specific implementations,
 //! plus instance detection, launch, ADB connect, and shared-folder checks.

@@ -1,7 +1,6 @@
 //! Centralized 1080x760 coordinates, OCR regions, and drop lines for Attack & Search.
 //!
-//! All values below are initial 1080x760 placeholders designed to be calibrated
-//! against real screenshots using Vision Tester / CLI helpers.
+//! Calibrated for 1080x760 @ 160 dpi; inspect/verify with Vision Tester or CLI helpers.
 
 use crate::helpers::image_search::{Rect, RectBounds};
 use crate::screen::PixelPoint;
@@ -21,7 +20,7 @@ pub struct DropEdge {
 /// Centralized coordinates & tuning parameters for Search, Loot OCR, AttackBar, and SmartFarm.
 #[derive(Debug, Clone)]
 pub struct AttackRoiConfig {
-    // --- Navigation buttons (1080x760 placeholders -> calibrate!) ---
+    // --- Navigation buttons (1080x760) ---
     /// "Attack!" button on bottom-left of MainScreen.
     pub main_attack_btn: Rect,
     /// "Find a Match" button inside MultiplayerWindow.
@@ -109,7 +108,7 @@ pub struct AttackRoiConfig {
     /// Outward offset (px) from diamond edge to deploy line (~15px ≈ 1 tile on 1080x760).
     pub tile_px: i32,
 
-    // --- Live Battle EBO sensors (1080x760 placeholders -> calibrate!) ---
+    // --- Live Battle EBO sensors (1080x760) ---
     /// Overall destruction percentage OCR region on AttackPage ((0,0,0,0) = disabled).
     pub damage_pct: OcrRegion,
     /// Font name loaded in `SymbolOcr` for reading destruction percentage.
@@ -159,7 +158,6 @@ impl Default for AttackRoiConfig {
             next_btn: (895, 545, 170, 70),
             surrender_ok_btn: (580, 450, 170, 70),
 
-            // TODO: calibrate loot OCR regions (x, y, w, h) on AttackPage 1080x760
             enemy_gold: (54, 81, 166, 16),
             enemy_elixir: (54, 117, 166, 16),
             enemy_dark: (54, 155, 105, 16),
@@ -168,7 +166,6 @@ impl Default for AttackRoiConfig {
             loot_font: "coc-loot".to_string(),
             loot_invert: false,
 
-            // TODO: calibrate AttackBar ROI & drop edges for 1080x760
             attack_bar_templates_dir: PathBuf::from("assets/templates/attack_bar"),
             bar_region: (0, 660, 1080, 745),
             slot_tap_y: 685,
@@ -229,14 +226,12 @@ impl Default for AttackRoiConfig {
                 PixelPoint::rgb(893, 128, 0x27, 0x0D, 0x33), // 893,128, 270D33
             ],
 
-            // TODO: calibrate ReturnHome Gain OCR regions (x, y, w, h) on ReturnHome / ReturnHomeLose 1080x760
             gain_gold: (394, 333, 175, 35),
             gain_elixir: (394, 385, 175, 35),
             gain_dark: (465, 436, 100, 35),
             gain_font: "coc-wingain".to_string(),
             gain_invert: false,
 
-            // TODO: calibrate Win Bonus OCR regions (x, y, w, h) on ReturnHome Victory 1080x760
             win_bonus_gold: (820, 375, 105, 22),
             win_bonus_elixir: (820, 412, 105, 22),
             win_bonus_dark: (845, 450, 77, 22),

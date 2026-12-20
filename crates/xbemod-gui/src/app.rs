@@ -471,7 +471,7 @@ const NAV: &[NavItem] = &[
         section: Some("AUTOMATION"),
         icon: icons::TREE,
         title: "Village",
-        subtitle: "Manual village actions and resource collection helpers",
+        subtitle: "Home Village routines, Magic Items, Achievements, and Builder Base 2.0",
     },
     NavItem {
         section: None,
@@ -501,7 +501,7 @@ const NAV: &[NavItem] = &[
         section: None,
         icon: icons::MONITOR,
         title: "Emulator",
-        subtitle: "MuMu instance controls, display settings, and window visibility",
+        subtitle: "MuMu 12 / BlueStacks 5 instance controls, display settings, and window visibility",
     },
     NavItem {
         section: None,
@@ -2077,12 +2077,8 @@ impl ConfigApp {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "auto".to_string());
             format!("MuMu Shared Folder ({})", custom)
-        } else if bg_mode.eq_ignore_ascii_case("Adb") {
-            "ADB Memory Stream".to_string()
-        } else if bg_mode.eq_ignore_ascii_case("Dxgi") {
-            "DXGI (Coming soon -> ADB)".to_string()
         } else {
-            bg_mode.clone()
+            "ADB Memory Stream".to_string()
         };
 
         let touch_desc = match input_mode {
@@ -2647,6 +2643,60 @@ impl ConfigApp {
                             );
                             ui.end_row();
                         });
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Upcoming Village Tasks")
+                                .size(12.5)
+                                .strong()
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.label(
+                            RichText::new("(Belum berfungsi / Coming soon)")
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.add_enabled_ui(false, |ui| {
+                        s.config.village.daily_bonus = false;
+                        s.config.village.clan_capital_gold = false;
+                        s.config.village.clan_capital_contribute = false;
+                        s.config.village.clear_obstacles = false;
+                        s.config.village.clan_games = false;
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.village.daily_bonus,
+                            "Claim Daily / Season Challenges",
+                        );
+                        ui.add_space(3.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.village.clan_capital_gold,
+                            "Collect Clan Capital Forge Gold",
+                        );
+                        ui.add_space(3.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.village.clan_capital_contribute,
+                            "Contribute Clan Capital Gold",
+                        );
+                        ui.add_space(3.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.village.clear_obstacles,
+                            "Clear Village Obstacles (Trees / Bushes)",
+                        );
+                        ui.add_space(3.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.village.clan_games,
+                            "Clan Games Automation",
+                        );
+                    });
                 });
             },
         );
@@ -6062,7 +6112,7 @@ impl ConfigApp {
                         |_s, ui| {
                             ui.label(
                                 RichText::new(
-                                    "Fast Rust-based Clash of Clans automation for BlueStacks 5 & MuMu 12 (1080x760), built with minitouch injection, shared-folder capture, RegionCache template matching, and symbol OCR."
+                                    "Fast Rust-based Clash of Clans automation for MuMu Player 12 & BlueStacks 5 (1080x760 @ 160 dpi), built with minitouch injection, ADB memory stream capture, 2D-NMS RegionCache template matching, and symbol OCR."
                                 )
                                 .size(12.5)
                                 .color(TEXT_SECONDARY),
@@ -6071,11 +6121,11 @@ impl ConfigApp {
                             ui.label(RichText::new("What Works Now").size(13.5).strong().color(SUCCESS));
                             ui.add_space(4.0);
                             for (title, desc) in [
-                                ("SmartFarm & Spells", "Collector/Storage/TH side scoring, tank-first waves, tactical heroes (King/Queen funnel, Duke solo, Champion cleanup), EQ/AD zap, mid-battle Freeze (TH12+/Eagle/Monolith/Inferno), Rage/Heal/Jump/Poison, and 46-49% rescue zap."),
-                                ("CSV Attack Scripts", "Custom scripted deployments with battle EBO monitoring."),
-                                ("Auto-Upgrade", "Buildings, Heroes, Walls, Laboratory, Blacksmith (Ore-aware), Pet House, Builder Potion, Builder Apprentice, and Goblin Guard."),
-                                ("Village & Clan", "Auto zoom-out & center across 58 sceneries, collector harvest, Clan Chat Request & Donate, and 1-16 account rotation with per-account TH tracking."),
-                                ("Vision Tester & Reports", "Live capture/OCR/SmartFarm diagnostics, session loot report, system tray, and Discord/webhook alerts."),
+                                ("SmartFarm, CSV & Spells", "Collector/Storage/TH quadrant scoring, tank-first waves, tactical heroes, pre-troop EQ/AD zap, mid-battle Freeze/Rage/Heal/Jump/Poison, 46-49% rescue zap, CSV scripts, and full EBO + ReturnHome loot/bonus OCR."),
+                                ("Auto-Upgrade", "Buildings, Heroes, Walls, Laboratory, Blacksmith (Ore-aware), Pet House, Builder Potion, Builder Apprentice, and Goblin Builder guard."),
+                                ("Village & Builder Base 2.0", "Auto zoom-out & center across 95 sceneries (94 calibrated), collector harvest, Gembox auto-remove, Profile Achievements claim, expiring Free Magic Items auto-use, plus BB collect/Clock Tower/Master Builder/Star Lab/2-star attack."),
+                                ("Clan & Multi-Account", "Clan Chat Request & Donate, 1-16 Supercell ID rotation with per-account TH persistence, OS multi-instance locks, per-profile Logs/, and auto-rename MuMu/BS5 instances."),
+                                ("GUI, Tray & Discord Notify", "Live preview, Attack Report, Vision Tester, system tray, and Discord webhook alerts with AttackLoot ReturnHome screenshots."),
                             ] {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(icons::CHECK_CIRCLE).size(13.0).color(SUCCESS));
@@ -6094,9 +6144,9 @@ impl ConfigApp {
                         Some("Planned improvements for upcoming updates"),
                         |_s, ui| {
                             for item in [
-                                "Broader SmartFarm collector/storage & heavy-defense templates (Scattershot, Spell Tower, mid-TH levels).",
-                                "Expanded Builder Base & Clan Capital automation routines.",
-                                "Pre-built Windows release binaries & optional in-app update notice.",
+                                "Village chores: Daily/Season Challenges, Clan Capital Forge & Contribute, Clear Obstacles, and Clan Games.",
+                                "Dead Base detection, Book of Heroes automation, Saved Army training, and Request troop editor.",
+                                "Broader SmartFarm/Spells templates (Scattershot, Spell Tower, mid-TH levels) and remaining scenery calibration (AQ).",
                             ] {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new("•").size(13.0).strong().color(ACCENT_HOVER));

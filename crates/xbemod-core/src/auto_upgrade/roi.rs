@@ -33,7 +33,7 @@ impl Default for ResourceCostOcrConfig {
 }
 
 /// ROI terpusat (1080x760) untuk auto-upgrade.
-/// SEMUA KOORDINAT PLACEHOLDER — PERLU KALIBRASI MANUAL.
+/// Centralized 1080x760 ROIs and pixel anchors for Auto-Upgrade (Buildings, Lab, Blacksmith, Pet House, Builder Potion, Apprentice).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutoUpgradeRoiConfig {
     /// Pixel cek warna oranye tombol Builder di main screen (x, y).

@@ -403,8 +403,8 @@ impl Default for CoCScreenConfig {
 
             chat_tab_open: (45, 315, 25, 50),
             chat_new_badge: [
-                PixelPoint::rgb(96, 356, 0xC9, 0x19, 0x36), // TODO: red badge center pixel on chat tab C91936
-                PixelPoint::rgb(96, 338, 0xFF, 0x66, 0x80), // TODO: 2nd red badge pixel on chat tab FF6680
+                PixelPoint::rgb(96, 356, 0xC9, 0x19, 0x36), // red badge center pixel on chat tab #C91936
+                PixelPoint::rgb(96, 338, 0xFF, 0x66, 0x80), // 2nd red badge pixel on chat tab #FF6680
             ],
 
             chat_drawer: [

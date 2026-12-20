@@ -20,7 +20,7 @@ pub struct BotConfig {
     pub upgrade: UpgradeConfig,
     /// Clan castle donation / request rules.
     pub donate: DonateConfig,
-    /// Notification channels (deferred post-v1).
+    /// Discord webhook notifications (events, alerts, and AttackLoot screenshots).
     pub notify: NotifyConfig,
     /// Village routine tasks and loop intervals.
     pub village: VillageTasksConfig,
@@ -58,7 +58,7 @@ pub struct GeneralConfig {
     pub instance: String,
     /// UI language code.
     pub language: String,
-    /// Screen capture backend: "SharedFolder", "Dxgi", or "Adb".
+    /// Screen capture backend: "Adb" (memory stream, default) or "SharedFolder".
     pub background_mode: String,
     /// Path to MuMu shared folder (only used for SharedFolder mode).
     pub shared_folder_path: Option<PathBuf>,
@@ -714,7 +714,7 @@ impl Default for VillageTasksConfig {
     }
 }
 
-/// Scheduled Builder Base tasks (Clock Tower boost moves to Builder Base tab later).
+/// Builder Base Clock Tower boost schedule (configured in the Builder Base card on the Village tab).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SchedulerConfig {

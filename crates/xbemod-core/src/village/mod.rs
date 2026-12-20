@@ -246,7 +246,7 @@ const ACCOUNT_MAX: u32 = 16;
 const WAIT_PIXEL_TIMEOUT: Duration = Duration::from_secs(8);
 const POST_SWITCH_WAIT: Duration = Duration::from_secs(10);
 
-// TODO: pastikan koordinat pixel #F2F2F2 ini sesuai di resolusi 1080x760.
+// Pixel #F2F2F2 verifying the Supercell ID account list is scrolled to the top (1080x760).
 const PIXEL_ACCOUNT_LIST_TOP: (u32, u32) = (885, 363);
 const COLOR_ACCOUNT_LIST_TOP: [u8; 3] = [0xF2, 0xF2, 0xF2];
 const ACCOUNT_LIST_TOP_TOLERANCE: u8 = 10;

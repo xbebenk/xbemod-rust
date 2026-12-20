@@ -1,4 +1,4 @@
-//! Builder Base routine: boat switch (Main <-> Builder Base), collect, upgrade, and attack stub.
+//! Builder Base 2.0 routine: boat switch (Main <-> Builder Base), collect, upgrade, and 2-star attack.
 
 pub mod attack;
 pub mod collect;
@@ -447,7 +447,7 @@ pub fn should_run_builderbase(bot: &Bot) -> bool {
 
 /// Minimal Builder Base routine:
 /// 1) Switch to Builder Base via Boat (responsive wait + retry)
-/// 2) Converge BB camera (`BL`/`BH`), Collect (Gold/Elixir/Gems/Elixir Cart/Clock Tower), Upgrade (Master Builder + Star Lab), Attack (stub)
+/// 2) Converge BB camera (`BL`/`BH`), Collect (Gold/Elixir/Gems/Elixir Cart/Clock Tower), Upgrade (Master Builder + Star Lab), Attack (2-star + surrender)
 /// 3) Always return to Main Village via Boat before exiting.
 pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
     if !should_run_builderbase(bot) {

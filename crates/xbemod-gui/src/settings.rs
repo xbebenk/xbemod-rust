@@ -988,12 +988,8 @@ impl ConfigApp {
             Some("Frame capture & input injection"),
             |s, ui| {
                 let capture_display = |mode: &str| -> &'static str {
-                    if mode.eq_ignore_ascii_case("Adb") {
-                        "ADB Memory Stream (Default)"
-                    } else if mode.eq_ignore_ascii_case("SharedFolder") {
-                        "MuMu Shared Folder (File)"
-                    } else if mode.eq_ignore_ascii_case("Dxgi") {
-                        "DXGI (Not ready -> ADB)"
+                    if mode.eq_ignore_ascii_case("SharedFolder") {
+                        "Shared Folder (File)"
                     } else {
                         "ADB Memory Stream (Default)"
                     }
@@ -1015,14 +1011,7 @@ impl ConfigApp {
                                 ui.selectable_value(
                                     &mut s.config.general.background_mode,
                                     "SharedFolder".to_string(),
-                                    "MuMu Shared Folder (File)",
-                                );
-                                ui.add_enabled(
-                                    false,
-                                    egui::SelectableLabel::new(
-                                        false,
-                                        "DXGI Desktop Capture (Coming soon)",
-                                    ),
+                                    "Shared Folder (File)",
                                 );
                             });
                         ui.end_row();
@@ -1055,11 +1044,9 @@ impl ConfigApp {
                     .background_mode
                     .eq_ignore_ascii_case("SharedFolder");
                 let cap_hint = if is_shared {
-                    "Emulator writes screenshot.png into the MuMu shared folder for bot reading."
-                } else if s.config.general.background_mode.eq_ignore_ascii_case("Dxgi") {
-                    "DXGI capture is not implemented yet; runtime falls back to ADB Memory Stream."
+                    "Emulator writes screenshot.png into the emulator shared folder for bot reading."
                 } else {
-                    "Streams frames directly into RAM via ADB (no disk writes)."
+                    "Streams frames directly into RAM via ADB (no disk writes, recommended)."
                 };
                 ui.label(RichText::new(cap_hint).size(11.5).color(TEXT_MUTED));
 
@@ -1554,13 +1541,24 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(6.0);
 
-                widgets::toggle_switch(
-                    ui,
-                    &mut s.config.attack.use_saved_army,
-                    "Use Saved Army (placeholder)",
-                );
-                ui.add_space(6.0);
-                ui.add_enabled_ui(s.config.attack.use_saved_army, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Saved Army Training")
+                            .size(12.5)
+                            .strong()
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.label(RichText::new("(Belum siap / Coming soon)").small().color(TEXT_MUTED));
+                });
+                ui.add_space(4.0);
+                ui.add_enabled_ui(false, |ui| {
+                    s.config.attack.use_saved_army = false;
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.attack.use_saved_army,
+                        "Use Saved Army",
+                    );
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Army Slot:").color(TEXT_SECONDARY));
                         egui::ComboBox::from_id_source("saved_army_slot")
@@ -1750,7 +1748,7 @@ impl ConfigApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Note: Loot 0 & No Loot Change work immediately. Stars, %, and Storage Full activate once calibrated in roi.rs.",
+                            "All EBO options (0/0/0 Loot, No Loot Change, 1/2 Stars, Damage %, and Own Storage Full) are calibrated for 1080x760.",
                         )
                         .size(11.5)
                         .italics()
@@ -1973,7 +1971,7 @@ impl ConfigApp {
             widgets::toggle_switch(
                 ui,
                 &mut s.config.advanced.debug_images,
-                "Save debug screenshots (Temp/Debug)",
+                "Save debug screenshots (Profiles/<profile>/Logs/)"
             );
             ui.add_space(4.0);
             widgets::toggle_switch(ui, &mut s.config.advanced.headless, "Hide emulator when bot start");

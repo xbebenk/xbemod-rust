@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-rel-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-rel-
+
+      - name: Verify Cargo.toml version matches tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $tagVer = $tag.TrimStart("v")
+          $cargoToml = Get-Content -Raw -Path "Cargo.toml"
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $pkgVer = $Matches[1]
+            if ($pkgVer -ne $tagVer) {
+              Write-Warning "Cargo.toml version ($pkgVer) does not match git tag ($tag). Remember to bump Cargo.toml before tagging!"
+            } else {
+              Write-Host "Version verified: $pkgVer"
+            }
+          }
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Build standalone release binary
+        run: cargo build --release
+
+      - name: Package release artifacts
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $dist = "dist"
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+
+          Copy-Item "target\release\xbemod.exe" "$dist\xbemod.exe"
+
+          $stage = "$dist\xbemod-$tag-windows-x86_64"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "target\release\xbemod.exe" "$stage\xbemod.exe"
+          Copy-Item "README.md" "$stage\README.md"
+          Copy-Item "GUIDE.md" "$stage\GUIDE.md"
+          if (Test-Path "LICENSE") { Copy-Item "LICENSE" "$stage\LICENSE" }
+
+          $zipPath = "$dist\xbemod-$tag-windows-x86_64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+          Remove-Item -Path $stage -Recurse -Force
+
+          $exeHash = (Get-FileHash "$dist\xbemod.exe" -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$exeHash  xbemod.exe"
+            "$zipHash  xbemod-$tag-windows-x86_64.zip"
+          ) | Set-Content -Path "$dist\SHA256SUMS.txt" -Encoding ASCII
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag `
+            "dist\xbemod.exe" `
+            "dist\xbemod-$tag-windows-x86_64.zip" `
+            "dist\SHA256SUMS.txt" `
+            --title "xbeMod $tag" `
+            --generate-notes

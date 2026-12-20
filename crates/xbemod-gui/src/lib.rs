@@ -1,7 +1,7 @@
-//! egui config UI - headless by default, opens on demand.
+//! egui desktop studio UI for configuring, monitoring, and testing xbeMod.
 //!
-//! Tabs mirror the AutoIt GUI: General, Attack, Search, Upgrade, Donate,
-//! Notify, Scheduler, Advanced, Profiles, Logs.
+//! Tabs: Dashboard, Logs, Attack Report, Vision Tester, Village, Attack & Search,
+//! Upgrades, Donate, General & Accounts, Emulator, Notify & Advanced, About.
 
 pub mod app;
 pub mod settings;
