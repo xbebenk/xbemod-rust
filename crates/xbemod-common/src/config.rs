@@ -670,8 +670,14 @@ pub struct VillageTasksConfig {
     pub clan_capital_gold: bool,
     /// Contribute collected Capital Gold in Clan Capital upgrades.
     pub clan_capital_contribute: bool,
-    /// Remove removable village obstacles (trees/bushes/gem box).
+    /// Remove removable normal village obstacles (trees/bushes/mushrooms/trunks).
     pub clear_obstacles: bool,
+    /// Remove seasonal/event village obstacles (`obstacles/event/`).
+    #[serde(default)]
+    pub clear_obstacles_event: bool,
+    /// Remove stone/rock village obstacles (`obstacles/stone/`, default disabled).
+    #[serde(default)]
+    pub clear_obstacles_stone: bool,
     /// Participate in / claim Clan Games when active.
     pub clan_games: bool,
     /// Enable Builder Base routine (switch via boat, collect, clock tower, etc.).
@@ -703,6 +709,8 @@ impl Default for VillageTasksConfig {
             clan_capital_gold: false,
             clan_capital_contribute: false,
             clear_obstacles: false,
+            clear_obstacles_event: false,
+            clear_obstacles_stone: false,
             clan_games: false,
             builder_base_enabled: false,
             builder_base_collect: true,

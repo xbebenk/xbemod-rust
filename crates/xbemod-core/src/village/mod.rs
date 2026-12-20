@@ -11,11 +11,13 @@ use std::path::Path;
 use std::time::Duration;
 use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
 pub mod achievements;
+pub mod clan_capital;
 pub mod free_magic_items;
 pub mod gembox;
 pub mod report;
 pub mod size;
 pub mod objects;
+pub mod obstacles;
 pub mod scenery;
 pub mod townhall;
 pub mod view;
@@ -228,9 +230,9 @@ pub async fn donate_cc(bot: &mut Bot) -> Result<()> {
     Ok(())
 }
 
-/// Manage obstacles (remove trees/rocks).
-pub async fn clear_obstacles(_bot: &mut Bot) -> Result<()> {
-    tracing::debug!("Clearing obstacles");
+/// Manage obstacles (remove normal/event/stone obstacles).
+pub async fn clear_obstacles(bot: &mut Bot) -> Result<()> {
+    let _ = obstacles::clear_obstacles(bot).await?;
     Ok(())
 }
 

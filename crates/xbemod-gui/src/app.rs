@@ -377,6 +377,10 @@ pub struct ConfigApp {
     pub vision_village_dry_run: bool,
     pub vision_gembox_margin_x: i32,
     pub vision_gembox_margin_y: i32,
+    pub vision_obs_normal: bool,
+    pub vision_obs_event: bool,
+    pub vision_obs_stone: bool,
+    pub vision_obs_min_conf: f32,
     pub vision_builderbase_status: String,
     pub vision_builderbase_collect_tap: bool,
     pub vision_builderbase_upgrade_dry_run: bool,
@@ -585,6 +589,10 @@ impl ConfigApp {
             vision_village_dry_run: true,
             vision_gembox_margin_x: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_X,
             vision_gembox_margin_y: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_Y,
+            vision_obs_normal: true,
+            vision_obs_event: false,
+            vision_obs_stone: false,
+            vision_obs_min_conf: xbemod_core::village::obstacles::OBSTACLE_MIN_CONF,
             vision_builderbase_status: String::new(),
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,
@@ -2613,6 +2621,35 @@ impl ConfigApp {
                         &mut s.config.village.free_magic_items,
                         "Use Free Magic Items (auto-use + Discord alert if manual)",
                     );
+                    ui.add_space(4.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.clan_capital_gold,
+                        "Collect Clan Capital Forge Gold (auto-collapse news + capacity OCR)",
+                    );
+                    ui.add_space(4.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.clear_obstacles,
+                        "Clear Normal Obstacles (Trees / Bushes / Trunks, Shovel-safe)",
+                    );
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        ui.vertical(|ui| {
+                            widgets::toggle_switch(
+                                ui,
+                                &mut s.config.village.clear_obstacles_event,
+                                "Clear Event Obstacles (seasonal obstacles, Shovel-safe)",
+                            );
+                            ui.add_space(3.0);
+                            widgets::toggle_switch(
+                                ui,
+                                &mut s.config.village.clear_obstacles_stone,
+                                "Clear Stone Obstacles (rocks — default off to keep rare stones)",
+                            );
+                        });
+                    });
                     ui.add_space(10.0);
 
                     egui::Grid::new("village_intervals_grid")
@@ -2663,9 +2700,7 @@ impl ConfigApp {
                     ui.add_space(4.0);
                     ui.add_enabled_ui(false, |ui| {
                         s.config.village.daily_bonus = false;
-                        s.config.village.clan_capital_gold = false;
                         s.config.village.clan_capital_contribute = false;
-                        s.config.village.clear_obstacles = false;
                         s.config.village.clan_games = false;
                         widgets::toggle_switch(
                             ui,
@@ -2675,20 +2710,8 @@ impl ConfigApp {
                         ui.add_space(3.0);
                         widgets::toggle_switch(
                             ui,
-                            &mut s.config.village.clan_capital_gold,
-                            "Collect Clan Capital Forge Gold",
-                        );
-                        ui.add_space(3.0);
-                        widgets::toggle_switch(
-                            ui,
                             &mut s.config.village.clan_capital_contribute,
                             "Contribute Clan Capital Gold",
-                        );
-                        ui.add_space(3.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.village.clear_obstacles,
-                            "Clear Village Obstacles (Trees / Bushes)",
                         );
                         ui.add_space(3.0);
                         widgets::toggle_switch(
@@ -3647,6 +3670,156 @@ impl ConfigApp {
                                 },
                             );
                         }
+                        if ui
+                            .button(format!("{}  Clan Capital Gold", icons::COINS))
+                            .on_hover_text(
+                                "Normal MainScreen -> converge -> collapse_news.png (+1s) -> tap cc_gold.png -> tunggu ForgeWindow (500ms) -> scan cc_gold_collect.png di (100,385,850,60) -> tap rect(x-65,y-10,135,55) (+500ms) -> baca OCR (365,553,200,22) + dump glyph -> click_away (+500ms). Dry-run: skip klik collect.",
+                            )
+                            .clicked()
+                        {
+                            let mode_lbl = if village_dry_run { "dry-run" } else { "live" };
+                            s.add_log(
+                                "INFO",
+                                &format!("VisionTester: running Clan Capital Gold ({})...", mode_lbl),
+                            );
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                true,
+                                false,
+                                "Running Clan Capital Gold...",
+                                move |mut b| async move {
+                                    match xbemod_core::village::clan_capital::collect_clan_capital_gold_with_options(
+                                        &mut b,
+                                        village_dry_run,
+                                        true,
+                                    )
+                                    .await
+                                    {
+                                        Ok((_collected, msg)) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            log: Some(format!(
+                                                "VisionTester [Clan Capital Gold]: {}",
+                                                msg
+                                            )),
+                                            status: msg,
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("clan_capital_gold error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
+                        if ui
+                            .button(format!("{}  Read CC Gold OCR", icons::SCAN))
+                            .on_hover_text(
+                                "Buka popup Forge secara manual lalu klik tombol ini untuk baca OCR kapasitas CC Gold di (365,553,200,22) & dump glyph ke Logs/village_crops/cc_gold_glyphs/.",
+                            )
+                            .clicked()
+                        {
+                            s.add_log("INFO", "VisionTester: reading CC Gold OCR (manual Forge)...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                true,
+                                false,
+                                "Reading CC Gold OCR...",
+                                move |mut b| async move {
+                                    match xbemod_core::village::clan_capital::test_read_cc_gold_ocr_manual(&mut b).await {
+                                        Ok(msg) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            log: Some(format!("VisionTester [CC Gold OCR]: {}", msg)),
+                                            status: msg,
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("cc_gold_ocr error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let obs_normal = s.vision_obs_normal;
+                        let obs_event = s.vision_obs_event;
+                        let obs_stone = s.vision_obs_stone;
+                        let obs_mx = s.vision_gembox_margin_x;
+                        let obs_my = s.vision_gembox_margin_y;
+                        let obs_conf = s.vision_obs_min_conf;
+                        if ui
+                            .button(format!("{}  Clear Obstacles", icons::TREE))
+                            .on_hover_text(
+                                "Normal MainScreen -> converge -> collect resources -> scan obstacles/{normal,event,stone} di outer diamond +/- (X,Y) -> proteksi Chat/Shop -> cek stash_button dulu (cancel) -> tap elix/gold_remove_obstacles di (350,560,370,100). Dry-run: no tap + simpan Logs/village_crops/obstacles_overlay.png.",
+                            )
+                            .clicked()
+                        {
+                            let mode_lbl = if village_dry_run { "dry-run" } else { "live" };
+                            s.add_log(
+                                "INFO",
+                                &format!(
+                                    "VisionTester: running Clear Obstacles ({}, normal={} event={} stone={}, conf={:.2}, margin={}x{}px)...",
+                                    mode_lbl, obs_normal, obs_event, obs_stone, obs_conf, obs_mx, obs_my
+                                ),
+                            );
+                            let opts = xbemod_core::village::obstacles::ObstacleClearOptions {
+                                clear_normal: obs_normal,
+                                clear_event: obs_event,
+                                clear_stone: obs_stone,
+                                margin_x: obs_mx,
+                                margin_y: obs_my,
+                                min_conf: obs_conf,
+                                dry_run: village_dry_run,
+                                force_overlay: true,
+                            };
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Clear Obstacles...",
+                                move |mut b| async move {
+                                    match xbemod_core::village::obstacles::clear_obstacles_with_options(
+                                        &mut b,
+                                        opts,
+                                    )
+                                    .await
+                                    {
+                                        Ok((_removed, msg)) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            log: Some(format!(
+                                                "VisionTester [Clear Obstacles]: {}",
+                                                msg
+                                            )),
+                                            status: msg,
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("obstacles error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
+                        ui.checkbox(&mut s.vision_obs_normal, "Normal");
+                        ui.checkbox(&mut s.vision_obs_event, "Event");
+                        ui.checkbox(&mut s.vision_obs_stone, "Stone");
+                        ui.label(RichText::new("Conf:").color(TEXT_SECONDARY));
+                        ui.add(
+                            egui::DragValue::new(&mut s.vision_obs_min_conf)
+                                .range(0.70..=0.99)
+                                .speed(0.01)
+                                .fixed_decimals(2),
+                        );
                     });
                     });
                     if !s.vision_status.is_empty() {
@@ -5960,6 +6133,10 @@ mod tests {
             vision_village_dry_run: true,
             vision_gembox_margin_x: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_X,
             vision_gembox_margin_y: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_Y,
+            vision_obs_normal: true,
+            vision_obs_event: false,
+            vision_obs_stone: false,
+            vision_obs_min_conf: xbemod_core::village::obstacles::OBSTACLE_MIN_CONF,
             vision_builderbase_status: String::new(),
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,
@@ -6123,7 +6300,7 @@ impl ConfigApp {
                             for (title, desc) in [
                                 ("SmartFarm, CSV & Spells", "Collector/Storage/TH quadrant scoring, tank-first waves, tactical heroes, pre-troop EQ/AD zap, mid-battle Freeze/Rage/Heal/Jump/Poison, 46-49% rescue zap, CSV scripts, and full EBO + ReturnHome loot/bonus OCR."),
                                 ("Auto-Upgrade", "Buildings, Heroes, Walls, Laboratory, Blacksmith (Ore-aware), Pet House, Builder Potion, Builder Apprentice, and Goblin Builder guard."),
-                                ("Village & Builder Base 2.0", "Auto zoom-out & center across 95 sceneries (94 calibrated), collector harvest, Gembox auto-remove, Profile Achievements claim, expiring Free Magic Items auto-use, plus BB collect/Clock Tower/Master Builder/Star Lab/2-star attack."),
+                                ("Village & Builder Base 2.0", "Auto zoom-out & center across 95 sceneries (94 calibrated), collector harvest, Gembox auto-remove, Clear Obstacles (Normal/Event/Stone, Shovel-safe), Clan Capital Forge Gold + OCR, Profile Achievements claim, expiring Free Magic Items auto-use, plus BB collect/Clock Tower/Master Builder/Star Lab/2-star attack."),
                                 ("Clan & Multi-Account", "Clan Chat Request & Donate, 1-16 Supercell ID rotation with per-account TH persistence, OS multi-instance locks, per-profile Logs/, and auto-rename MuMu/BS5 instances."),
                                 ("GUI, Tray & Discord Notify", "Live preview, Attack Report, Vision Tester, system tray, and Discord webhook alerts with AttackLoot ReturnHome screenshots."),
                             ] {
@@ -6144,7 +6321,7 @@ impl ConfigApp {
                         Some("Planned improvements for upcoming updates"),
                         |_s, ui| {
                             for item in [
-                                "Village chores: Daily/Season Challenges, Clan Capital Forge & Contribute, Clear Obstacles, and Clan Games.",
+                                "Village chores: Daily/Season Challenges, Clan Capital Contribute, and Clan Games.",
                                 "Dead Base detection, Book of Heroes automation, Saved Army training, and Request troop editor.",
                                 "Broader SmartFarm/Spells templates (Scattershot, Spell Tower, mid-TH levels) and remaining scenery calibration (AQ).",
                             ] {

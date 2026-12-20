@@ -652,6 +652,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "confirm_surrender_window", roi: (600, 230, 60, 60) }, //done
     ScreenTemplateSpec { stage_key: "magic_item_window", roi: (245, 145, 50, 50) },
     ScreenTemplateSpec { stage_key: "update_available", roi: (535, 225, 85, 70) },
+    ScreenTemplateSpec { stage_key: "forge_window", roi: (500, 125, 90, 60) },
     ScreenTemplateSpec { stage_key: "middle_builder_tunnel", roi: (175, 260, 560, 350) },
 ];
 
@@ -678,6 +679,10 @@ fn resolve_screens_templates_dir() -> PathBuf {
 }
 
 /// ROI `(175, 260, 560, 350)` to detect the Builder Base stage-switch tunnel (`middle_builder_tunnel.png`).
+/// ROI (500, 125, 90, 60) to detect the Forge popup window (orge_window.png).
+pub const FORGE_WINDOW_ROI: Rect = (500, 125, 90, 60);
+
+/// ROI (175, 260, 560, 350) to detect the Builder Base stage-switch tunnel (middle_builder_tunnel.png).
 pub const MIDDLE_BUILDER_TUNNEL_ROI: Rect = (175, 260, 560, 350);
 
 fn loaded_screen_templates() -> &'static HashMap<String, Template> {
@@ -810,6 +815,7 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ArmyOverviewWindow => Some("army_overview_window"),
             ScreenStep::StartAttackWindow => Some("start_attack_window"),
             ScreenStep::MultiplayerWindow => Some("multiplayer_window"),
+            ScreenStep::ForgeWindow => Some("forge_window"),
             ScreenStep::EventWindow => Some("event_window"),
             ScreenStep::DailyChallengeWindow => Some("dailychallenge_window"),
             ScreenStep::ShopWindow => Some("shop_window"),
@@ -874,7 +880,7 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::ReturnHomeBb => &cfg.return_home_bb,
         ScreenStep::PostDefense => &cfg.post_defense,
         ScreenStep::StarBonusPage => &cfg.star_bonus_page,
-        ScreenStep::LiveReplay | ScreenStep::MiddleBuilderTunnel | ScreenStep::MainScreen | ScreenStep::Unknown => &[],
+        ScreenStep::ForgeWindow | ScreenStep::LiveReplay | ScreenStep::MiddleBuilderTunnel | ScreenStep::MainScreen | ScreenStep::Unknown => &[],
     }
 }
 
@@ -980,6 +986,8 @@ pub enum ScreenStep {
     /// Multiplayer / Attack mode selection window.
     MultiplayerWindow,
 
+    /// Forge (Clan Capital Gold) popup window (image-only).
+    ForgeWindow,
     /// Events window.
     EventWindow,
     /// Daily / Season Challenges window.
@@ -1691,6 +1699,8 @@ pub fn check_obstacles_in_context(
         ScreenStep::StartAttackWindow
     } else if allow_village && is_multiplayer_window(analyzer, img, cfg) {
         ScreenStep::MultiplayerWindow
+    } else if allow_village && is_forge_window(img, cfg) {
+        ScreenStep::ForgeWindow
     } else if allow_village && is_event_window(analyzer, img, cfg) {
         ScreenStep::EventWindow
     } else if allow_village && is_dailychallenge_window(analyzer, img, cfg) {
@@ -1801,6 +1811,7 @@ pub fn matching_screens(
     if is_start_attack_window(analyzer, img, cfg) { hits.push(ScreenStep::StartAttackWindow); }
     if is_multiplayer_window(analyzer, img, cfg) { hits.push(ScreenStep::MultiplayerWindow); }
 
+    if is_forge_window(img, cfg) { hits.push(ScreenStep::ForgeWindow); }
     if is_event_window(analyzer, img, cfg) { hits.push(ScreenStep::EventWindow); }
     if is_dailychallenge_window(analyzer, img, cfg) { hits.push(ScreenStep::DailyChallengeWindow); }
     if is_shop_window(analyzer, img, cfg) { hits.push(ScreenStep::ShopWindow); }
@@ -2089,6 +2100,16 @@ pub fn detect_middle_builder_tunnel(
 }
 
 /// Whether the Builder Base tunnel (`middle_builder_tunnel.png`) is visible in `MIDDLE_BUILDER_TUNNEL_ROI`.
+/// Detect Forge popup window via template `assets/templates/screens/forge_window.png`
+/// inside `FORGE_WINDOW_ROI` `(500, 125, 90, 60)`.
+pub fn is_forge_window(img: &Image, cfg: &CoCScreenConfig) -> bool {
+    let Some(tmpl) = loaded_screen_templates().get("forge_window") else {
+        return false;
+    };
+    let roi = screen_template_roi("forge_window").unwrap_or(FORGE_WINDOW_ROI);
+    verify_template_in_rect(img, tmpl, roi, cfg.screen_template_confidence, "forge_window")
+}
+
 pub fn is_middle_builder_tunnel(img: &Image, cfg: &CoCScreenConfig) -> bool {
     detect_middle_builder_tunnel(img, cfg).is_some()
 }
@@ -2890,6 +2911,12 @@ pub async fn dismiss_screen_step_with_image(
             }
             Ok(false)
         }
+        ScreenStep::ForgeWindow => {
+            tap_rect_random(emulator, UNKNOWN_SAFE_CLICK_RECT)
+                .await
+                .map_err(|e| XbeModError::Capture(e.to_string()))?;
+            Ok(true)
+        }
         ScreenStep::LiveReplay => {
             tracing::info!("Live Replay: base sedang diserang, menunggu defense selesai...");
             Ok(false)
@@ -2945,6 +2972,32 @@ pub async fn wait_for_screen_step_in_context(
                 target,
                 timeout.as_millis()
             )));
+        }
+        deadline += crate::control::sleep_control(interval).await?;
+    }
+}
+
+/// Poll every 500ms until [`is_forge_window`] detects `forge_window.png` inside `(500, 125, 90, 60)`,
+/// returning `Ok(Some(img))` when visible or `Ok(None)` on timeout.
+pub async fn wait_for_forge_window(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    cfg: &CoCScreenConfig,
+    timeout: Duration,
+) -> Result<Option<Image>> {
+    let interval = Duration::from_millis(500);
+    let mut deadline = tokio::time::Instant::now() + timeout;
+
+    loop {
+        deadline += crate::control::check_control().await?;
+        let img = capture_screen(emulator, capture, screenshot_path).await?;
+        deadline += crate::control::check_control().await?;
+        if is_forge_window(&img, cfg) {
+            return Ok(Some(img));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(None);
         }
         deadline += crate::control::sleep_control(interval).await?;
     }

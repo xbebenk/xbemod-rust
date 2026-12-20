@@ -28,6 +28,8 @@ struct AccountState {
     last_gembox_check: Option<Instant>,
     last_achievements_check: Option<Instant>,
     last_free_magic_check: Option<Instant>,
+    last_clan_capital_check: Option<Instant>,
+    last_clear_obstacles_check: Option<Instant>,
     last_upgrade_check: Option<Instant>,
     last_request: Option<Instant>,
     last_donate: Option<Instant>,
@@ -37,6 +39,8 @@ struct AccountState {
     upgrade_session: crate::auto_upgrade::models::UpgradeSession,
     village_report: Option<crate::village::report::VillageReport>,
     detected_th_level: Option<u8>,
+    last_cc_gold: Option<u64>,
+    last_cc_gold_max: Option<u64>,
 }
 
 /// Runtime control state shared with the CLI/GUI to drive the bot loop.
@@ -112,6 +116,8 @@ pub struct Bot {
     pub last_gembox_check: Option<Instant>,
     pub last_achievements_check: Option<Instant>,
     pub last_free_magic_check: Option<Instant>,
+    pub last_clan_capital_check: Option<Instant>,
+    pub last_clear_obstacles_check: Option<Instant>,
     pub last_upgrade_check: Option<Instant>,
     pub last_request: Option<Instant>,
     pub last_donate: Option<Instant>,
@@ -126,6 +132,9 @@ pub struct Bot {
     pub village_diamond: Option<(i32, i32, i32, i32)>,
     /// Cached whether the active account has Dark Elixir storage (from MainScreen).
     pub has_dark_storage: Option<bool>,
+    /// Cached Clan Capital Gold balance & max capacity from Forge OCR.
+    pub last_cc_gold: Option<u64>,
+    pub last_cc_gold_max: Option<u64>,
     pub switch_accounts: Vec<u32>, // misal: vec![1, 2, 3, 4], kosong = nonaktif
     account_cursor: usize,
     account_timers: HashMap<u32, AccountState>,
@@ -319,6 +328,8 @@ impl Bot {
             last_gembox_check: None,
             last_achievements_check: None,
             last_free_magic_check: None,
+            last_clan_capital_check: None,
+            last_clear_obstacles_check: None,
             last_upgrade_check: None,
             last_request: None,
             last_donate: None,
@@ -331,6 +342,8 @@ impl Bot {
             upgrade_interval,
             village_diamond: None,
             has_dark_storage: None,
+            last_cc_gold: None,
+            last_cc_gold_max: None,
             switch_accounts,
             account_cursor: initial_cursor,
             account_timers: HashMap::new(),
@@ -935,7 +948,45 @@ impl Bot {
         if !self.config.village.clan_capital_gold {
             return Ok(());
         }
-        tracing::debug!("collect_clan_capital_gold: belum diimplementasikan (skip)");
+        let now = Instant::now();
+        if !is_cooldown_due(self.last_clan_capital_check, self.collect_interval, now) {
+            return Ok(());
+        }
+        self.set_telemetry_step("Collecting Clan Capital Gold");
+        match crate::village::clan_capital::collect_clan_capital_gold(self).await {
+            Ok(true) => {
+                tracing::info!("Clan Capital Gold: berhasil diklaim.");
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!("Clan Capital Gold gagal: {e:#}");
+            }
+        }
+        self.last_clan_capital_check = Some(Instant::now());
+        Ok(())
+    }
+
+    async fn check_clear_obstacles(&mut self) -> Result<()> {
+        let cfg = &self.config.village;
+        if !cfg.clear_obstacles && !cfg.clear_obstacles_event && !cfg.clear_obstacles_stone {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if !is_cooldown_due(self.last_clear_obstacles_check, self.collect_interval, now) {
+            return Ok(());
+        }
+        self.set_telemetry_step("Clearing Obstacles");
+        match crate::village::obstacles::clear_obstacles(self).await {
+            Ok(n) => {
+                if n > 0 {
+                    tracing::info!("Clear Obstacles: {} obstacle berhasil dihapus.", n);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("Clear Obstacles gagal: {e:#}");
+            }
+        }
+        self.last_clear_obstacles_check = Some(Instant::now());
         Ok(())
     }
 
@@ -1057,6 +1108,8 @@ impl Bot {
                     last_gembox_check: self.last_gembox_check,
                     last_achievements_check: self.last_achievements_check,
                     last_free_magic_check: self.last_free_magic_check,
+                    last_clan_capital_check: self.last_clan_capital_check,
+                    last_clear_obstacles_check: self.last_clear_obstacles_check,
                     last_upgrade_check: self.last_upgrade_check,
                     last_request: self.last_request,
                     last_donate: self.last_donate,
@@ -1066,6 +1119,8 @@ impl Bot {
                     upgrade_session: self.auto_upgrade_session.borrow().clone(),
                     village_report: self.last_village_report.clone(),
                     detected_th_level: cur_th,
+                    last_cc_gold: self.last_cc_gold,
+                    last_cc_gold_max: self.last_cc_gold_max,
                 },
             );
         }
@@ -1086,6 +1141,8 @@ impl Bot {
         self.last_gembox_check = next_state.last_gembox_check;
         self.last_achievements_check = next_state.last_achievements_check;
         self.last_free_magic_check = next_state.last_free_magic_check;
+        self.last_clan_capital_check = next_state.last_clan_capital_check;
+        self.last_clear_obstacles_check = next_state.last_clear_obstacles_check;
         self.last_upgrade_check = next_state.last_upgrade_check;
         self.last_request = next_state.last_request;
         self.last_donate = next_state.last_donate;
@@ -1099,6 +1156,8 @@ impl Bot {
         }
         self.notifier.update_account(Some(self.config.general.account_label(next_account)));
         self.sync_account_th_to_runtime(next_state.detected_th_level);
+        self.last_cc_gold = next_state.last_cc_gold;
+        self.last_cc_gold_max = next_state.last_cc_gold_max;
 
         self.visit_attacks_done = 0;
         self.needs_converge = true;
@@ -1493,11 +1552,12 @@ impl Bot {
             self.last_collect = Some(Instant::now());
         }
 
-        // 7. Post-attack village checks (Daily Bonus, Achievements, Clan Capital Gold)
+        // 7. Post-attack village checks (Daily Bonus, Achievements, Free Magic Items, Clan Capital Gold, Clear Obstacles)
         self.check_daily_bonus().await?;
         self.check_achievements().await?;
         self.check_free_magic_items().await?;
         self.collect_clan_capital_gold().await?;
+        self.check_clear_obstacles().await?;
 
         // 8. Check Auto-Upgrade terpadu (jalan jika baru selesai attack atau cooldown upgrade due, dan belum ditolak FirstCheck)
         let upgrade_due = self
