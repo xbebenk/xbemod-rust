@@ -2493,34 +2493,49 @@ impl ConfigApp {
         let sum_donated: u64 = rows.iter().map(|r| r.donated_items).sum();
 
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            let page_w = ui.available_width();
+            ui.set_max_width(page_w);
+
             let draw_kpi = |ui: &mut egui::Ui, icon: &str, title: &str, value: &str, sub: &str, col: egui::Color32| {
                 egui::Frame::none()
                     .fill(BG_CARD)
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(Margin::symmetric(12.0, 9.0))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::symmetric(14.0, 10.0))
                     .show(ui, |ui| {
-                        ui.set_min_width(165.0);
-                        ui.label(RichText::new(format!("{}  {}", icon, title)).size(11.5).color(TEXT_MUTED));
-                        ui.add_space(2.0);
-                        ui.label(RichText::new(value).size(15.5).strong().color(col));
-                        ui.label(RichText::new(sub).size(11.0).color(TEXT_SECONDARY));
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon).size(13.5).color(col));
+                            ui.add(
+                                egui::Label::new(RichText::new(title).size(11.5).color(TEXT_MUTED))
+                                    .truncate(),
+                            );
+                        });
+                        ui.add_space(3.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(value).size(15.5).strong().color(col))
+                                .truncate(),
+                        )
+                        .on_hover_text(value);
+                        ui.add(
+                            egui::Label::new(RichText::new(sub).size(11.0).color(TEXT_SECONDARY))
+                                .truncate(),
+                        );
                     });
             };
 
-            // KPI summary strip
-            ui.horizontal_wrapped(|ui| {
+            // KPI summary: 2 rows x 2 equal columns following GUI width
+            ui.columns(2, |cols| {
                 draw_kpi(
-                    ui,
+                    &mut cols[0],
                     icons::USER,
                     "Rotation",
                     &format!("{} active / {} excl", active_count, excluded_count),
                     &format!("{} configured slot(s)", total_accounts),
                     if excluded_count > 0 { WARNING } else { SUCCESS },
                 );
-                ui.add_space(6.0);
                 draw_kpi(
-                    ui,
+                    &mut cols[1],
                     icons::COINS,
                     "Total Gain",
                     &format!(
@@ -2532,9 +2547,11 @@ impl ConfigApp {
                     "Gold / Elixir / Dark",
                     SUCCESS,
                 );
-                ui.add_space(6.0);
+            });
+            ui.add_space(8.0);
+            ui.columns(2, |cols| {
                 draw_kpi(
-                    ui,
+                    &mut cols[0],
                     icons::HAMMER,
                     "Total Spent",
                     &format!(
@@ -2546,9 +2563,8 @@ impl ConfigApp {
                     &format!("{} upgrade(s)", sum_upg),
                     ACCENT,
                 );
-                ui.add_space(6.0);
                 draw_kpi(
-                    ui,
+                    &mut cols[1],
                     icons::HEART,
                     "Total Donated",
                     &format!("{} items", sum_donated),
@@ -2565,161 +2581,177 @@ impl ConfigApp {
                 "Per-Account Live Status",
                 Some("Last known resources, builders, switch state, gain, upgrade spent & donate stats"),
                 |s, ui| {
-                    egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
-                        egui::Grid::new("accounts_status_table")
-                            .num_columns(11)
-                            .striped(true)
-                            .spacing([14.0, 8.0])
-                            .show(ui, |ui| {
-                                for h in [
-                                    "Account",
-                                    "TH",
-                                    "Status",
-                                    "Gold",
-                                    "Elixir",
-                                    "Dark",
-                                    "Gems",
-                                    "Builders",
-                                    "Gain (G/E/D)",
-                                    "Spent (G/E/D)",
-                                    "Donated / Seen",
-                                ] {
-                                    ui.label(RichText::new(h).size(11.5).strong().color(TEXT_MUTED));
-                                }
-                                ui.end_row();
-
-                                for row in &rows {
-                                    let label = s.config.general.account_label(row.slot);
-                                    let is_current = s.running && active_slot_live == Some(row.slot);
-
-                                    // Account
-                                    let acc_color = if is_current {
-                                        SUCCESS
-                                    } else if row.is_excluded {
-                                        DANGER
-                                    } else {
-                                        TEXT_PRIMARY
-                                    };
-                                    ui.label(RichText::new(&label).strong().color(acc_color));
-
-                                    // TH
-                                    let th_str = row
-                                        .town_hall_level
-                                        .map(|v| format!("TH{}", v))
-                                        .unwrap_or_else(|| "-".to_string());
-                                    ui.label(RichText::new(th_str).color(TEXT_SECONDARY));
-
-                                    // Status pill
-                                    let (st_txt, st_col, st_tip) = if row.is_excluded {
-                                        let reason = row
-                                            .exclude_reason
-                                            .as_deref()
-                                            .unwrap_or("Storage Full");
-                                        (
-                                            "Excluded (Full)",
-                                            DANGER,
-                                            format!("Dikeluarkan dari multi-switch: {}", reason),
-                                        )
-                                    } else if is_current {
-                                        (
-                                            "Current",
-                                            SUCCESS,
-                                            "Sedang aktif dijalankan bot".to_string(),
-                                        )
-                                    } else if s.running {
-                                        (
-                                            "Active",
-                                            ACCENT,
-                                            "Masuk antrean rotasi switch".to_string(),
-                                        )
-                                    } else {
-                                        (
-                                            "Idle",
-                                            TEXT_MUTED,
-                                            "Status snapshot sesi terakhir".to_string(),
-                                        )
-                                    };
-                                    egui::Frame::none()
-                                        .fill(st_col.linear_multiply(0.16))
-                                        .stroke(Stroke::new(1.0_f32, st_col.linear_multiply(0.45)))
-                                        .rounding(Rounding::same(5.0))
-                                        .inner_margin(Margin::symmetric(7.0, 2.0))
-                                        .show(ui, |ui| {
-                                            ui.label(RichText::new(st_txt).size(11.0).strong().color(st_col));
-                                        })
-                                        .response
-                                        .on_hover_text(st_tip);
-
-                                    // Resources & Builders
-                                    if let Some(ref vr) = row.village_report {
-                                        ui.label(Self::fmt_compact_res(vr.gold))
-                                            .on_hover_text(format!("Gold: {}", vr.gold));
-                                        ui.label(Self::fmt_compact_res(vr.elixir))
-                                            .on_hover_text(format!("Elixir: {}", vr.elixir));
-                                        ui.label(Self::fmt_compact_res(vr.dark))
-                                            .on_hover_text(format!("Dark Elixir: {}", vr.dark));
-                                        ui.label(vr.gems.to_string())
-                                            .on_hover_text(format!("Gems: {}", vr.gems));
-                                        let b_col = if vr.free_builders > 0 { SUCCESS } else { TEXT_SECONDARY };
-                                        ui.label(
-                                            RichText::new(format!("{}/{}", vr.free_builders, vr.total_builders))
-                                                .color(b_col),
-                                        );
-                                    } else {
-                                        for _ in 0..5 {
-                                            ui.label(RichText::new("-").color(TEXT_MUTED));
-                                        }
+                    let tbl_max_w = ui.available_width();
+                    ui.set_max_width(tbl_max_w);
+                    egui::ScrollArea::horizontal()
+                        .id_source("accounts_status_table_scroll")
+                        .max_width(tbl_max_w)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            egui::Grid::new("accounts_status_table")
+                                .num_columns(11)
+                                .striped(true)
+                                .spacing([12.0, 6.0])
+                                .show(ui, |ui| {
+                                    for h in [
+                                        "Account",
+                                        "TH",
+                                        "Status",
+                                        "Gold",
+                                        "Elixir",
+                                        "Dark",
+                                        "Gems",
+                                        "Builders",
+                                        "Gain (G/E/D)",
+                                        "Spent (G/E/D)",
+                                        "Donated / Seen",
+                                    ] {
+                                        ui.label(RichText::new(h).size(11.5).strong().color(TEXT_MUTED));
                                     }
-
-                                    // Gain (G/E/D)
-                                    let gain_txt = if row.attacks > 0 {
-                                        format!(
-                                            "+{}/{}/{}",
-                                            Self::fmt_compact_res(row.gain_gold),
-                                            Self::fmt_compact_res(row.gain_elixir),
-                                            Self::fmt_compact_res(row.gain_dark)
-                                        )
-                                    } else {
-                                        "-".to_string()
-                                    };
-                                    ui.label(RichText::new(gain_txt).color(if row.attacks > 0 { SUCCESS } else { TEXT_MUTED }))
-                                        .on_hover_text(format!(
-                                            "{} attack(s), {} win(s) | G={} E={} D={}",
-                                            row.attacks, row.wins, row.gain_gold, row.gain_elixir, row.gain_dark
-                                        ));
-
-                                    // Spent (G/E/D)
-                                    let spent_txt = if row.upgrades_started > 0 {
-                                        format!(
-                                            "-{}/{}/{}",
-                                            Self::fmt_compact_res(row.spent_gold),
-                                            Self::fmt_compact_res(row.spent_elixir),
-                                            Self::fmt_compact_res(row.spent_dark)
-                                        )
-                                    } else {
-                                        "-".to_string()
-                                    };
-                                    ui.label(RichText::new(spent_txt).color(if row.upgrades_started > 0 { ACCENT } else { TEXT_MUTED }))
-                                        .on_hover_text(format!(
-                                            "{} upgrade(s) | G={} E={} D={}",
-                                            row.upgrades_started, row.spent_gold, row.spent_elixir, row.spent_dark
-                                        ));
-
-                                    // Donated / Last Seen
-                                    let ago = Self::fmt_epoch_ago(row.last_seen_epoch_secs);
-                                    ui.label(
-                                        RichText::new(format!("{} | {}", row.donated_items, ago))
-                                            .color(TEXT_SECONDARY),
-                                    )
-                                    .on_hover_text(format!(
-                                        "Donated {} items | Updated: {}",
-                                        row.donated_items, ago
-                                    ));
-
                                     ui.end_row();
-                                }
-                            });
-                    });
+
+                                    for row in &rows {
+                                        let label = s.config.general.account_label(row.slot);
+                                        let is_current = s.running && active_slot_live == Some(row.slot);
+
+                                        // Account
+                                        let acc_color = if is_current {
+                                            SUCCESS
+                                        } else if row.is_excluded {
+                                            DANGER
+                                        } else {
+                                            TEXT_PRIMARY
+                                        };
+                                        ui.label(RichText::new(&label).strong().color(acc_color));
+
+                                        // TH
+                                        let th_str = row
+                                            .town_hall_level
+                                            .map(|v| format!("TH{}", v))
+                                            .unwrap_or_else(|| "-".to_string());
+                                        ui.label(RichText::new(th_str).color(TEXT_SECONDARY));
+
+                                        // Compact single-line status pill (painted directly so it never inflates row height)
+                                        let (st_txt, st_col, st_tip) = if row.is_excluded {
+                                            let reason = row
+                                                .exclude_reason
+                                                .as_deref()
+                                                .unwrap_or("Storage Full");
+                                            (
+                                                "Excluded (Full)",
+                                                DANGER,
+                                                format!("Dikeluarkan dari multi-switch: {}", reason),
+                                            )
+                                        } else if is_current {
+                                            (
+                                                "Current",
+                                                SUCCESS,
+                                                "Sedang aktif dijalankan bot".to_string(),
+                                            )
+                                        } else if s.running {
+                                            (
+                                                "Active",
+                                                ACCENT,
+                                                "Masuk antrean rotasi switch".to_string(),
+                                            )
+                                        } else {
+                                            (
+                                                "Idle",
+                                                TEXT_MUTED,
+                                                "Status snapshot sesi terakhir".to_string(),
+                                            )
+                                        };
+                                        let font_id = egui::FontId::proportional(11.0);
+                                        let galley = ui.painter().layout_no_wrap(st_txt.to_string(), font_id, st_col);
+                                        let pad_x = 7.0_f32;
+                                        let pad_y = 2.0_f32;
+                                        let pill_size = egui::vec2(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
+                                        let (pill_rect, pill_resp) = ui.allocate_exact_size(pill_size, egui::Sense::hover());
+                                        if ui.is_rect_visible(pill_rect) {
+                                            ui.painter().rect(
+                                                pill_rect,
+                                                Rounding::same(5.0),
+                                                st_col.linear_multiply(0.16),
+                                                Stroke::new(1.0_f32, st_col.linear_multiply(0.45)),
+                                            );
+                                            let text_pos = egui::pos2(
+                                                pill_rect.left() + pad_x,
+                                                pill_rect.center().y - galley.size().y * 0.5,
+                                            );
+                                            ui.painter().galley(text_pos, galley, st_col);
+                                        }
+                                        pill_resp.on_hover_text(st_tip);
+
+                                        // Resources & Builders
+                                        if let Some(ref vr) = row.village_report {
+                                            ui.label(Self::fmt_compact_res(vr.gold))
+                                                .on_hover_text(format!("Gold: {}", vr.gold));
+                                            ui.label(Self::fmt_compact_res(vr.elixir))
+                                                .on_hover_text(format!("Elixir: {}", vr.elixir));
+                                            ui.label(Self::fmt_compact_res(vr.dark))
+                                                .on_hover_text(format!("Dark Elixir: {}", vr.dark));
+                                            ui.label(vr.gems.to_string())
+                                                .on_hover_text(format!("Gems: {}", vr.gems));
+                                            let b_col = if vr.free_builders > 0 { SUCCESS } else { TEXT_SECONDARY };
+                                            ui.label(
+                                                RichText::new(format!("{}/{}", vr.free_builders, vr.total_builders))
+                                                    .color(b_col),
+                                            );
+                                        } else {
+                                            for _ in 0..5 {
+                                                ui.label(RichText::new("-").color(TEXT_MUTED));
+                                            }
+                                        }
+
+                                        // Gain (G/E/D)
+                                        let gain_txt = if row.attacks > 0 {
+                                            format!(
+                                                "+{}/{}/{}",
+                                                Self::fmt_compact_res(row.gain_gold),
+                                                Self::fmt_compact_res(row.gain_elixir),
+                                                Self::fmt_compact_res(row.gain_dark)
+                                            )
+                                        } else {
+                                            "-".to_string()
+                                        };
+                                        ui.label(RichText::new(gain_txt).color(if row.attacks > 0 { SUCCESS } else { TEXT_MUTED }))
+                                            .on_hover_text(format!(
+                                                "{} attack(s), {} win(s) | G={} E={} D={}",
+                                                row.attacks, row.wins, row.gain_gold, row.gain_elixir, row.gain_dark
+                                            ));
+
+                                        // Spent (G/E/D)
+                                        let spent_txt = if row.upgrades_started > 0 {
+                                            format!(
+                                                "-{}/{}/{}",
+                                                Self::fmt_compact_res(row.spent_gold),
+                                                Self::fmt_compact_res(row.spent_elixir),
+                                                Self::fmt_compact_res(row.spent_dark)
+                                            )
+                                        } else {
+                                            "-".to_string()
+                                        };
+                                        ui.label(RichText::new(spent_txt).color(if row.upgrades_started > 0 { ACCENT } else { TEXT_MUTED }))
+                                            .on_hover_text(format!(
+                                                "{} upgrade(s) | G={} E={} D={}",
+                                                row.upgrades_started, row.spent_gold, row.spent_elixir, row.spent_dark
+                                            ));
+
+                                        // Donated / Last Seen
+                                        let ago = Self::fmt_epoch_ago(row.last_seen_epoch_secs);
+                                        ui.label(
+                                            RichText::new(format!("{} | {}", row.donated_items, ago))
+                                                .color(TEXT_SECONDARY),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Donated {} items | Updated: {}",
+                                            row.donated_items, ago
+                                        ));
+
+                                        ui.end_row();
+                                    }
+                                });
+                        });
                 },
             );
         });
