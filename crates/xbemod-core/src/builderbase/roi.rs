@@ -1,7 +1,7 @@
 //! ROI (Region of Interest) configuration for Builder Base (1080x760).
 
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
-use crate::helpers::image_search::{rect_center, Rect, RectBounds};
+use crate::helpers::image_search::{Rect, RectBounds};
 use serde::{Deserialize, Serialize};
 
 /// Standardized template asset paths for Builder Base.

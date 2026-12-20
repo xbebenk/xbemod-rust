@@ -288,30 +288,7 @@ pub fn is_bb_scout_timer_visible(img: &Image) -> bool {
 /// Detect BB `Return Home` screen (green `Return Home` button at `(425, 644, 160, 54)`).
 /// Never matches while the red `End Battle` / `Surrender` button is visible (prevents false-positive
 /// from green active-card headers on slots #4/#5 during battle).
-pub fn is_bb_return_home(img: &Image, roi: &BuilderBaseRoiConfig) -> bool {
-    if is_bb_end_battle_visible(img, roi) {
-        return false;
-    }
-    let (rx, ry, rw, rh) = roi.bb_return_home_btn;
-    let (iw, ih) = img.dimensions();
-    let x0 = rx.max(0) as u32;
-    let y0 = ry.max(0) as u32;
-    let x1 = (rx + rw as i32).min(iw as i32).max(0) as u32;
-    let y1 = (ry + rh as i32).min(ih as i32).max(0) as u32;
-    if x1 <= x0 || y1 <= y0 {
-        return false;
-    }
-    let mut green_px = 0usize;
-    for y in (y0..y1).step_by(2) {
-        for x in (x0..x1).step_by(2) {
-            let p = img.get_pixel(x, y).0;
-            if p[1] >= 155 && p[1] >= p[0].saturating_add(40) && p[1] >= p[2].saturating_add(70) {
-                green_px += 1;
-            }
-        }
-    }
-    green_px >= 150
-}
+
 
 /// Count lit stars (`0..=3`) inside the BB `Overall Damage` box.
 pub fn detect_bb_stars(img: &Image, roi: &BuilderBaseRoiConfig) -> u8 {
@@ -541,7 +518,7 @@ fn is_bb_attack_page(
     if check_main_screen(analyzer, img, cfg).is_some() {
         return false;
     }
-    if is_bb_return_home(img, roi) {
+    if crate::screen::is_return_home_bb(analyzer, img, cfg) {
         return false;
     }
     let step = detect_screen(analyzer, img, cfg);
@@ -661,7 +638,7 @@ async fn surrender_and_return_home_bb(bot: &mut Bot, roi: &BuilderBaseRoiConfig)
             return Ok(());
         }
 
-        if is_bb_return_home(&img, roi) {
+        if crate::screen::is_return_home_bb(&analyzer, &img, &bot.screen_cfg) {
             tracing::info!("BB Attack: BB ReturnHome terdeteksi -> tap Return Home");
             tap_rect_random(&*bot.emulator, roi.bb_return_home_btn).await?;
             sleep_control(Duration::from_millis(1500)).await?;
@@ -741,7 +718,7 @@ pub async fn run_builder_base_attack(
 
     let mut main_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     if check_main_screen(&analyzer, &main_img, &cfg) != Some(MainKind::Builder) {
-        if is_bb_end_battle_visible(&main_img, roi) || is_bb_return_home(&main_img, roi) {
+        if is_bb_end_battle_visible(&main_img, roi) || crate::screen::is_return_home_bb(&analyzer, &main_img, &cfg) {
             tracing::warn!("BB Attack: masih tertinggal di layar battle/result BB (Stage 2?) -> surrender_and_return_home_bb dulu");
             surrender_and_return_home_bb(bot, roi).await?;
             main_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
@@ -1069,7 +1046,7 @@ pub async fn run_builder_base_attack(
             tracing::info!("BB Attack: sudah kembali di MainScreen");
             break;
         }
-        if is_bb_return_home(&img, roi)
+        if crate::screen::is_return_home_bb(&analyzer, &img, &cfg)
             || matches!(
                 detect_screen(&analyzer, &img, &cfg),
                 ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose | ScreenStep::ReturnHomeBb
@@ -1327,14 +1304,18 @@ mod tests {
     #[test]
     fn bb_return_home_and_end_battle_detectors() {
         let roi = BuilderBaseRoiConfig::default();
-        let mut rh = ImageBuf::from_pixel(1080, 760, Rgba([20, 20, 20, 255]));
+        let analyzer = xbemod_vision::ColorAnalyzer::new();
+        let cfg = crate::screen::CoCScreenConfig::default();
+
+        // Plain green grass/bar patch must NOT falsely trigger ReturnHomeBb.
+        let mut green_patch = ImageBuf::from_pixel(1080, 760, Rgba([20, 20, 20, 255]));
         for y in 655u32..685 {
             for x in 440u32..560 {
-                rh.put_pixel(x, y, Rgba([110, 190, 35, 255]));
+                green_patch.put_pixel(x, y, Rgba([110, 190, 35, 255]));
             }
         }
-        assert!(is_bb_return_home(&rh, &roi));
-        assert!(!is_bb_end_battle_visible(&rh, &roi));
+        assert!(!crate::screen::is_return_home_bb(&analyzer, &green_patch, &cfg));
+        assert!(!is_bb_end_battle_visible(&green_patch, &roi));
 
         let mut eb = ImageBuf::from_pixel(1080, 760, Rgba([20, 20, 20, 255]));
         for y in 560u32..582 {
@@ -1343,15 +1324,7 @@ mod tests {
             }
         }
         assert!(is_bb_end_battle_visible(&eb, &roi));
-        assert!(!is_bb_return_home(&eb, &roi));
-
-        // Active battle with green card bars inside (425..585, 644..698) must NOT trigger ReturnHome
-        for y in 652u32..674 {
-            for x in 435u32..575 {
-                eb.put_pixel(x, y, Rgba([110, 190, 35, 255]));
-            }
-        }
-        assert!(!is_bb_return_home(&eb, &roi));
+        assert!(!crate::screen::is_return_home_bb(&analyzer, &eb, &cfg));
     }
 
     #[test]

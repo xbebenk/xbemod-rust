@@ -16,9 +16,9 @@ use crate::bot::Bot;
 use crate::builderbase::roi::{asset_paths, BuilderBaseRoiConfig};
 use crate::helpers::click::{click_away, tap, tap_rect_random, wait_ms};
 use crate::helpers::image_search::{match_in_rect, rect_bounds};
-use crate::helpers::pixels::{check_pixel, grab_screen};
+use crate::helpers::pixels::grab_screen;
 use crate::screen::{
-    detect_main_kind, detect_screen, dismiss_screen_step_with_image, wait_for_screen_step, CoCScreenConfig,
+    detect_main_kind, detect_screen, dismiss_screen_step_with_image, CoCScreenConfig,
     MainKind, ScreenStep,
 };
 use anyhow::Result;
