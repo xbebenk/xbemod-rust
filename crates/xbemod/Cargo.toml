@@ -3,6 +3,7 @@ name = "xbemod"
 version.workspace = true
 description = "xbeMod Clash of Clans bot - main binary"
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 num-format = "0.4"

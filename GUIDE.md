@@ -68,7 +68,7 @@ While running in interactive CLI mode, you can type commands directly in the con
      - `SharedFolder`: File-based capture via the emulator shared folder.
    - **Input Mode (`input_mode`)**:
      - `Minitouch` (default): Fast touch & pinch/zoom daemon.
-     - `LegacyAdb`: Fallback via `adb shell input tap/swipe` if touch/scroll acts strangely on your emulator build.
+     - `LegacyAdb`: Emergency debug fallback only (not recommended for normal farming because Android `input swipe` adds scroll momentum).
    - **Auto Launch**: Enable to automatically start the emulator and open Clash of Clans if closed.
 3. **Verify Connection with Vision Tester**:
    - Open **Vision Tester**.
@@ -159,6 +159,6 @@ Run `xbemod.exe --help` to see all commands. Commonly used tools:
 - **Daily Logs**: Saved in `Profiles/<ProfileName>/Logs/xbemod.log.*` (old logs and debug crops are pruned automatically on startup and every 6 hours).
 - **Troubleshooting**:
   - **Bot stuck on a popup or Unknown screen**: Check `Profiles/<ProfileName>/Logs/vision_debug/stuck_obstacle_latest.png` to see what screen blocked the bot.
-  - **Clicks/swipes not registering**: Switch `input_mode` from `Minitouch` to `LegacyAdb`.
+  - **Clicks/swipes not registering**: Keep `input_mode = "Minitouch"`, run `xbemod.exe doctor`, or restart the emulator instance to re-attach the minitouch daemon.
   - **OCR / troop detection misses**: Enable **Debug Flags** (`Image` / `OCR` / `Click`) in Vision Tester or `debug_images = true` in `[advanced]`, then inspect `Profiles/<ProfileName>/Logs/attack_crops/` and `village_crops/`.
   - **Monitor turned off & capture freezes**: Keep `background_mode = "Adb"` (default) or `"SharedFolder"`.

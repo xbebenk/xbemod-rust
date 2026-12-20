@@ -75,9 +75,10 @@ You are very welcome to **fork** this repository and modify or expand it freely 
 
 ## Known Issues & Tips
 
-- **Touch / scroll issues on specific emulator builds**: switch `input_mode` to `LegacyAdb` in *General & Accounts*.
 - **Missing templates or OCR mismatches**: enable Debug Images in *Notify & Advanced* and inspect `Profiles/<profile>/Logs/attack_crops/`.
 
-## Disclaimer
+## License & Disclaimer
 
-This project is provided for educational and personal automation purposes under `GPL-3.0-or-later`. Use at your own risk.
+Licensed under **`GPL-3.0-or-later`** — see [`LICENSE`](LICENSE). Anyone distributing modified binaries or forks must keep their source code open under the same GPL-3.0 license and retain original copyright notices.
+
+This software is provided as-is without warranty, for personal automation use. Use at your own risk.

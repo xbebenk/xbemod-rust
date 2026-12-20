@@ -6229,7 +6229,7 @@ impl ConfigApp {
                         |_s, ui| {
                             for (issue, fix) in [
                                 ("Display mismatch", "Emulator must run at 1080x760 @ 160 dpi (use the Emulator tab)."),
-                                ("Minitouch / touch stall", "Auto-configured for MuMu 12 & BlueStacks 5. If gestures fail on a specific build, switch Input Mode to LegacyAdb in General & Accounts."),
+                                ("Minitouch / touch stall", "Minitouch is auto-configured for MuMu 12 & BlueStacks 5 (recommended). If gestures stall, run Doctor/restart the emulator instance (LegacyAdb swipes have momentum drift)."),
                                 ("Missing building templates", "Some mid-level mines/storages/defenses are still being added; enable Debug Images to inspect Logs/attack_crops/."),
                                 ("Live bug reports", "Enable Debug Log, reproduce via Vision Tester, and attach Logs/xbemod.log on GitHub Issues."),
                             ] {

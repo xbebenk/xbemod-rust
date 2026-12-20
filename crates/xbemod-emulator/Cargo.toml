@@ -3,6 +3,7 @@ name = "xbemod-emulator"
 version.workspace = true
 description = "MuMu 12 & BlueStacks 5 emulator control via ADB, minitouch, shared folder, and WinAPI"
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 xbemod-common = { path = "../xbemod-common" }

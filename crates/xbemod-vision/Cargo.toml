@@ -3,6 +3,7 @@ name = "xbemod-vision"
 version.workspace = true
 description = "Vision stack: screen capture, template matching, color analysis, symbol OCR"
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 serde = { workspace = true }

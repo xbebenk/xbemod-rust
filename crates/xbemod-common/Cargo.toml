@@ -3,6 +3,7 @@ name = "xbemod-common"
 version.workspace = true
 description = "Shared types, config schema, and error handling for xbeMod"
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 serde = { workspace = true }

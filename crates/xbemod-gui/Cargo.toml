@@ -3,6 +3,7 @@ name = "xbemod-gui"
 version.workspace = true
 description = "egui config UI - headless by default, opens on demand"
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 serde = { workspace = true }

@@ -3,6 +3,7 @@ name = "xbemod-core"
 version.workspace = true
 description = "Bot logic: village, army, attack, search, config, scheduler"
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 num-format = "0.4"
