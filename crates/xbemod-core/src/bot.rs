@@ -1476,17 +1476,17 @@ impl Bot {
             return Ok(cont);
         }
 
+        // 4. Clan Chat awal (RequestCC <-> DonateCC dalam 1x buka chat; tetap jalan walau halt_attack aktif)
+        if self.config.donate.request_enabled || self.config.donate.donate_enabled {
+            self.set_telemetry_step("Checking Clan Chat (Request/Donate)");
+            crate::donate::maybe_run_chat_routine(self).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+        }
+
         let mut did_attack = false;
         if !halted {
-            // 4. Clan Chat awal (RequestCC <-> DonateCC dalam 1x buka chat)
-            if self.config.donate.request_enabled || self.config.donate.donate_enabled {
-                self.set_telemetry_step("Checking Clan Chat (Request/Donate)");
-                crate::donate::maybe_run_chat_routine(self).await?;
-                if let Some(cont) = self.check_abort() {
-                    return Ok(cont);
-                }
-            }
-
             // 5. Attack loop (1..=10x per cycle: Search -> Attack -> Request/Donate)
             let due_attack = self.config.search.enabled
                 && self
@@ -1506,7 +1506,7 @@ impl Bot {
         } else {
             self.visit_attacks_done = 0;
             tracing::info!(
-                "FirstCheck: halted=true (action={:?}); skip chat/attack pada cycle ini.",
+                "FirstCheck: halted=true (action={:?}); skip attack pada cycle ini.",
                 self.config.search.halt_attack_action
             );
         }
@@ -1523,7 +1523,6 @@ impl Bot {
                 .map(|t| t.elapsed() >= self.collect_interval)
                 .unwrap_or(true);
         let should_gembox = self.config.village.collect_gembox
-            && !skip_collect_full
             && self
                 .last_gembox_check
                 .map(|t| t.elapsed() >= self.collect_interval)
