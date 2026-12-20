@@ -664,6 +664,12 @@ pub struct VillageTasksConfig {
     pub cycle_interval_secs: u64,
     /// Claim finished Daily / Season Challenges rewards.
     pub daily_bonus: bool,
+    /// When Daily/Season reward storage is full, sell/convert reward to Gems instead of skipping + Discord alert.
+    #[serde(default)]
+    pub daily_bonus_sell_when_full: bool,
+    /// Optional custom priority keywords for "Choose Your Reward!" popup (empty = built-in smart priority).
+    #[serde(default)]
+    pub daily_bonus_reward_priority: Vec<String>,
     /// Claim finished Profile Achievements rewards.
     pub achievements: bool,
     /// Collect free/crafted Clan Capital Gold from the Forge.
@@ -705,6 +711,8 @@ impl Default for VillageTasksConfig {
             upgrade_interval_secs: 300,
             cycle_interval_secs: 30,
             daily_bonus: false,
+            daily_bonus_sell_when_full: false,
+            daily_bonus_reward_priority: Vec::new(),
             achievements: false,
             clan_capital_gold: false,
             clan_capital_contribute: false,

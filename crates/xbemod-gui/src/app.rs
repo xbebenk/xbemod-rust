@@ -2650,6 +2650,69 @@ impl ConfigApp {
                             );
                         });
                     });
+                    ui.add_space(4.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.daily_bonus,
+                        "Claim Daily / Season Challenges (auto-claim + Chest + Reward OCR)",
+                    );
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        ui.vertical(|ui| {
+                            widgets::toggle_switch(
+                                ui,
+                                &mut s.config.village.daily_bonus_sell_when_full,
+                                "Sell when Storage Full (tetap ping Discord + screenshot di kedua mode)",
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "Reward Priority Order (kosong = default pintar: Books > Runes > Shovel > Potions > Loot)",
+                                )
+                                .size(12.0)
+                                .color(TEXT_SECONDARY),
+                            );
+                            const DAILY_REWARD_SUGGESTIONS: &[&str] = &[
+                                "Book of Everything",
+                                "Book of Heroes",
+                                "Book of Building",
+                                "Book of Fighting",
+                                "Book of Spells",
+                                "Rune of Dark Elixir",
+                                "Rune of Gold",
+                                "Rune of Elixir",
+                                "Rune of Builder Gold",
+                                "Rune of Builder Elixir",
+                                "Shovel of Obstacles",
+                                "Builder Potion",
+                                "Research Potion",
+                                "Pet Potion",
+                                "Wall Ring",
+                                "Chest",
+                                "Clock Tower Potion",
+                                "Resource Potion",
+                                "Hero Potion",
+                                "Power Potion",
+                                "Super Potion",
+                                "Training Potion",
+                                "Dark Elixir",
+                                "Capital Gold",
+                                "Gold",
+                                "Elixir",
+                                "Builder Gold",
+                                "Builder Elixir",
+                            ];
+                            widgets::string_list_editor(
+                                ui,
+                                "daily_bonus_reward_priority",
+                                &mut s.config.village.daily_bonus_reward_priority,
+                                &mut s.list_drafts,
+                                "Reward name (e.g. Builder Potion)",
+                                DAILY_REWARD_SUGGESTIONS,
+                            );
+                        });
+                    });
                     ui.add_space(10.0);
 
                     egui::Grid::new("village_intervals_grid")
@@ -2699,15 +2762,8 @@ impl ConfigApp {
                     });
                     ui.add_space(4.0);
                     ui.add_enabled_ui(false, |ui| {
-                        s.config.village.daily_bonus = false;
                         s.config.village.clan_capital_contribute = false;
                         s.config.village.clan_games = false;
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.village.daily_bonus,
-                            "Claim Daily / Season Challenges",
-                        );
-                        ui.add_space(3.0);
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.village.clan_capital_contribute,
@@ -3754,6 +3810,131 @@ impl ConfigApp {
                         let obs_mx = s.vision_gembox_margin_x;
                         let obs_my = s.vision_gembox_margin_y;
                         let obs_conf = s.vision_obs_min_conf;
+                        if ui
+                            .button(format!("{}  Daily Bonus", icons::SCAN))
+                            .on_hover_text(
+                                "Dry-run: scan badge (p3/p4), check_mark, badge_info, claim & chest + overlay. Live: klaim semua reward, buka chest (5x + ChestPageCollect), OCR popup 'Choose Your Reward!', cek storage_full.png (2s), lalu tutup window.",
+                            )
+                            .clicked()
+                        {
+                            let mode_lbl = if village_dry_run { "dry-run" } else { "live" };
+                            s.add_log(
+                                "INFO",
+                                &format!("VisionTester: running Daily Bonus ({})...", mode_lbl),
+                            );
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                true,
+                                false,
+                                "Running Daily Bonus...",
+                                move |mut b| async move {
+                                    match xbemod_core::village::daily_bonus::check_daily_bonus_with_options(
+                                        &mut b,
+                                        village_dry_run,
+                                        true,
+                                    )
+                                    .await
+                                    {
+                                        Ok((_triggered, msg)) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            log: Some(format!(
+                                                "VisionTester [Daily Bonus]: {}",
+                                                msg
+                                            )),
+                                            status: msg,
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("daily_bonus error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
+                        if ui
+                            .button(format!("{}  Reward Choice OCR", icons::SCAN))
+                            .on_hover_text(
+                                "Buka popup 'Choose Your Reward!' secara manual lalu klik ini untuk dump crop OCR kiri (215,195,290,33) & kanan (565,195,290,33) + glyph ke Logs/village_crops/daily_reward_glyphs/ dan overlay crosshair X (910,105).",
+                            )
+                            .clicked()
+                        {
+                            s.add_log("INFO", "VisionTester: running Reward Choice OCR dump...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                true,
+                                false,
+                                "Running Reward Choice OCR...",
+                                move |mut b| async move {
+                                    match xbemod_core::village::daily_bonus::test_dump_reward_choice_ocr_manual(
+                                        &mut b,
+                                    )
+                                    .await
+                                    {
+                                        Ok(msg) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            log: Some(format!(
+                                                "VisionTester [Reward Choice OCR]: {}",
+                                                msg
+                                            )),
+                                            status: msg,
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("reward_choice_ocr error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
+                        if ui
+                            .button(format!("{}  Storage Full / Sell", icons::COINS))
+                            .on_hover_text(
+                                "Buka popup Storage Full secara manual lalu klik ini untuk cek storage_full.png (560,120,120,120) & sell_for_gems.png (400,470,270,130). Jika Dry-run OFF & 'Sell when Storage Full' OFF: hanya sebutkan coord tombol Sell. Jika keduanya ON: klik tombol Sell.",
+                            )
+                            .clicked()
+                        {
+                            let mode_lbl = if village_dry_run { "dry-run" } else { "live" };
+                            s.add_log(
+                                "INFO",
+                                &format!("VisionTester: running Storage Full / Sell ({})...", mode_lbl),
+                            );
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                true,
+                                false,
+                                "Checking Storage Full / Sell...",
+                                move |mut b| async move {
+                                    match xbemod_core::village::daily_bonus::test_storage_full_sell_manual(
+                                        &mut b,
+                                        village_dry_run,
+                                    )
+                                    .await
+                                    {
+                                        Ok(msg) => Ok(VisionTaskResult {
+                                            target: VisionTarget::Village,
+                                            level: "INFO",
+                                            log: Some(format!(
+                                                "VisionTester [Storage Full / Sell]: {}",
+                                                msg
+                                            )),
+                                            status: msg,
+                                            scenery: None,
+                                            detected_th: None,
+                                        }),
+                                        Err(e) => Ok(VisionTaskResult::err(
+                                            VisionTarget::Village,
+                                            format!("storage_full_sell error: {}", e),
+                                        )),
+                                    }
+                                },
+                            );
+                        }
                         if ui
                             .button(format!("{}  Clear Obstacles", icons::TREE))
                             .on_hover_text(
@@ -6321,7 +6502,7 @@ impl ConfigApp {
                         Some("Planned improvements for upcoming updates"),
                         |_s, ui| {
                             for item in [
-                                "Village chores: Daily/Season Challenges, Clan Capital Contribute, and Clan Games.",
+                                "Village chores: Clan Capital Contribute and Clan Games.",
                                 "Dead Base detection, Book of Heroes automation, Saved Army training, and Request troop editor.",
                                 "Broader SmartFarm/Spells templates (Scattershot, Spell Tower, mid-TH levels) and remaining scenery calibration (AQ).",
                             ] {

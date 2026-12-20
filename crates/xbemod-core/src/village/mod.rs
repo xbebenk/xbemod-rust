@@ -12,6 +12,7 @@ use std::time::Duration;
 use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
 pub mod achievements;
 pub mod clan_capital;
+pub mod daily_bonus;
 pub mod free_magic_items;
 pub mod gembox;
 pub mod report;

@@ -382,7 +382,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(550, 650, 0xDE, 0xA5, 0x79), // lantai krem
                 PixelPoint::rgb(550, 622, 0x88, 0xD4, 0x3B), // hijau button collect
             ],
-            chestpage_collect_ok: (550, 610, 0, 0),
+            chestpage_collect_ok: (480, 590, 140, 40),
 
             profile_btn: (25, 35, 70, 70),
             settings_modal: [
@@ -616,8 +616,8 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "snackpack", roi: (835, 385, 60, 60) },
     ScreenTemplateSpec { stage_key: "snackpack_collect", roi: (490, 580, 60, 60) }, 
     ScreenTemplateSpec { stage_key: "problem", roi: (485, 315, 60, 60) },
-    ScreenTemplateSpec { stage_key: "chestpage", roi: (790, 125, 60, 60) },
-    ScreenTemplateSpec { stage_key: "chestpage_collect", roi: (520, 590, 60, 60) },
+    ScreenTemplateSpec { stage_key: "chestpage", roi: (690, 520, 100, 80) },
+    ScreenTemplateSpec { stage_key: "chestpage_collect", roi: (480, 590, 140, 40) },
     ScreenTemplateSpec { stage_key: "settings_modal", roi: (825, 80, 100, 60) }, //done
     ScreenTemplateSpec { stage_key: "supercell_drawer", roi: (840, 290, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "chat_drawer", roi: (430, 325, 60, 60) }, //done

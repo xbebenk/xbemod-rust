@@ -26,6 +26,7 @@ struct AccountState {
     last_attack: Option<Instant>,
     last_collect: Option<Instant>,
     last_gembox_check: Option<Instant>,
+    last_daily_bonus_check: Option<Instant>,
     last_achievements_check: Option<Instant>,
     last_free_magic_check: Option<Instant>,
     last_clan_capital_check: Option<Instant>,
@@ -114,6 +115,7 @@ pub struct Bot {
     pub last_attack: Option<Instant>,
     pub last_collect: Option<Instant>,
     pub last_gembox_check: Option<Instant>,
+    pub last_daily_bonus_check: Option<Instant>,
     pub last_achievements_check: Option<Instant>,
     pub last_free_magic_check: Option<Instant>,
     pub last_clan_capital_check: Option<Instant>,
@@ -326,6 +328,7 @@ impl Bot {
             last_attack: None,
             last_collect: None,
             last_gembox_check: None,
+            last_daily_bonus_check: None,
             last_achievements_check: None,
             last_free_magic_check: None,
             last_clan_capital_check: None,
@@ -896,7 +899,22 @@ impl Bot {
         if !self.config.village.daily_bonus {
             return Ok(());
         }
-        tracing::debug!("check_daily_bonus: belum diimplementasikan (skip)");
+        let now = Instant::now();
+        if !is_cooldown_due(self.last_daily_bonus_check, self.collect_interval, now) {
+            return Ok(());
+        }
+        self.set_telemetry_step("Checking Daily / Season Challenges");
+        match crate::village::daily_bonus::claim_daily_bonus(self).await {
+            Ok(claimed) => {
+                if claimed > 0 {
+                    tracing::info!("Daily Bonus: {} reward berhasil diklaim.", claimed);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("Daily Bonus gagal: {e:#}");
+            }
+        }
+        self.last_daily_bonus_check = Some(Instant::now());
         Ok(())
     }
 
@@ -1106,6 +1124,7 @@ impl Bot {
                     last_attack: self.last_attack,
                     last_collect: self.last_collect,
                     last_gembox_check: self.last_gembox_check,
+                    last_daily_bonus_check: self.last_daily_bonus_check,
                     last_achievements_check: self.last_achievements_check,
                     last_free_magic_check: self.last_free_magic_check,
                     last_clan_capital_check: self.last_clan_capital_check,
@@ -1139,6 +1158,7 @@ impl Bot {
         self.last_attack = next_state.last_attack;
         self.last_collect = next_state.last_collect;
         self.last_gembox_check = next_state.last_gembox_check;
+        self.last_daily_bonus_check = next_state.last_daily_bonus_check;
         self.last_achievements_check = next_state.last_achievements_check;
         self.last_free_magic_check = next_state.last_free_magic_check;
         self.last_clan_capital_check = next_state.last_clan_capital_check;
