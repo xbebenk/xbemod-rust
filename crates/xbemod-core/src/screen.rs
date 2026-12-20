@@ -382,7 +382,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(550, 650, 0xDE, 0xA5, 0x79), // lantai krem
                 PixelPoint::rgb(550, 622, 0x88, 0xD4, 0x3B), // hijau button collect
             ],
-            chestpage_collect_ok: (480, 590, 140, 40),
+            chestpage_collect_ok: (550, 610, 0, 0),
 
             profile_btn: (25, 35, 70, 70),
             settings_modal: [
@@ -640,7 +640,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "post_defense", roi: (24, 640, 100, 100) },
     ScreenTemplateSpec { stage_key: "live_replay", roi: (960, 330, 70, 70) }, //done
     ScreenTemplateSpec { stage_key: "star_bonus_page", roi: (520, 570, 80, 50) },
-    ScreenTemplateSpec { stage_key: "builder_menu", roi: (1020, 15, 60, 60) },
+    ScreenTemplateSpec { stage_key: "builder_menu", roi: (1020, 0, 60, 60) },
     ScreenTemplateSpec { stage_key: "upgrade_window", roi: (980, 60, 60, 60) },
     ScreenTemplateSpec { stage_key: "upgrade_window_bb_lab", roi: (580, 30, 60, 50) }, //done
     ScreenTemplateSpec { stage_key: "event_window", roi: (490, 25, 90, 60) },
