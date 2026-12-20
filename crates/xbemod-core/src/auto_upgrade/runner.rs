@@ -421,6 +421,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                                 &candidate.name,
                                 &cost_txt,
                             );
+                            bot.record_upgrade_spent(candidate.resource, candidate.cost as u64);
                         }
                         apply_upgrade_cost(
                             candidate.resource,
@@ -1028,6 +1029,7 @@ async fn run_drawer_single_tab(
                 &target.name,
                 &cost_txt,
             );
+            bot.record_upgrade_spent(target.resource, target.cost as u64);
         }
         let mut dummy_builders = 0u32;
         apply_upgrade_cost(target.resource, target.cost, gold, elixir, dark, &mut dummy_builders);
@@ -1355,6 +1357,7 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
             &target.name,
             &cost_txt,
         );
+        bot.record_upgrade_spent(target.resource, 0);
         prev_pick = Some((target_scroll, target.score));
         crate::control::sleep_control(Duration::from_millis(450)).await?;
     }

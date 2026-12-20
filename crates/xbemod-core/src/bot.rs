@@ -55,6 +55,27 @@ pub enum RunState {
     Stopped,
 }
 
+/// Per-account runtime status & cumulative session stats shared with the GUI.
+#[derive(Debug, Clone, Default)]
+pub struct AccountRuntimeSnapshot {
+    pub slot: u32,
+    pub is_excluded: bool,
+    pub exclude_reason: Option<String>,
+    pub town_hall_level: Option<u8>,
+    pub village_report: Option<crate::village::report::VillageReport>,
+    pub gain_gold: u64,
+    pub gain_elixir: u64,
+    pub gain_dark: u64,
+    pub attacks: u32,
+    pub wins: u32,
+    pub spent_gold: u64,
+    pub spent_elixir: u64,
+    pub spent_dark: u64,
+    pub upgrades_started: u32,
+    pub donated_items: u64,
+    pub last_seen_epoch_secs: Option<u64>,
+}
+
 /// Live runtime snapshot shared with the GUI (step status, active slot, throttled preview).
 #[derive(Debug, Clone, Default)]
 pub struct BotTelemetry {
@@ -70,6 +91,7 @@ pub struct BotTelemetry {
     pub attack_report: crate::attack::report::SessionLootReport,
     pub village_report: Option<crate::village::report::VillageReport>,
     pub town_hall_level: Option<u8>,
+    pub accounts: Vec<AccountRuntimeSnapshot>,
 }
 
 /// The main bot struct tying together profile, vision, emulator, and scheduler.
@@ -140,6 +162,7 @@ pub struct Bot {
     pub switch_accounts: Vec<u32>, // misal: vec![1, 2, 3, 4], kosong = nonaktif
     account_cursor: usize,
     account_timers: HashMap<u32, AccountState>,
+    account_snapshots: std::collections::BTreeMap<u32, AccountRuntimeSnapshot>,
     just_switched_account: bool,
     pending_start_account: Option<u32>,
     pending_switch_target: Option<(u32, usize)>,
@@ -301,6 +324,26 @@ impl Bot {
             config.general.emulator.clone(),
             config.general.instance.clone(),
         );
+        let account_snapshots = {
+            let mut map = std::collections::BTreeMap::new();
+            if switch_accounts.is_empty() {
+                let s = pending_start_account.unwrap_or(1);
+                map.insert(s, AccountRuntimeSnapshot {
+                    slot: s,
+                    town_hall_level: config.general.account_th(s),
+                    ..Default::default()
+                });
+            } else {
+                for &s in &switch_accounts {
+                    map.entry(s).or_insert_with(|| AccountRuntimeSnapshot {
+                        slot: s,
+                        town_hall_level: config.general.account_th(s),
+                        ..Default::default()
+                    });
+                }
+            }
+            map
+        };
         let mut bot = Self {
             profile,
             config,
@@ -350,6 +393,7 @@ impl Bot {
             switch_accounts,
             account_cursor: initial_cursor,
             account_timers: HashMap::new(),
+            account_snapshots,
             just_switched_account: false,
             pending_start_account,
             pending_switch_target: None,
@@ -556,12 +600,136 @@ impl Bot {
         }
     }
 
+    fn epoch_now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn current_snapshot_slot(&self) -> u32 {
+        self.active_account_slot()
+            .or(self.pending_start_account)
+            .unwrap_or(1)
+    }
+
+    pub(crate) fn sync_account_snapshots_to_telemetry(&self) {
+        if let Ok(mut t) = self.telemetry.lock() {
+            t.accounts = self.account_snapshots.values().cloned().collect();
+        }
+    }
+
+    fn update_account_snapshot(&mut self, slot: u32, f: impl FnOnce(&mut AccountRuntimeSnapshot)) {
+        let th_fallback = self.config.general.account_th(slot);
+        let entry = self.account_snapshots.entry(slot).or_insert_with(|| {
+            AccountRuntimeSnapshot {
+                slot,
+                town_hall_level: th_fallback,
+                ..Default::default()
+            }
+        });
+        f(entry);
+        self.sync_account_snapshots_to_telemetry();
+    }
+
+    pub(crate) fn record_upgrade_spent(
+        &mut self,
+        resource: crate::auto_upgrade::models::ResourceType,
+        cost: u64,
+    ) {
+        let slot = self.current_snapshot_slot();
+        let now = Self::epoch_now_secs();
+        self.update_account_snapshot(slot, |snap| {
+            match resource {
+                crate::auto_upgrade::models::ResourceType::Gold => {
+                    snap.spent_gold = snap.spent_gold.saturating_add(cost);
+                }
+                crate::auto_upgrade::models::ResourceType::Elixir => {
+                    snap.spent_elixir = snap.spent_elixir.saturating_add(cost);
+                }
+                crate::auto_upgrade::models::ResourceType::DarkElixir => {
+                    snap.spent_dark = snap.spent_dark.saturating_add(cost);
+                }
+                _ => {}
+            }
+            snap.upgrades_started = snap.upgrades_started.saturating_add(1);
+            snap.last_seen_epoch_secs = Some(now);
+        });
+    }
+
+    pub(crate) fn record_donate_items(&mut self, items: u64) {
+        if items == 0 {
+            return;
+        }
+        let slot = self.current_snapshot_slot();
+        let now = Self::epoch_now_secs();
+        self.update_account_snapshot(slot, |snap| {
+            snap.donated_items = snap.donated_items.saturating_add(items);
+            snap.last_seen_epoch_secs = Some(now);
+        });
+    }
+
+    fn send_exclude_discord_alert(
+        &mut self,
+        slot: u32,
+        halt_when: xbemod_common::HaltAttackWhen,
+        remaining_accounts: usize,
+    ) {
+        use crate::notify::{format_number, NotifyEvent, NotifyMessage, NotifySeverity};
+        let label = self.config.general.account_label(slot);
+        let vr_txt = self
+            .account_snapshots
+            .get(&slot)
+            .and_then(|s| s.village_report.as_ref())
+            .map(|r| {
+                format!(
+                    " | Resource terakhir: G={} E={} D={} Gems={} Builders={}/{}",
+                    format_number(r.gold),
+                    format_number(r.elixir),
+                    format_number(r.dark),
+                    format_number(r.gems),
+                    r.free_builders,
+                    r.total_builders
+                )
+            })
+            .unwrap_or_default();
+        let desc = if remaining_accounts == 0 {
+            format!(
+                "Akun {} (slot terakhir) dikeluarkan dari switch karena {:?}{}. Bot dihentikan.",
+                label, halt_when, vr_txt
+            )
+        } else {
+            format!(
+                "Akun {} dikeluarkan dari rotasi multi-account karena {:?}{} (sisa {} akun aktif).",
+                label, halt_when, vr_txt, remaining_accounts
+            )
+        };
+        self.notifier.send(NotifyMessage {
+            event: NotifyEvent::ManualAction,
+            severity: NotifySeverity::Warning,
+            title: format!("Akun Excluded (Storage Full): {}", label),
+            description: desc,
+            fields: Vec::new(),
+            screenshot_path: None,
+            ping: true,
+            delete_screenshot_after_send: false,
+            cooldown_key: Some(format!("exclude_acc:{}:{}", slot, self.notifier.account_key())),
+            cooldown: Duration::from_secs(4 * 3600),
+        });
+    }
+
     pub(crate) fn record_village_report(&mut self, report: crate::village::report::VillageReport) {
         if report.ok || report.gold > 0 || report.elixir > 0 {
             self.last_village_report = Some(report.clone());
             if let Ok(mut t) = self.telemetry.lock() {
-                t.village_report = Some(report);
+                t.village_report = Some(report.clone());
             }
+            let slot = self.current_snapshot_slot();
+            let now = Self::epoch_now_secs();
+            self.update_account_snapshot(slot, |snap| {
+                snap.village_report = Some(report);
+                snap.last_seen_epoch_secs = Some(now);
+            });
         }
     }
 
@@ -585,14 +753,25 @@ impl Bot {
         if let Ok(mut t) = self.telemetry.lock() {
             t.town_hall_level = (th > 0).then_some(th);
         }
+        if th > 0 {
+            let slot = self.current_snapshot_slot();
+            self.update_account_snapshot(slot, |snap| {
+                snap.town_hall_level = Some(th);
+            });
+        }
     }
 
     pub(crate) fn update_cached_elixir(&mut self, elixir: u64) {
         if let Some(ref mut r) = self.last_village_report {
             r.elixir = elixir;
+            let updated = r.clone();
             if let Ok(mut t) = self.telemetry.lock() {
-                t.village_report = Some(r.clone());
+                t.village_report = Some(updated.clone());
             }
+            let slot = self.current_snapshot_slot();
+            self.update_account_snapshot(slot, |snap| {
+                snap.village_report = Some(updated);
+            });
         }
     }
 
@@ -829,6 +1008,22 @@ impl Bot {
                 t.attack_report = self.attack_report.clone();
                 t.session_elapsed_secs = elapsed_secs;
             }
+            let atk_slot = active_acc.unwrap_or_else(|| self.current_snapshot_slot());
+            let now_atk = Self::epoch_now_secs();
+            let g_gold = entry.gained_loot.gold.saturating_add(entry.bonus_loot.gold);
+            let g_elix = entry.gained_loot.elixir.saturating_add(entry.bonus_loot.elixir);
+            let g_dark = entry.gained_loot.dark.saturating_add(entry.bonus_loot.dark);
+            let won = entry.won.unwrap_or(false);
+            self.update_account_snapshot(atk_slot, |snap| {
+                snap.gain_gold = snap.gain_gold.saturating_add(g_gold);
+                snap.gain_elixir = snap.gain_elixir.saturating_add(g_elix);
+                snap.gain_dark = snap.gain_dark.saturating_add(g_dark);
+                snap.attacks = snap.attacks.saturating_add(1);
+                if won {
+                    snap.wins = snap.wins.saturating_add(1);
+                }
+                snap.last_seen_epoch_secs = Some(now_atk);
+            });
 
             self.last_attack = Some(Instant::now());
             self.needs_converge = true;
@@ -1046,17 +1241,32 @@ impl Bot {
                         }
                         excluded_current_account = true;
                         excluded_account_id = Some(removed);
+                        let remaining = self.switch_accounts.len();
                         if let Ok(mut t) = self.telemetry.lock() {
-                            t.account_total = self.switch_accounts.len();
+                            t.account_total = remaining;
                         }
+                        let now_ex = Self::epoch_now_secs();
+                        self.update_account_snapshot(removed, |snap| {
+                            snap.is_excluded = true;
+                            snap.exclude_reason = Some(format!("{:?}", halt_when));
+                            snap.last_seen_epoch_secs = Some(now_ex);
+                        });
+                        self.send_exclude_discord_alert(removed, halt_when, remaining);
                         tracing::warn!(
                             "Halt Attack ({:?}): slot #{} dikeluarkan dari rotasi switch (sisa {} akun).",
                             halt_when,
                             removed,
-                            self.switch_accounts.len()
+                            remaining
                         );
                     } else if self.switch_accounts.len() == 1 {
                         let removed = self.switch_accounts.remove(0);
+                        let now_ex = Self::epoch_now_secs();
+                        self.update_account_snapshot(removed, |snap| {
+                            snap.is_excluded = true;
+                            snap.exclude_reason = Some(format!("{:?}", halt_when));
+                            snap.last_seen_epoch_secs = Some(now_ex);
+                        });
+                        self.send_exclude_discord_alert(removed, halt_when, 0);
                         tracing::warn!(
                             "Halt Attack ({:?}): slot #{} (akun terakhir) storage penuh; menghentikan bot.",
                             halt_when,
@@ -1400,6 +1610,7 @@ impl Bot {
     /// Single iteration of the main loop.
     async fn main_loop_iteration(&mut self) -> Result<bool> {
         // 1. Pastikan emulator & CoC aktif
+        self.sync_account_snapshots_to_telemetry();
         self.set_telemetry_step("Checking emulator & game");
         self.ensure_ready().await?;
         if let Some(cont) = self.check_abort() {

@@ -873,6 +873,7 @@ pub async fn run_donate_cc_in_open_chat(bot: &mut Bot) -> Result<usize> {
             let total_clicks = plan.total_clicks;
             if total_clicks > 0 {
                 requests_served += 1;
+                bot.record_donate_items(total_clicks as u64);
                 tracing::info!("donate: terkirim {} klik pada request ini", total_clicks);
             }
 

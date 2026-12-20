@@ -423,6 +423,7 @@ pub struct ConfigApp {
     idle_adb_serial: String,
     preview_dirty: bool,
     last_attack_report: Option<xbemod_core::SessionLootReport>,
+    last_accounts_snapshot: Vec<xbemod_core::AccountRuntimeSnapshot>,
     last_village_report: Option<xbemod_core::village::report::VillageReport>,
     last_session_elapsed_secs: u64,
     last_active_account: Option<u32>,
@@ -444,7 +445,8 @@ struct NavItem {
 const NAV_DASHBOARD: usize = 0;
 const NAV_LOGS: usize = 1;
 const NAV_ATTACK_REPORT: usize = 2;
-const NAV_EMULATOR: usize = 9;
+const NAV_ACCOUNTS: usize = 3;
+const NAV_EMULATOR: usize = 10;
 
 const NAV: &[NavItem] = &[
     NavItem {
@@ -464,6 +466,12 @@ const NAV: &[NavItem] = &[
         icon: icons::COINS,
         title: "Attack Report",
         subtitle: "Session loot totals, per-account breakdown, and raid history",
+    },
+    NavItem {
+        section: None,
+        icon: icons::USER,
+        title: "Accounts",
+        subtitle: "Per-account resources, builders, gain, upgrade spent, donate & rotation status",
     },
     NavItem {
         section: None,
@@ -635,6 +643,7 @@ impl ConfigApp {
             idle_adb_serial: String::new(),
             preview_dirty: false,
             last_attack_report: None,
+            last_accounts_snapshot: Vec::new(),
             last_village_report: None,
             last_session_elapsed_secs: 0,
             last_active_account: None,
@@ -1350,10 +1359,25 @@ impl eframe::App for ConfigApp {
                                     ui.add_space(2.0);
                                 }
                             }
+                            let acct_badge = self.bot_telemetry.as_ref().and_then(|arc| arc.lock().ok()).and_then(|t| {
+                                if t.accounts.is_empty() {
+                                    return None;
+                                }
+                                let excl = t.accounts.iter().filter(|a| a.is_excluded).count();
+                                if excl > 0 {
+                                    Some(format!("{} full", excl))
+                                } else if t.accounts.len() > 1 {
+                                    Some(format!("{}/{}", t.accounts.len(), t.accounts.len()))
+                                } else {
+                                    None
+                                }
+                            });
                             let badge = if i == NAV_LOGS && log_count > 0 {
                                 Some(log_count.to_string())
                             } else if i == NAV_ATTACK_REPORT && attack_count > 0 {
                                 Some(attack_count.to_string())
+                            } else if i == NAV_ACCOUNTS {
+                                acct_badge
                             } else {
                                 None
                             };
@@ -1453,13 +1477,14 @@ impl eframe::App for ConfigApp {
                     0 => self.dashboard_tab(ctx, ui),
                     1 => self.logs_tab(ui),
                     2 => self.attack_report_tab(ui),
-                    3 => self.vision_tab(ui),
-                    4 => self.village_tab(ui),
-                    5 => self.attack_search_tab(ui),
-                    6 => self.upgrades_tab(ui),
-                    7 => self.donate_tab(ui),
-                    8 => self.general_accounts_tab(ui),
-                    9 => self.card_with_icon(
+                    3 => self.accounts_status_tab(ui),
+                    4 => self.vision_tab(ui),
+                    5 => self.village_tab(ui),
+                    6 => self.attack_search_tab(ui),
+                    7 => self.upgrades_tab(ui),
+                    8 => self.donate_tab(ui),
+                    9 => self.general_accounts_tab(ui),
+                    10 => self.card_with_icon(
                         ui,
                         icons::MONITOR,
                         "MuMu Emulator Controls",
@@ -1468,8 +1493,8 @@ impl eframe::App for ConfigApp {
                             s.emulator_tab(ui);
                         },
                     ),
-                    10 => self.notify_advanced_tab(ui),
-                    11 => self.about_tab(ui),
+                    11 => self.notify_advanced_tab(ui),
+                    12 => self.about_tab(ui),
                     _ => {}
                 }
             });
@@ -2386,6 +2411,319 @@ impl ConfigApp {
         });
     }
 
+    fn fmt_compact_res(v: u64) -> String {
+        if v >= 1_000_000 {
+            format!("{:.2}M", v as f64 / 1_000_000.0)
+        } else if v >= 10_000 {
+            format!("{}K", v / 1_000)
+        } else if v >= 1_000 {
+            format!("{:.1}K", v as f64 / 1_000.0)
+        } else {
+            v.to_string()
+        }
+    }
+
+    fn fmt_epoch_ago(epoch_opt: Option<u64>) -> String {
+        let Some(ts) = epoch_opt else {
+            return "-".to_string();
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let diff = now.saturating_sub(ts);
+        if diff < 15 {
+            "just now".to_string()
+        } else if diff < 60 {
+            format!("{}s ago", diff)
+        } else if diff < 3600 {
+            format!("{}m ago", diff / 60)
+        } else {
+            format!("{}h {}m ago", diff / 3600, (diff % 3600) / 60)
+        }
+    }
+
+    fn accounts_status_tab(&mut self, ui: &mut egui::Ui) {
+        let mut active_slot_live: Option<u32> = None;
+        if let Some((accs, active)) = self
+            .bot_telemetry
+            .as_ref()
+            .and_then(|arc| arc.lock().ok())
+            .map(|t| (t.accounts.clone(), t.active_account))
+        {
+            if !accs.is_empty() {
+                self.last_accounts_snapshot = accs;
+            }
+            active_slot_live = active;
+        }
+
+        let rows: Vec<xbemod_core::AccountRuntimeSnapshot> = if !self.last_accounts_snapshot.is_empty() {
+            self.last_accounts_snapshot.clone()
+        } else if !self.config.general.switch_accounts.is_empty() {
+            self.config
+                .general
+                .switch_accounts
+                .iter()
+                .map(|&slot| xbemod_core::AccountRuntimeSnapshot {
+                    slot,
+                    town_hall_level: self.config.general.account_th(slot),
+                    ..Default::default()
+                })
+                .collect()
+        } else {
+            let s = self.config.general.start_account.unwrap_or(1);
+            vec![xbemod_core::AccountRuntimeSnapshot {
+                slot: s,
+                town_hall_level: self.config.general.account_th(s),
+                ..Default::default()
+            }]
+        };
+
+        let total_accounts = rows.len();
+        let excluded_count = rows.iter().filter(|r| r.is_excluded).count();
+        let active_count = total_accounts.saturating_sub(excluded_count);
+
+        let sum_gain_g: u64 = rows.iter().map(|r| r.gain_gold).sum();
+        let sum_gain_e: u64 = rows.iter().map(|r| r.gain_elixir).sum();
+        let sum_gain_d: u64 = rows.iter().map(|r| r.gain_dark).sum();
+        let sum_spent_g: u64 = rows.iter().map(|r| r.spent_gold).sum();
+        let sum_spent_e: u64 = rows.iter().map(|r| r.spent_elixir).sum();
+        let sum_spent_d: u64 = rows.iter().map(|r| r.spent_dark).sum();
+        let sum_upg: u32 = rows.iter().map(|r| r.upgrades_started).sum();
+        let sum_donated: u64 = rows.iter().map(|r| r.donated_items).sum();
+
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            let draw_kpi = |ui: &mut egui::Ui, icon: &str, title: &str, value: &str, sub: &str, col: egui::Color32| {
+                egui::Frame::none()
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::symmetric(12.0, 9.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(165.0);
+                        ui.label(RichText::new(format!("{}  {}", icon, title)).size(11.5).color(TEXT_MUTED));
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(value).size(15.5).strong().color(col));
+                        ui.label(RichText::new(sub).size(11.0).color(TEXT_SECONDARY));
+                    });
+            };
+
+            // KPI summary strip
+            ui.horizontal_wrapped(|ui| {
+                draw_kpi(
+                    ui,
+                    icons::USER,
+                    "Rotation",
+                    &format!("{} active / {} excl", active_count, excluded_count),
+                    &format!("{} configured slot(s)", total_accounts),
+                    if excluded_count > 0 { WARNING } else { SUCCESS },
+                );
+                ui.add_space(6.0);
+                draw_kpi(
+                    ui,
+                    icons::COINS,
+                    "Total Gain",
+                    &format!(
+                        "{} / {} / {}",
+                        Self::fmt_compact_res(sum_gain_g),
+                        Self::fmt_compact_res(sum_gain_e),
+                        Self::fmt_compact_res(sum_gain_d)
+                    ),
+                    "Gold / Elixir / Dark",
+                    SUCCESS,
+                );
+                ui.add_space(6.0);
+                draw_kpi(
+                    ui,
+                    icons::HAMMER,
+                    "Total Spent",
+                    &format!(
+                        "{} / {} / {}",
+                        Self::fmt_compact_res(sum_spent_g),
+                        Self::fmt_compact_res(sum_spent_e),
+                        Self::fmt_compact_res(sum_spent_d)
+                    ),
+                    &format!("{} upgrade(s)", sum_upg),
+                    ACCENT,
+                );
+                ui.add_space(6.0);
+                draw_kpi(
+                    ui,
+                    icons::HEART,
+                    "Total Donated",
+                    &format!("{} items", sum_donated),
+                    "Troops / Spells / Sieges",
+                    TEXT_PRIMARY,
+                );
+            });
+
+            ui.add_space(10.0);
+
+            self.card_with_icon(
+                ui,
+                icons::USER,
+                "Per-Account Live Status",
+                Some("Last known resources, builders, switch state, gain, upgrade spent & donate stats"),
+                |s, ui| {
+                    egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+                        egui::Grid::new("accounts_status_table")
+                            .num_columns(11)
+                            .striped(true)
+                            .spacing([14.0, 8.0])
+                            .show(ui, |ui| {
+                                for h in [
+                                    "Account",
+                                    "TH",
+                                    "Status",
+                                    "Gold",
+                                    "Elixir",
+                                    "Dark",
+                                    "Gems",
+                                    "Builders",
+                                    "Gain (G/E/D)",
+                                    "Spent (G/E/D)",
+                                    "Donated / Seen",
+                                ] {
+                                    ui.label(RichText::new(h).size(11.5).strong().color(TEXT_MUTED));
+                                }
+                                ui.end_row();
+
+                                for row in &rows {
+                                    let label = s.config.general.account_label(row.slot);
+                                    let is_current = s.running && active_slot_live == Some(row.slot);
+
+                                    // Account
+                                    let acc_color = if is_current {
+                                        SUCCESS
+                                    } else if row.is_excluded {
+                                        DANGER
+                                    } else {
+                                        TEXT_PRIMARY
+                                    };
+                                    ui.label(RichText::new(&label).strong().color(acc_color));
+
+                                    // TH
+                                    let th_str = row
+                                        .town_hall_level
+                                        .map(|v| format!("TH{}", v))
+                                        .unwrap_or_else(|| "-".to_string());
+                                    ui.label(RichText::new(th_str).color(TEXT_SECONDARY));
+
+                                    // Status pill
+                                    let (st_txt, st_col, st_tip) = if row.is_excluded {
+                                        let reason = row
+                                            .exclude_reason
+                                            .as_deref()
+                                            .unwrap_or("Storage Full");
+                                        (
+                                            "Excluded (Full)",
+                                            DANGER,
+                                            format!("Dikeluarkan dari multi-switch: {}", reason),
+                                        )
+                                    } else if is_current {
+                                        (
+                                            "Current",
+                                            SUCCESS,
+                                            "Sedang aktif dijalankan bot".to_string(),
+                                        )
+                                    } else if s.running {
+                                        (
+                                            "Active",
+                                            ACCENT,
+                                            "Masuk antrean rotasi switch".to_string(),
+                                        )
+                                    } else {
+                                        (
+                                            "Idle",
+                                            TEXT_MUTED,
+                                            "Status snapshot sesi terakhir".to_string(),
+                                        )
+                                    };
+                                    egui::Frame::none()
+                                        .fill(st_col.linear_multiply(0.16))
+                                        .stroke(Stroke::new(1.0_f32, st_col.linear_multiply(0.45)))
+                                        .rounding(Rounding::same(5.0))
+                                        .inner_margin(Margin::symmetric(7.0, 2.0))
+                                        .show(ui, |ui| {
+                                            ui.label(RichText::new(st_txt).size(11.0).strong().color(st_col));
+                                        })
+                                        .response
+                                        .on_hover_text(st_tip);
+
+                                    // Resources & Builders
+                                    if let Some(ref vr) = row.village_report {
+                                        ui.label(Self::fmt_compact_res(vr.gold))
+                                            .on_hover_text(format!("Gold: {}", vr.gold));
+                                        ui.label(Self::fmt_compact_res(vr.elixir))
+                                            .on_hover_text(format!("Elixir: {}", vr.elixir));
+                                        ui.label(Self::fmt_compact_res(vr.dark))
+                                            .on_hover_text(format!("Dark Elixir: {}", vr.dark));
+                                        ui.label(vr.gems.to_string())
+                                            .on_hover_text(format!("Gems: {}", vr.gems));
+                                        let b_col = if vr.free_builders > 0 { SUCCESS } else { TEXT_SECONDARY };
+                                        ui.label(
+                                            RichText::new(format!("{}/{}", vr.free_builders, vr.total_builders))
+                                                .color(b_col),
+                                        );
+                                    } else {
+                                        for _ in 0..5 {
+                                            ui.label(RichText::new("-").color(TEXT_MUTED));
+                                        }
+                                    }
+
+                                    // Gain (G/E/D)
+                                    let gain_txt = if row.attacks > 0 {
+                                        format!(
+                                            "+{}/{}/{}",
+                                            Self::fmt_compact_res(row.gain_gold),
+                                            Self::fmt_compact_res(row.gain_elixir),
+                                            Self::fmt_compact_res(row.gain_dark)
+                                        )
+                                    } else {
+                                        "-".to_string()
+                                    };
+                                    ui.label(RichText::new(gain_txt).color(if row.attacks > 0 { SUCCESS } else { TEXT_MUTED }))
+                                        .on_hover_text(format!(
+                                            "{} attack(s), {} win(s) | G={} E={} D={}",
+                                            row.attacks, row.wins, row.gain_gold, row.gain_elixir, row.gain_dark
+                                        ));
+
+                                    // Spent (G/E/D)
+                                    let spent_txt = if row.upgrades_started > 0 {
+                                        format!(
+                                            "-{}/{}/{}",
+                                            Self::fmt_compact_res(row.spent_gold),
+                                            Self::fmt_compact_res(row.spent_elixir),
+                                            Self::fmt_compact_res(row.spent_dark)
+                                        )
+                                    } else {
+                                        "-".to_string()
+                                    };
+                                    ui.label(RichText::new(spent_txt).color(if row.upgrades_started > 0 { ACCENT } else { TEXT_MUTED }))
+                                        .on_hover_text(format!(
+                                            "{} upgrade(s) | G={} E={} D={}",
+                                            row.upgrades_started, row.spent_gold, row.spent_elixir, row.spent_dark
+                                        ));
+
+                                    // Donated / Last Seen
+                                    let ago = Self::fmt_epoch_ago(row.last_seen_epoch_secs);
+                                    ui.label(
+                                        RichText::new(format!("{} | {}", row.donated_items, ago))
+                                            .color(TEXT_SECONDARY),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Donated {} items | Updated: {}",
+                                        row.donated_items, ago
+                                    ));
+
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                },
+            );
+        });
+    }
     fn attack_report_tab(&mut self, ui: &mut egui::Ui) {
         if let Some((rep, secs)) = self
             .bot_telemetry
@@ -6360,6 +6698,7 @@ mod tests {
             idle_adb_serial: String::new(),
             preview_dirty: false,
             last_attack_report: None,
+            last_accounts_snapshot: Vec::new(),
             last_village_report: None,
             last_session_elapsed_secs: 0,
             last_active_account: None,
