@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -82,6 +84,99 @@ jobs:
             "$zipHash  xbemod-$tag-windows-x86_64.zip"
           ) | Set-Content -Path "$dist\SHA256SUMS.txt" -Encoding ASCII
 
+      - name: Generate release notes
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $tagVer = $tag.TrimStart("v")
+          $repo = "${{ github.repository }}"
+          $notes = New-Object System.Collections.Generic.List[string]
+
+          $customBody = $null
+          if (Test-Path "CHANGELOG.md") {
+            $cl = Get-Content -Raw -Path "CHANGELOG.md"
+            $pat = "(?ms)^##\s+\[?(?:v)?$([regex]::Escape($tagVer))\]?[^\r\n]*\r?\n(.*?)(?=^##\s|\z)"
+            $m = [regex]::Match($cl, $pat)
+            if ($m.Success) {
+              $body = $m.Groups[1].Value.Trim()
+              if (-not [string]::IsNullOrWhiteSpace($body)) {
+                $customBody = $body
+              }
+            }
+          }
+
+          if ($customBody) {
+            $notes.Add("## Highlights")
+            $notes.Add($customBody)
+            $notes.Add("")
+          }
+
+          $prevTag = $null
+          $desc = git describe --tags --abbrev=0 "$tag^" 2>$null
+          if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($desc)) {
+            $prevTag = $desc.Trim()
+          }
+
+          $range = if ($prevTag) { "$prevTag..$tag" } else { $tag }
+          $rawCommits = git log $range --no-merges --pretty=format:"%h`t%s" 2>$null
+
+          $feats = New-Object System.Collections.Generic.List[string]
+          $fixes = New-Object System.Collections.Generic.List[string]
+          $others = New-Object System.Collections.Generic.List[string]
+
+          foreach ($line in $rawCommits) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            $parts = $line -split "`t", 2
+            if ($parts.Count -lt 2) { continue }
+            $hash = $parts[0].Trim()
+            $subj = $parts[1].Trim()
+            if ($subj -match '^chore\(release\):') { continue }
+
+            if ($subj -match '^([a-zA-Z]+)(?:\(([^)]+)\))?:\s*(.+)$') {
+              $kind = $Matches[1].ToLower()
+              $scope = $Matches[2]
+              $msg = $Matches[3]
+              $fmt = if ($scope) { "- **$($scope)**: $msg (``$hash``)" } else { "- $msg (``$hash``)" }
+              if ($kind -eq 'feat') {
+                $feats.Add($fmt)
+              } elseif ($kind -eq 'fix') {
+                $fixes.Add($fmt)
+              } else {
+                $others.Add($fmt)
+              }
+            } else {
+              $others.Add("- $subj (``$hash``)")
+            }
+          }
+
+          if ($feats.Count -gt 0) {
+            $notes.Add("### ✨ Features")
+            foreach ($x in $feats) { $notes.Add($x) }
+            $notes.Add("")
+          }
+          if ($fixes.Count -gt 0) {
+            $notes.Add("### 🐛 Bug Fixes")
+            foreach ($x in $fixes) { $notes.Add($x) }
+            $notes.Add("")
+          }
+          if ($others.Count -gt 0) {
+            $notes.Add("### 🔧 Other Changes")
+            foreach ($x in $others) { $notes.Add($x) }
+            $notes.Add("")
+          }
+
+          $notes.Add("### 📦 Downloads (Windows x86_64)")
+          $notes.Add("- ``xbemod-$tag-windows-x86_64.zip`` — Executable + README + GUIDE + LICENSE")
+          $notes.Add("- ``xbemod.exe`` — Standalone single-file binary")
+          $notes.Add("- ``SHA256SUMS.txt`` — Checksum verification")
+          $notes.Add("")
+
+          if ($prevTag) {
+            $notes.Add("**Full Changelog**: https://github.com/$repo/compare/$prevTag...$tag")
+          }
+
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location).Path "dist\RELEASE_NOTES.md"), ($notes -join "`n"), [System.Text.UTF8Encoding]::new($false))
+
       - name: Publish GitHub Release
         shell: pwsh
         env:
@@ -93,4 +188,4 @@ jobs:
             "dist\xbemod-$tag-windows-x86_64.zip" `
             "dist\SHA256SUMS.txt" `
             --title "xbeMod $tag" `
-            --generate-notes
+            --notes-file "dist\RELEASE_NOTES.md"
