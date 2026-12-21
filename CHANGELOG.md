@@ -4,6 +4,10 @@ Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membua
 
 ## [Unreleased]
 
+## [0.4.3]
+- **ADB & Minitouch Anti-Hang Timeouts**: Menambahkan timeout per-command agar bot tidak pernah freeze/deadlock saat socket ADB putus atau zombie di tengah game: `adb_shell` (15s), `take_screenshot` (15s), `adb_connect` (15s), `ensure_ready` `get-state` (5s, MuMu & BlueStacks), sub-command `verify_adb_ready` (`get-state`, `getprop`, `pm path`, `connect` masing-masing 5s — mencegah hang hingga 9 menit), serta `minitouch` (`write_all`/`flush` 5s, `ensure_remote_binary` 10s). Waktu tunggu `adb_wait_for_device` tetap longgar (60s) agar aman dari boot loop pada PC berat.
+- **Anti-Zombie ADB Process**: Menambahkan `cmd.kill_on_drop(true)` pada `adb_command` di `xbemod-emulator` sehingga setiap command ADB yang terkena timeout otomatis mematikan subprocess `adb.exe` terkait di Windows.
+
 ## [0.4.2]
 - **Dedicated Wall Upgrade (Main Village)**: Runner mandiri 2-pass smart via Builder Menu tanpa scan tembok manual di map: Pass 1 mengumpulkan semua variasi cost Wall & early-exit jika saldo di bawah batas minimum (reset scroll via tab Lab -> Buildings), Pass 2 mengeksekusi Wall termurah dengan prioritas Elixir baru Gold (fallback otomatis). Mendukung single-wall maupun multi-wall batch (upgrade_more + dd_wall), serta berjalan independen di FirstCheck dan Step 8 loop utama selama ada builder bebas. Regular auto-upgrade otomatis mengabaikan kartu Wall.
 - **Wall Upgrade Configuration & UI Settings**: Opsi konfigurasi baru WallConfig dengan toggle independen use_gold & use_elixir serta batas cadangan saldo min_gold & min_elixir. Card Settings UI kini dilengkapi kontrol toggle dan input batas minimum tersebut.
