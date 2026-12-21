@@ -537,6 +537,11 @@ const PROFILES_DIR: &str = "Profiles";
 
 impl ConfigApp {
     pub fn new(cc: &eframe::CreationContext<'_>, profile: Option<Profile>) -> Self {
+        let initial_sidebar_collapsed = profile
+            .as_ref()
+            .and_then(|p| crate::load_window_state_for_profile(&p.root))
+            .map(|ws| ws.sidebar_collapsed)
+            .unwrap_or(false);
         apply_modern_theme(&cc.egui_ctx);
         let config = profile
             .as_ref()
@@ -583,9 +588,7 @@ impl ConfigApp {
             tray,
             emu,
             bot_control: None,
-            sidebar_collapsed: crate::load_window_state()
-                .map(|ws| ws.sidebar_collapsed)
-                .unwrap_or(false),
+            sidebar_collapsed: initial_sidebar_collapsed,
             log_collapsed: false,
             log_filter: String::new(),
             log_show_info: true,
@@ -1088,9 +1091,16 @@ impl ConfigApp {
                 self.log_show_debug = p.config.general.debug_log;
                 apply_runtime_debug_flag(self.log_show_debug);
                 self.config = p.config.clone();
+                self.flush_window_state();
+                let next_sidebar_collapsed = crate::load_window_state_for_profile(&p.root)
+                    .map(|ws| ws.sidebar_collapsed);
                 xbemod_common::set_logs_dir(&p.logs_path);
                 self.profile_lock = Some(new_lock);
                 self.profile = Some(p);
+                if let Some(collapsed) = next_sidebar_collapsed {
+                    self.sidebar_collapsed = collapsed;
+                }
+                self.window_state_dirty = false;
                 self.sync_emulator_visibility();
                 let msg = format!("Loaded profile '{}'.", name);
                 self.add_log("INFO", &msg);
@@ -1969,9 +1979,9 @@ impl ConfigApp {
 
     fn flush_window_state(&mut self) {
         if self.window_state_dirty {
-            if let Some(ws) = &mut self.last_window_state {
+            if let (Some(profile), Some(ws)) = (&self.profile, &mut self.last_window_state) {
                 ws.sidebar_collapsed = self.sidebar_collapsed;
-                crate::save_window_state(ws);
+                crate::save_window_state_for_profile(&profile.root, ws);
             }
             self.window_state_dirty = false;
             self.last_window_save = Some(std::time::Instant::now());

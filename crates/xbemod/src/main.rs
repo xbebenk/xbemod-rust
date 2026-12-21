@@ -1269,7 +1269,7 @@ fn run_gui(startup: xbemod_common::GuiProfileStartup) -> Result<()> {
     if let Some(icon) = xbemod_gui::load_app_icon_data() {
         viewport = viewport.with_icon(icon);
     }
-    if let Some(ws) = xbemod_gui::load_window_state() {
+    if let Some(ws) = xbemod_gui::load_window_state_for_profile(&startup.profile.root) {
         viewport = viewport
             .with_position([ws.x, ws.y])
             .with_inner_size([ws.width, ws.height]);
