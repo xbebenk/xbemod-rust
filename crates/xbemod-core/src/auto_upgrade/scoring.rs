@@ -76,7 +76,12 @@ pub fn strip_ocr_trailing_x(norm: &str) -> &str {
 }
 
 /// Apakah upgrade ini diabaikan berdasarkan konfigurasi.
-pub fn check_ignore_upgrade(name: &str, config: &AutoUpgradeConfig) -> bool {
+/// Batas biaya maksimum untuk `low_cost_mode` (wall reserve saat builder sisa 1 & waktu > 1 hari).
+pub const LOW_COST_MAX_COST: u32 = 500_000;
+
+/// Aturan ignore "keras" yang tidak boleh ditembus bahkan pada `low_cost_mode`:
+/// `Wall` saat OFF, `Town Hall` pada `stay_at_th_level`, serta toggle/ignore Hero.
+pub fn check_hard_ignore_upgrade(name: &str, config: &AutoUpgradeConfig) -> bool {
     let norm = if name.contains("Wall") { "Wall" } else { name };
     if norm == "Wall" && !config.walls.enabled {
         return true;
@@ -87,19 +92,6 @@ pub fn check_ignore_upgrade(name: &str, config: &AutoUpgradeConfig) -> bool {
         && config.stay_at_th_level > 0
         && config.town_hall_level >= config.stay_at_th_level
     {
-        return true;
-    }
-    if config.ignored_upgrades.contains(norm) {
-        return true;
-    }
-    let cand_il = cand_norm.replace('l', "i");
-    if config.ignored_upgrades.iter().any(|ig| {
-        let ig_norm = normalize_name(ig);
-        !ig_norm.is_empty()
-            && (cand_norm_raw == ig_norm
-                || cand_norm == ig_norm
-                || cand_il == ig_norm.replace('l', "i"))
-    }) {
         return true;
     }
     if (name.contains("Barbarian") && !config.heroes.king)
@@ -115,6 +107,26 @@ pub fn check_ignore_upgrade(name: &str, config: &AutoUpgradeConfig) -> bool {
         }
     }
     false
+}
+
+pub fn check_ignore_upgrade(name: &str, config: &AutoUpgradeConfig) -> bool {
+    if check_hard_ignore_upgrade(name, config) {
+        return true;
+    }
+    let norm = if name.contains("Wall") { "Wall" } else { name };
+    if config.ignored_upgrades.contains(norm) {
+        return true;
+    }
+    let cand_norm_raw = normalize_name(norm);
+    let cand_norm = strip_ocr_trailing_x(&cand_norm_raw);
+    let cand_il = cand_norm.replace('l', "i");
+    config.ignored_upgrades.iter().any(|ig| {
+        let ig_norm = normalize_name(ig);
+        !ig_norm.is_empty()
+            && (cand_norm_raw == ig_norm
+                || cand_norm == ig_norm
+                || cand_il == ig_norm.replace('l', "i"))
+    })
 }
 
 /// Apakah sumber daya cukup untuk upgrade kandidat.
@@ -748,5 +760,30 @@ mod tests {
         score_pet_candidates(&mut cs, &cfg);
         assert!(cs[2].score > cs[1].score);
         assert!(cs[1].score > cs[0].score);
+    }
+
+    #[test]
+    fn hard_ignore_keeps_wall_th_and_heroes_blocked() {
+        let mut cfg = AutoUpgradeConfig::default();
+        cfg.town_hall_level = 16;
+        cfg.stay_at_th_level = 16;
+        cfg.walls.enabled = false;
+        cfg.heroes.king = false;
+        cfg.ignored_upgrades.insert("Gold Mine".to_string());
+        cfg.ignored_upgrades.insert("Bomb".to_string());
+        cfg.ignored_upgrades.insert("Spring Trap".to_string());
+
+        // Hard ignores stay blocked
+        assert!(check_hard_ignore_upgrade("Wall", &cfg));
+        assert!(check_hard_ignore_upgrade("TownHall", &cfg));
+        assert!(check_hard_ignore_upgrade("BarbarianKing", &cfg));
+
+        // Regular ignored buildings are bypassed only by hard-ignore check
+        assert!(check_ignore_upgrade("GoldMine", &cfg));
+        assert!(check_ignore_upgrade("Bomb", &cfg));
+        assert!(check_ignore_upgrade("SpringTrap", &cfg));
+        assert!(!check_hard_ignore_upgrade("GoldMine", &cfg));
+        assert!(!check_hard_ignore_upgrade("Bomb", &cfg));
+        assert!(!check_hard_ignore_upgrade("SpringTrap", &cfg));
     }
 }

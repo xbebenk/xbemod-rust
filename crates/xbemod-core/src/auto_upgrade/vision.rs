@@ -82,7 +82,7 @@ pub fn detect_new_badge_at_row(
     })
 }
 
-/// Deteksi semua baris upgrade dari anchor corner.
+/// Deteksi semua baris upgrade dari anchor corner (default: hormati seluruh daftar ignore).
 pub async fn find_upgrade_rows(
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
@@ -94,7 +94,40 @@ pub async fn find_upgrade_rows(
     config: &AutoUpgradeConfig,
     gold: u64,
     elixir: u64,
+    dark: u64,
+) -> Result<(Vec<UpgradeCandidate>, Option<(ResourceType, u64)>)> {
+    find_upgrade_rows_with_mode(
+        emulator,
+        capture,
+        screenshot_path,
+        assets,
+        roi,
+        ocr,
+        session,
+        config,
+        gold,
+        elixir,
+        dark,
+        false,
+    )
+    .await
+}
+
+/// Deteksi semua baris upgrade dari anchor corner; bila `allow_ignored_low_cost == true`,
+/// bangunan murah (`<= LOW_COST_MAX_COST`) di `ignored_upgrades` tetap diizinkan (kecuali hard-ignore).
+pub async fn find_upgrade_rows_with_mode(
+    emulator: &dyn EmulatorControl,
+    capture: &mut dyn ScreenCapture,
+    screenshot_path: &Path,
+    assets: &AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+    ocr: &mut SymbolOcr,
+    session: &mut UpgradeSession,
+    config: &AutoUpgradeConfig,
+    gold: u64,
+    elixir: u64,
     _dark: u64,
+    allow_ignored_low_cost: bool,
 ) -> Result<(Vec<UpgradeCandidate>, Option<(ResourceType, u64)>)> {
     emulator.take_screenshot(screenshot_path).await?;
     let screen = capture.capture(None).await?;
@@ -242,9 +275,20 @@ pub async fn find_upgrade_rows(
         if cost == 0 {
             continue;
         }
-        if crate::auto_upgrade::scoring::check_ignore_upgrade(&name, config) {
-            tracing::debug!("Upgrade '{}' di-ignore", name);
-            continue;
+        let is_soft_ignored = crate::auto_upgrade::scoring::check_ignore_upgrade(&name, config);
+        if is_soft_ignored {
+            let bypass_for_low_cost = allow_ignored_low_cost
+                && cost <= crate::auto_upgrade::scoring::LOW_COST_MAX_COST
+                && !crate::auto_upgrade::scoring::check_hard_ignore_upgrade(&name, config);
+            if !bypass_for_low_cost {
+                tracing::debug!("Upgrade '{}' di-ignore", name);
+                continue;
+            }
+            tracing::info!(
+                "Low cost mode: izinkan '{}' (cost={}) walau ada di ignore list",
+                name,
+                cost
+            );
         }
 
         // 6. Compute click point (relative to m.y)

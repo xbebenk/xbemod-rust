@@ -12,10 +12,10 @@ use crate::auto_upgrade::models::{
 use crate::auto_upgrade::scoring::{
     can_use_builder, check_lab_or_pet_resource, check_ores_for_upgrade,
     check_resource_for_upgrade, score_blacksmith_candidates, score_lab_candidates,
-    score_pet_candidates,
+    score_pet_candidates, LOW_COST_MAX_COST,
 };
 use crate::auto_upgrade::vision::{
-    find_upgrade_rows, has_active_top_progress_bar, read_drawer_ores, read_drawer_resources,
+    find_upgrade_rows_with_mode, has_active_top_progress_bar, read_drawer_ores, read_drawer_resources,
     scan_drawer_tab_rows_with_anchors, scan_drawer_tab_rows_with_config,
 };
 use crate::bot::Bot;
@@ -310,7 +310,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                     crate::control::sleep_control(Duration::from_millis(1000)).await?;
                 }
 
-                let (candidates, bottom_cost) = find_upgrade_rows(
+                let (candidates, bottom_cost) = find_upgrade_rows_with_mode(
                     &*bot.emulator,
                     &mut *bot.capture,
                     &bot.screenshot_path,
@@ -322,6 +322,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                     gold,
                     elixir,
                     dark,
+                    low_cost_mode,
                 )
                 .await?;
 
@@ -353,7 +354,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                         continue;
                     }
 
-                    if low_cost_mode && candidate.cost > 500_000 {
+                    if low_cost_mode && candidate.cost > LOW_COST_MAX_COST {
                         tracing::info!(
                             "Skip {} (cost {} > 500k, low_cost_mode)",
                             candidate.name,

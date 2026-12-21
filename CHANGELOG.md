@@ -5,6 +5,7 @@ Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membua
 ## [Unreleased]
 
 ## [0.4.1]
+- **Auto-Upgrade Low Cost Mode**: Saat low_cost_mode aktif (wall reserve, sisa 1 builder, least upgrade time > 1 hari), building murah (<= 500k) yang ada di daftar ignore tetap diizinkan agar slot builder tidak menganggur (tetap menghormati Wall OFF, stay_at_th_level, dan toggle Hero OFF).
 - **Standalone Embedded Assets**: Perbaikan `gembox` (sebelumnya cek disk langsung sehingga gagal tanpa folder `assets/`), lazy-load font OCR Clan Capital, dan `scan_donate_dir_matches` di Vision Tester agar seluruhnya memakai `xbemod_vision::assets::*`.
 - **Auto-Upgrade OCR (`coc-upgrademenu-name`)**: Rename template `1.png` yang salah label menjadi `l_4.png` (fix `Wa1l` -> `Wall`, `ElixirCo1lector` -> `ElixirCollector`), perluasan `strip_building_count_suffix()` untuk akhiran `l`/`I`/`?`, pelebaran ROI `upgrade_btn`, serta tie-breaker IoU & log `[OCR-TIE]`.
 - **Screen Detection & Debug Logs**: Tambah detector & dismiss `RaidWeekendResult`, tambah template/ROI `snackpack` & `snackpack_collect`, rapikan duplikasi log `[PIXEL]`/`[IMAGE]`/`[SCREEN-TMPL]` di `inspect_screen()`, serta pindahkan detector template-only (`LiveReplay`, `ForgeWindow`) ke bawah modal ber-pixel (`DailyChallengeWindow` kini dievaluasi sebelum `PostDefense`).
