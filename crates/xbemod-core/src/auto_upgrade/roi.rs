@@ -139,8 +139,7 @@ pub struct AutoUpgradeRoiConfig {
     pub drawer_shiny_hud: (i32, i32, u32, u32),
     pub drawer_glowy_hud: (i32, i32, u32, u32),
     pub drawer_starry_hud: (i32, i32, u32, u32),
-    /// Crop X nama kartu: 1 ikon (Lab) vs 2 ikon (Blacksmith & Pet House).
-    pub name_crop_one_icon: (i32, u32),
+    /// Crop X nama kartu 2 ikon (Blacksmith & Pet House): (x, w).
     pub name_crop_two_icon: (i32, u32),
 }
 
@@ -156,8 +155,8 @@ impl Default for AutoUpgradeRoiConfig {
             builder_btn_rect: (960, 640, 100, 100),
             builder_close_pixel: (1054, 42),
             builder_close_red: (0xCF, 0x1B, 0x24, 255),
-            corner_search: (1030, 40, 1080, 665),
-            name_crop: (730, 8, 190, 26),
+            corner_search: (1030, 40, 1080, 645),
+            name_crop: (730, 8, 210, 26),
             resource_cost: ResourceCostOcrConfig::default(),
             gear_badge: (725, 35, 50, 22),
             new_badge: (725, 35, 100, 30),
@@ -206,7 +205,6 @@ impl Default for AutoUpgradeRoiConfig {
             drawer_shiny_hud: (442, 24, 180, 19),
             drawer_glowy_hud: (442, 67, 180, 19),
             drawer_starry_hud: (442, 110, 180, 19),
-            name_crop_one_icon: (728, 210),
             name_crop_two_icon: (773, 190),
         }
     }

@@ -27,44 +27,10 @@ pub async fn read_upgrade_menu(
     font_dir: &Path,
     font_name: &str,
 ) -> Result<Vec<UpgradeRow>> {
+    use crate::auto_upgrade::models::{UpgradeSection, UpgradeTab};
+
     emulator.take_screenshot(screenshot_path).await?;
     let mut screen = capture.capture(None).await?;
-
-    let corner = Template::load(corner_path)?.with_scales(vec![1.0]);
-    let matcher = TemplateMatcher {
-        min_confidence: 0.90,
-        scales: vec![1.0],
-        ..Default::default()
-    };
-
-    let (x0, y0, x1, y1) = (1030u32, 40u32, 1080u32, 630u32);
-    let mut sub = image::imageops::crop_imm(&screen, x0, y0, x1 - x0, y1 - y0).to_image();
-    let mut corners: Vec<xbemod_vision::Match> = Vec::new();
-
-    // Cari semua kemunculan corner.png di sub-image dengan menghapus area yang sudah ketemu
-    for _ in 0..15 {
-        let found = matcher.find_all(&sub, &corner);
-        let Some(mut m) = found.into_iter().next() else {
-            break;
-        };
-        // Hapus (hitamkan) pita horizontal di sekitar match ini supaya iterasi berikutnya cari baris lain
-        let clear_y0 = (m.y - 25).max(0) as u32;
-        let clear_y1 = (m.y + m.h as i32 + 25).min(sub.height() as i32) as u32;
-        for yy in clear_y0..clear_y1 {
-            for xx in 0..sub.width() {
-                sub.put_pixel(xx, yy, image::Rgba([0, 0, 0, 255]));
-            }
-        }
-        m.x += x0 as i32;
-        m.y += y0 as i32;
-        corners.push(m);
-    }
-    corners.sort_by_key(|m| m.y);
-
-    tracing::info!(
-        "read_upgrade_menu: total corner terdeteksi = {}",
-        corners.len()
-    );
 
     let mut ocr = SymbolOcr::new();
     ocr.load_font(font_name, font_dir)?;
@@ -76,52 +42,183 @@ pub async fn read_upgrade_menu(
     let au_assets = crate::auto_upgrade::assets::AutoUpgradeAssets::load(&au_dir);
     let au_roi = crate::auto_upgrade::roi::AutoUpgradeRoiConfig::default();
 
+    let detected_tab = crate::auto_upgrade::vision::detect_active_drawer_tab(
+        &screen,
+        Some(&au_assets),
+        Some(&ocr),
+        &au_roi,
+    );
+    let tab = detected_tab.unwrap_or(UpgradeTab::Buildings);
+
+    let corner = Template::load(corner_path)?.with_scales(vec![1.0]);
+    let matcher = TemplateMatcher {
+        min_confidence: 0.90,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+
+    let cx0 = au_roi.corner_search.0.max(0) as u32;
+    let cy0 = au_roi.corner_search.1.max(0) as u32;
+    let cx1 = (au_roi.corner_search.2.max(0) as u32).min(screen.width());
+    let cy1 = (au_roi.corner_search.3.max(0) as u32).min(screen.height());
+    let mut corners: Vec<xbemod_vision::Match> = Vec::new();
+    if cx1 > cx0 && cy1 > cy0 {
+        let mut sub = image::imageops::crop_imm(&screen, cx0, cy0, cx1 - cx0, cy1 - cy0).to_image();
+        // Cari semua kemunculan corner.png di sub-image dengan menghapus area yang sudah ketemu
+        for _ in 0..15 {
+            let found = matcher.find_all(&sub, &corner);
+            let Some(mut m) = found.into_iter().next() else {
+                break;
+            };
+            // Hapus (hitamkan) pita horizontal di sekitar match ini supaya iterasi berikutnya cari baris lain
+            let clear_y0 = (m.y - 25).max(0) as u32;
+            let clear_y1 = (m.y + m.h as i32 + 25).min(sub.height() as i32) as u32;
+            for yy in clear_y0..clear_y1 {
+                for xx in 0..sub.width() {
+                    sub.put_pixel(xx, yy, image::Rgba([0, 0, 0, 255]));
+                }
+            }
+            m.x += cx0 as i32;
+            m.y += cy0 as i32;
+            corners.push(m);
+        }
+        corners.sort_by_key(|m| m.y);
+    }
+
+    tracing::info!(
+        "read_upgrade_menu: tab={:?} (detected={:?}) | total corner terdeteksi = {}",
+        tab,
+        detected_tab,
+        corners.len()
+    );
+
+    let mut cur_section = match tab {
+        UpgradeTab::Laboratory => UpgradeSection::Other,
+        UpgradeTab::Blacksmith => UpgradeSection::Unequipped,
+        UpgradeTab::PetHouse => UpgradeSection::Unassigned,
+        UpgradeTab::Buildings => UpgradeSection::Normal,
+    };
+    let list_top = au_roi.drawer_list_bounds.1;
+    let list_bot = au_roi.drawer_list_bounds.3;
+    let mut prev_card_bot = list_top;
+
     let mut rows = Vec::with_capacity(corners.len());
     for (idx, m) in corners.iter().enumerate() {
+        if tab != UpgradeTab::Buildings && m.y - prev_card_bot >= 18 {
+            if let Some(sec) = crate::auto_upgrade::vision::classify_section_header(
+                &screen,
+                prev_card_bot,
+                m.y,
+                &au_assets,
+                &ocr,
+            ) {
+                cur_section = sec;
+            }
+        }
+        prev_card_bot = m.y + 62;
+
+        if tab != UpgradeTab::Buildings && (m.y < list_top || m.y + 54 > list_bot) {
+            tracing::debug!(
+                "[baris {}] skip di luar drawer_list_bounds y={} ({}..{})",
+                idx,
+                m.y,
+                list_top,
+                list_bot
+            );
+            continue;
+        }
+
         let (_cx, cy) = m.center();
-        let crop_y = (m.y + NAME_CROP_OFFSET_Y).max(0);
-        let crop = image::imageops::crop_imm(&screen, 730, crop_y as u32, 220, 26).to_image();
-        let _ = crop.save(dbg_dir.join(format!("row_{}_crop.png", idx)));
+        let fallback_rect = match tab {
+            UpgradeTab::Buildings => (
+                au_roi.name_crop.0,
+                (m.y + NAME_CROP_OFFSET_Y).max(0),
+                au_roi.name_crop.2,
+                au_roi.name_crop.3,
+            ),
+            UpgradeTab::Laboratory => (
+                au_roi.name_crop.0.max(733),
+                (m.y + NAME_CROP_OFFSET_Y).max(0),
+                205,
+                au_roi.name_crop.3,
+            ),
+            UpgradeTab::Blacksmith | UpgradeTab::PetHouse => (
+                au_roi.name_crop_two_icon.0,
+                (m.y + NAME_CROP_OFFSET_Y).max(0),
+                au_roi.name_crop_two_icon.1,
+                au_roi.name_crop.3,
+            ),
+        };
+
+        let read_opt = crate::auto_upgrade::vision::read_card_name_with_meta(
+            &screen,
+            m.y,
+            tab,
+            cur_section,
+            &au_roi,
+            &ocr,
+            font_name,
+        );
+        let (crop_x, crop_y, crop_w, crop_h) = read_opt.as_ref().map(|r| r.rect).unwrap_or(fallback_rect);
+        let (text, ocr_conf) = read_opt
+            .map(|r| (r.text, r.confidence))
+            .unwrap_or_else(|| (String::new(), 0.0));
+
+        if crop_x >= 0
+            && crop_y >= 0
+            && (crop_x as u32) + crop_w <= screen.width()
+            && (crop_y as u32) + crop_h <= screen.height()
+        {
+            let crop = image::imageops::crop_imm(&screen, crop_x as u32, crop_y as u32, crop_w, crop_h).to_image();
+            let _ = crop.save(dbg_dir.join(format!("row_{}_crop.png", idx)));
+        }
 
         let new_hit = crate::auto_upgrade::vision::detect_new_badge_at_row(&screen, m.y, &au_assets, &au_roi);
-        let res = ocr.recognize(&crop, font_name)?;
         if let Some((bi, ref bm)) = new_hit {
             tracing::info!(
-                "[baris {}] m=({}, {}) corner_conf={:.3} crop_y={} -> [NEW BADGE #{} at ({},{}) conf={:.2}] text=\"{}\" (ocr_conf={:.2})",
+                "[baris {}] sec={:?} m=({}, {}) corner_conf={:.3} crop=({},{},{},{}) -> [NEW BADGE #{} at ({},{}) conf={:.2}] text=\"{}\" (ocr_conf={:.2})",
                 idx,
+                cur_section,
                 m.x,
                 m.y,
                 m.confidence,
+                crop_x,
                 crop_y,
+                crop_w,
+                crop_h,
                 bi,
                 bm.x,
                 bm.y,
                 bm.confidence,
-                res.text,
-                res.confidence
+                text,
+                ocr_conf
             );
         } else {
             tracing::info!(
-                "[baris {}] m=({}, {}) corner_conf={:.3} crop_y={} -> text=\"{}\" (ocr_conf={:.2})",
+                "[baris {}] sec={:?} m=({}, {}) corner_conf={:.3} crop=({},{},{},{}) -> text=\"{}\" (ocr_conf={:.2})",
                 idx,
+                cur_section,
                 m.x,
                 m.y,
                 m.confidence,
+                crop_x,
                 crop_y,
-                res.text,
-                res.confidence
+                crop_w,
+                crop_h,
+                text,
+                ocr_conf
             );
         }
 
         let row_text = if new_hit.is_some() {
-            format!("[NEW] {}", res.text)
+            format!("[NEW] {}", text)
         } else {
-            res.text
+            text
         };
         rows.push(UpgradeRow {
             y_clock: cy,
             text: row_text,
-            confidence: res.confidence,
+            confidence: ocr_conf,
         });
 
         let (nbx, nby_off, nbw, nbh) = au_roi.new_badge;
@@ -142,11 +239,11 @@ pub async fn read_upgrade_menu(
             );
             crate::helpers::pixels::draw_rect(
                 &mut screen,
-                730 - offset,
+                crop_x - offset,
                 crop_y - offset,
-                220 + (offset as u32 * 2),
-                26 + (offset as u32 * 2),
-                (0, 255, 0, 255),
+                crop_w + (offset as u32 * 2),
+                crop_h + (offset as u32 * 2),
+                (0, 220, 255, 255),
                 2,
             );
         }

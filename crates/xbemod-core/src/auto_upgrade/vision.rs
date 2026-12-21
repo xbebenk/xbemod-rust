@@ -712,7 +712,7 @@ pub fn segment_drawer_bands(screen: &Image, roi: &AutoUpgradeRoiConfig) -> Vec<D
     bands
 }
 
-fn classify_section_header(
+pub fn classify_section_header(
     screen: &Image,
     y0: i32,
     y1: i32,
@@ -1350,22 +1350,32 @@ fn read_card_ore_cost(
     cost
 }
 
-fn read_card_name_adaptive(
+#[derive(Debug, Clone)]
+pub struct CardNameRead {
+    pub text: String,
+    pub confidence: f32,
+    pub rect: (i32, i32, u32, u32),
+}
+
+/// Baca nama kartu/baris memakai aturan ROI live sesuai `tab` & `section`,
+/// sekaligus mengembalikan `confidence` dan koordinat crop terpilih.
+pub fn read_card_name_with_meta(
     screen: &Image,
     anchor_y: i32,
     tab: UpgradeTab,
-    section: UpgradeSection,
+    _section: UpgradeSection,
     roi: &AutoUpgradeRoiConfig,
     ocr: &SymbolOcr,
-) -> Option<String> {
+    font_name: &str,
+) -> Option<CardNameRead> {
     let name_y = anchor_y + NAME_CROP_OFFSET_Y;
     let (_, _, _, name_h) = roi.name_crop;
-    let recognize_slice = |nx: i32, nw: u32| -> Option<(String, f32, usize)> {
+    let recognize_slice = |nx: i32, nw: u32| -> Option<(CardNameRead, usize)> {
         if !rect_in_bounds(screen, nx, name_y, nw, name_h) {
             return None;
         }
         let crop = image::imageops::crop_imm(screen, nx as u32, name_y as u32, nw, name_h).to_image();
-        let res = ocr.recognize(&crop, "coc-upgrademenu-name").ok()?;
+        let res = ocr.recognize(&crop, font_name).ok()?;
         let txt = res
             .text
             .trim()
@@ -1376,42 +1386,52 @@ fn read_card_name_adaptive(
             return None;
         }
         let unknown_cnt = txt.chars().filter(|&c| c == '?').count();
-        Some((txt, res.confidence, unknown_cnt))
+        Some((
+            CardNameRead {
+                text: txt,
+                confidence: res.confidence,
+                rect: (nx, name_y, nw, name_h),
+            },
+            unknown_cnt,
+        ))
     };
 
     match tab {
-        UpgradeTab::Laboratory | UpgradeTab::Buildings => {
+        UpgradeTab::Buildings => {
+            let (nx, _, nw, _) = roi.name_crop;
+            recognize_slice(nx, nw).map(|(r, _)| r)
+        }
+        UpgradeTab::Laboratory => {
             let (nx, _, _, _) = roi.name_crop;
             let nw = 205u32;
-            recognize_slice(nx.max(733), nw).map(|(t, _, _)| t)
+            recognize_slice(nx.max(733), nw).map(|(r, _)| r)
         }
-        UpgradeTab::Blacksmith => {
-            // Equipped maupun Unequipped sama-sama memakai 1 start X (default x=773).
+        UpgradeTab::Blacksmith | UpgradeTab::PetHouse => {
+            // Blacksmith & Pet House (semua section) memakai 2 ikon dengan start X = roi.name_crop_two_icon (773).
             let (x2, w2) = roi.name_crop_two_icon;
-            recognize_slice(x2, w2).map(|(t, _, _)| t)
-        }
-        UpgradeTab::PetHouse => {
-            let (x2, w2) = roi.name_crop_two_icon;
-            if section == UpgradeSection::Assigned {
-                return recognize_slice(x2, w2).map(|(t, _, _)| t);
-            }
-            // Unassigned: bisa 1 ikon (x=733) atau 2 ikon sejajar (x=773); pilih hasil OCR terbersih
-            let c1 = recognize_slice(roi.name_crop.0.max(733), 200);
-            let c2 = recognize_slice(x2, w2);
-            match (c1, c2) {
-                (Some((t1, cf1, q1)), Some((t2, cf2, q2))) => {
-                    if q1 < q2 || (q1 == q2 && cf1 >= cf2) {
-                        Some(t1)
-                    } else {
-                        Some(t2)
-                    }
-                }
-                (Some((t1, _, _)), None) => Some(t1),
-                (None, Some((t2, _, _))) => Some(t2),
-                (None, None) => None,
-            }
+            recognize_slice(x2, w2).map(|(r, _)| r)
         }
     }
+}
+
+fn read_card_name_adaptive(
+    screen: &Image,
+    anchor_y: i32,
+    tab: UpgradeTab,
+    section: UpgradeSection,
+    roi: &AutoUpgradeRoiConfig,
+    ocr: &SymbolOcr,
+) -> Option<String> {
+    read_card_name_with_meta(
+        screen,
+        anchor_y,
+        tab,
+        section,
+        roi,
+        ocr,
+        "coc-upgrademenu-name",
+    )
+    .map(|r| r.text)
 }
 
 /// Scan kartu kandidat pada tab `Laboratory`, `Blacksmith`, atau `PetHouse`
