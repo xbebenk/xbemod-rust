@@ -30,7 +30,7 @@ impl ColorAnalyzer {
     /// Mirrors AutoIt `ColorCheck` at a single coordinate.
     pub fn color_at(&self, image: &Image, x: u32, y: u32, target: Rgba<u8>, tolerance: u8) -> bool {
         let Some(px) = self.pixel_color(image, x, y) else {
-            if xbemod_common::debug_flags().is_pixel() {
+            if xbemod_common::log_pixel_enabled() {
                 tracing::info!(
                     "[PIXEL] ({},{}) OUT_OF_BOUNDS ({}x{}) exp=#{:02X}{:02X}{:02X}",
                     x, y, image.width(), image.height(), target[0], target[1], target[2]
@@ -42,7 +42,7 @@ impl ColorAnalyzer {
         let dg = px[1] as i32 - target[1] as i32;
         let db = px[2] as i32 - target[2] as i32;
         let matched = (dr * dr + dg * dg + db * db) as f32 <= (tolerance as f32).powi(2);
-        if xbemod_common::debug_flags().is_pixel() {
+        if xbemod_common::log_pixel_enabled() {
             tracing::info!(
                 "[PIXEL] ({:>4},{:>4}) exp=#{:02X}{:02X}{:02X} act=#{:02X}{:02X}{:02X} tol={} -> {}",
                 x, y, target[0], target[1], target[2], px[0], px[1], px[2], tolerance, matched

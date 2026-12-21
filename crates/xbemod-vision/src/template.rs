@@ -448,7 +448,7 @@ impl TemplateMatcher {
             confidence: conf,
             scale: 1.0,
         });
-        if xbemod_common::debug_flags().is_image() {
+        if xbemod_common::log_image_enabled() {
             log_image_cache_result("find_best_cached", cache, needle, self.min_confidence, out.as_slice());
         }
         out
@@ -467,7 +467,7 @@ impl TemplateMatcher {
                 kept.push(m);
             }
         }
-        if xbemod_common::debug_flags().is_image() {
+        if xbemod_common::log_image_enabled() {
             log_image_cache_result("find_all_cached", cache, needle, self.min_confidence, &kept);
         }
         kept
@@ -497,7 +497,7 @@ impl TemplateMatcher {
                 }
             }
         }
-        if xbemod_common::debug_flags().is_image() {
+        if xbemod_common::log_image_enabled() {
             log_image_haystack_result("find_best", haystack, needle, self.min_confidence, best.as_slice());
         }
         best
@@ -517,7 +517,7 @@ impl TemplateMatcher {
             }
         }
 
-        if xbemod_common::debug_flags().is_image() {
+        if xbemod_common::log_image_enabled() {
             log_image_haystack_result("find_all", haystack, needle, self.min_confidence, &kept);
         }
         kept
@@ -543,7 +543,7 @@ impl TemplateMatcher {
 
         let mut matches = find_all_single_scale_cached(cache, needle, self.min_confidence);
         remove_duplicates_by_y(&mut matches, DUPLICATE_Y_DISTANCE);
-        if xbemod_common::debug_flags().is_image() {
+        if xbemod_common::log_image_enabled() {
             log_image_cache_result("find_all_region_cached", cache, needle, self.min_confidence, &matches);
         }
         matches
@@ -564,7 +564,7 @@ impl TemplateMatcher {
                 kept.push(m);
             }
         }
-        if xbemod_common::debug_flags().is_image() {
+        if xbemod_common::log_image_enabled() {
             log_image_cache_result("find_all_region_cached_nms", cache, needle, self.min_confidence, &kept);
         }
         kept
@@ -573,7 +573,7 @@ impl TemplateMatcher {
     /// Exact 1x1 best match inside a precomputed `RegionCache` (no coarse stride skip).
     pub fn find_best_region_cached(&self, cache: &RegionCache, needle: &Template) -> Option<Match> {
         let out = find_best_single_scale_cached(cache, needle, self.min_confidence);
-        if xbemod_common::debug_flags().is_image() {
+        if xbemod_common::log_image_enabled() {
             log_image_cache_result("find_best_region_cached", cache, needle, self.min_confidence, out.as_slice());
         }
         out

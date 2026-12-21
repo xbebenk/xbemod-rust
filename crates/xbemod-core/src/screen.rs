@@ -785,7 +785,7 @@ pub(crate) fn verify_template_in_rect(
     }
     let best = match_template_in_rect(img, tmpl, roi, min_conf, stage_key);
     let ok = best.as_ref().map(|m| m.confidence >= min_conf).unwrap_or(false);
-    if xbemod_common::debug_flags().is_image() {
+    if xbemod_common::log_image_enabled() {
         if let Some(ref m) = best {
             tracing::info!(
                 "[SCREEN-TMPL][{}] roi={:?} min={:.2} -> match={} ({},{}) conf={:.3}",
@@ -1699,7 +1699,9 @@ pub fn check_obstacles_in_context(
         ScreenStep::NextRaidCapital
     } else if is_return_map_capital(analyzer, img, cfg) {
         ScreenStep::ReturnMapCapital
-    } else if allow_village && is_post_defense(analyzer, img, cfg) {
+    } else if allow_village && is_dailychallenge_window(analyzer, img, cfg) {
+        ScreenStep::DailyChallengeWindow
+    } else if allow_village && is_post_defense_core(analyzer, img, cfg) {
         ScreenStep::PostDefense
     } else if allow_village && is_raid_weekend_result(analyzer, img, cfg) {
         ScreenStep::RaidWeekendResult
@@ -1745,20 +1747,14 @@ pub fn check_obstacles_in_context(
         ScreenStep::AttackPage
     } else if allow_attack && !is_main_screen(analyzer, img, cfg) && is_attack_page_bb(analyzer, img, cfg) {
         ScreenStep::AttackPageBb
-    } else if allow_village && is_live_replay(img, cfg) {
-        ScreenStep::LiveReplay
     } else if allow_village && is_army_overview_window(analyzer, img, cfg) {
         ScreenStep::ArmyOverviewWindow
     } else if allow_village && is_start_attack_window(analyzer, img, cfg) {
         ScreenStep::StartAttackWindow
     } else if allow_village && is_multiplayer_window(analyzer, img, cfg) {
         ScreenStep::MultiplayerWindow
-    } else if allow_village && is_forge_window(img, cfg) {
-        ScreenStep::ForgeWindow
     } else if allow_village && is_event_window(analyzer, img, cfg) {
         ScreenStep::EventWindow
-    } else if allow_village && is_dailychallenge_window(analyzer, img, cfg) {
-        ScreenStep::DailyChallengeWindow
     } else if allow_village && is_shop_window(analyzer, img, cfg) {
         ScreenStep::ShopWindow
     } else if allow_chat && is_left_chat_popup(analyzer, img, cfg) {
@@ -1771,6 +1767,10 @@ pub fn check_obstacles_in_context(
         ScreenStep::GlobalChatDrawer
     } else if allow_chat && is_chat_drawer(analyzer, img, cfg) {
         ScreenStep::ChatDrawer
+    } else if allow_village && is_live_replay(img, cfg) {
+        ScreenStep::LiveReplay
+    } else if allow_village && is_forge_window(img, cfg) {
+        ScreenStep::ForgeWindow
     } else if is_problem_affect(analyzer, img, cfg) {
         ScreenStep::Problem
     } else if allow_chat && is_donate_window(analyzer, img, cfg) {
@@ -2108,16 +2108,27 @@ pub fn inspect_screen(
     cfg: &CoCScreenConfig,
 ) -> (ScreenStep, MainKind, Vec<ScreenStep>) {
     let analyzer = ColorAnalyzer::new();
-    if xbemod_common::debug_flags().is_pixel() {
+    let dbg = xbemod_common::debug_flags();
+    let pixel_on = dbg.is_pixel();
+    let image_on = dbg.is_image();
+    if pixel_on {
         log_all_pixels(&analyzer, img, cfg);
     }
-    let check = check_screen(&analyzer, img, cfg);
-    if xbemod_common::debug_flags().is_image() {
-        save_screen_debug_overlay(&analyzer, img, cfg, check);
+    let check = if pixel_on {
+        xbemod_common::with_pixel_log_suppressed(|| check_screen(&analyzer, img, cfg))
+    } else {
+        check_screen(&analyzer, img, cfg)
+    };
+    if image_on {
+        xbemod_common::with_pixel_log_suppressed(|| {
+            xbemod_common::with_image_log_suppressed(|| {
+                save_screen_debug_overlay(&analyzer, img, cfg, check);
+            })
+        });
     }
     let (step, kind) = match check {
         ScreenCheck::Main(k) => {
-            if xbemod_common::debug_flags().is_image() {
+            if image_on {
                 save_shield_debug_crops(img, cfg);
             }
             (ScreenStep::MainScreen, k)
@@ -2138,7 +2149,12 @@ pub fn inspect_screen(
         }
         ScreenCheck::Unknown => (ScreenStep::Unknown, MainKind::Unknown),
     };
-    let matches = matching_screens(&analyzer, img, cfg);
+    let matches = xbemod_common::with_pixel_log_suppressed(|| {
+        xbemod_common::with_image_log_suppressed(|| matching_screens(&analyzer, img, cfg))
+    });
+    if pixel_on || image_on {
+        tracing::info!("[SCREEN-MATCH] check={:?} all={:?}", check, matches);
+    }
     (step, kind, matches)
 }
 
@@ -2441,18 +2457,21 @@ pub fn is_return_home_lose(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScree
 /// Post-defense ("While you were away!") / Live Replay Return Home kiri-bawah.
 /// Cocok via pixel anchor+template (`stage_match`) atau langsung via template `post_defense.png`
 /// di `(24, 640, 100, 100)` selama bukan `MainScreen` dan bukan `DailyChallengeWindow`.
+#[inline]
+fn is_post_defense_core(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.post_defense, "post_defense")
+        || verify_required_stage_template(img, cfg, "post_defense")
+}
+
 pub fn is_post_defense(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     if is_dailychallenge_window(analyzer, img, cfg)
         || is_clan_capital(analyzer, img, cfg)
         || is_capital_raid_map(analyzer, img, cfg)
+        || is_main_screen(analyzer, img, cfg)
     {
         return false;
     }
-    if stage_match(analyzer, img, cfg, &cfg.post_defense, "post_defense") {
-        return true;
-    }
-    !is_main_screen(analyzer, img, cfg)
-        && verify_required_stage_template(img, cfg, "post_defense")
+    is_post_defense_core(analyzer, img, cfg)
 }
 
 /// Live Replay screen shown when switching into an account currently under attack:
@@ -4085,6 +4104,40 @@ mod tests {
             ScreenStep::Unknown
         );
         assert_eq!(cfg.raid_weekend_result_ok, (965, 45, 40, 40));
+    }
+
+    #[test]
+    fn dailychallenge_beats_post_defense_and_live_replay() {
+        let mut cfg = synthetic_cfg();
+        let analyzer = ColorAnalyzer::new();
+
+        // DailyChallenge pixels + matching post_defense pixels must resolve to DailyChallengeWindow.
+        let mut img = img_with(&cfg.dailychallenge_window);
+        for p in &cfg.post_defense {
+            img.put_pixel(p.x, p.y, p.color);
+        }
+        assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::DailyChallengeWindow);
+
+        // Even if live_replay template happens to match on top, DailyChallengeWindow must win.
+        if let (Some(dc_tmpl), Some(lr_tmpl)) = (
+            loaded_screen_templates().get("dailychallenge_window"),
+            loaded_screen_templates().get("live_replay"),
+        ) {
+            let (dx, dy) = (24i32, 30i32);
+            for ty in 0..dc_tmpl.image.height() {
+                for tx in 0..dc_tmpl.image.width() {
+                    img.put_pixel(dx as u32 + tx, dy as u32 + ty, *dc_tmpl.image.get_pixel(tx, ty));
+                }
+            }
+            let (rx, ry, _, _) = screen_template_roi("live_replay").unwrap();
+            for ty in 0..lr_tmpl.image.height() {
+                for tx in 0..lr_tmpl.image.width() {
+                    img.put_pixel(rx as u32 + tx, ry as u32 + ty, *lr_tmpl.image.get_pixel(tx, ty));
+                }
+            }
+            cfg.use_screen_templates = true;
+            assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::DailyChallengeWindow);
+        }
     }
 
     #[test]
