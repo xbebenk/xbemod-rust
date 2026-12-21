@@ -141,10 +141,31 @@ pub struct AutoUpgradeRoiConfig {
     pub drawer_starry_hud: (i32, i32, u32, u32),
     /// Crop X nama kartu 2 ikon (Blacksmith & Pet House): (x, w).
     pub name_crop_two_icon: (i32, u32),
+    /// ROI bar aksi bawah map untuk scan `up_with_gold`, `up_with_elix`, `upgrade_more`, `add_wall`.
+    #[serde(default = "default_wall_action_bar_roi")]
+    pub wall_action_bar_roi: (i32, i32, u32, u32),
+    /// ROI tombol konfirmasi `confirm_gold` / `confirm_elix` di Upgrade Window.
+    #[serde(default = "default_wall_confirm_roi")]
+    pub wall_confirm_roi: (i32, i32, u32, u32),
+    /// ROI tombol OK `upgrade_wall_okay` pada dialog konfirmasi multi-wall.
+    #[serde(default = "default_wall_okay_roi")]
+    pub wall_okay_roi: (i32, i32, u32, u32),
 }
 
 fn default_modal_click_away_rect() -> (i32, i32, u32, u32) {
     (320, 20, 350, 10)
+}
+
+fn default_wall_action_bar_roi() -> (i32, i32, u32, u32) {
+    (120, 520, 380, 180)
+}
+
+fn default_wall_confirm_roi() -> (i32, i32, u32, u32) {
+    (700, 600, 180, 75)
+}
+
+fn default_wall_okay_roi() -> (i32, i32, u32, u32) {
+    (570, 435, 190, 70)
 }
 
 impl Default for AutoUpgradeRoiConfig {
@@ -189,7 +210,7 @@ impl Default for AutoUpgradeRoiConfig {
             apprentice_confirm_green: (0x8B, 0xD4, 0x3B, 255),
             keep_assign_pos: (325, 480),
             apprentice_confirm_btn: (410, 530, 270, 95),
-            list_swipe: (850, 580, 250),
+            list_swipe: (850, 580, 100),
             least_upgrade_time: (990, 70, 30, 25),
             tab_buildings: (670, 680, 80, 70),
             tab_lab: (780, 680, 80, 70),
@@ -206,6 +227,9 @@ impl Default for AutoUpgradeRoiConfig {
             drawer_glowy_hud: (442, 67, 180, 19),
             drawer_starry_hud: (442, 110, 180, 19),
             name_crop_two_icon: (773, 190),
+            wall_action_bar_roi: default_wall_action_bar_roi(),
+            wall_confirm_roi: default_wall_confirm_roi(),
+            wall_okay_roi: default_wall_okay_roi(),
         }
     }
 }

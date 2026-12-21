@@ -8,3 +8,4 @@ pub mod roi;
 pub mod runner;
 pub mod scoring;
 pub mod vision;
+pub mod walls;

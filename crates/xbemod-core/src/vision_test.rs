@@ -1427,6 +1427,62 @@ pub async fn test_auto_upgrade_full(bot: &mut crate::Bot, dry_run: bool) -> Resu
     }
 }
 
+/// Vision Tester: jalankan khusus `run_wall_upgrade` (`wait_main_screen` -> `run_wall_upgrade`)
+/// memakai konfigurasi profil aktif, dengan opsi `dry_run` (`test_mode = true`).
+pub async fn test_wall_upgrade_full(bot: &mut crate::Bot, dry_run: bool) -> Result<String> {
+    let was_enabled = bot.auto_upgrade_config.walls.enabled;
+    bot.auto_upgrade_config.walls.enabled = true;
+    bot.auto_upgrade_config.test_mode = dry_run;
+    if !was_enabled {
+        tracing::info!(
+            "VisionTester: Auto-upgrade Walls di config sedang OFF, diaktifkan khusus untuk test ini"
+        );
+    }
+    tracing::info!(
+        "VisionTester: Wall Upgrade START (dry_run={}, useG={}, minG={}, useE={}, minE={})",
+        dry_run,
+        bot.auto_upgrade_config.walls.use_gold,
+        bot.auto_upgrade_config.walls.min_gold,
+        bot.auto_upgrade_config.walls.use_elixir,
+        bot.auto_upgrade_config.walls.min_elixir
+    );
+
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        if !bot.package.is_empty() {
+            let _ = bot.emulator.ensure_app_running(&bot.package).await?;
+        }
+        crate::screen::wait_main_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &bot.screen_cfg,
+            std::time::Duration::from_secs(30),
+        )
+        .await?;
+        crate::auto_upgrade::walls::run_wall_upgrade(bot).await
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(upgraded) => {
+            let rep = bot.last_village_report.clone().unwrap_or_default();
+            Ok(format!(
+                "Wall Upgrade {} selesai | upgraded={} | G:{} E:{} Builders:{}/{}",
+                if dry_run { "(DRY-RUN)" } else { "(LIVE)" },
+                upgraded,
+                rep.gold,
+                rep.elixir,
+                rep.free_builders,
+                rep.total_builders
+            ))
+        }
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Wall Upgrade test dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 async fn converge_before_own_th_test(bot: &mut crate::Bot) -> Result<()> {
     let img = crate::screen::capture_screen(
         &*bot.emulator,

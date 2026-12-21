@@ -183,12 +183,12 @@ pub async fn close_builder_menu(
         if !dismiss_screen_step(emulator, ScreenStep::BuilderMenu, screen_cfg).await? {
             tap_rect_center(emulator, roi.cancel_btn).await?;
         }
-        wait_ms(500).await;
+        wait_ms(800).await;
     } else if step != ScreenStep::MainScreen
         && check_pixel(&screen, roi.builder_close_pixel, roi.builder_close_red, 20)
     {
         tap_rect_center(emulator, roi.cancel_btn).await?;
-        wait_ms(500).await;
+        wait_ms(800).await;
     }
 
     Ok(())

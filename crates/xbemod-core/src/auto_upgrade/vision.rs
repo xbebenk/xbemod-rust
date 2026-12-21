@@ -336,7 +336,7 @@ pub async fn find_upgrade_rows_with_mode(
 /// Baca tipe resource & cost dari baris upgrade (relative to m.y).
 /// Menggunakan TemplateMatcher pada assets.resources untuk deteksi ikon resource,
 /// lalu OCR angka biaya di region cost.
-fn read_resource_cost(
+pub(crate) fn read_resource_cost(
     screen: &Image,
     anchor_y: i32,
     roi: &AutoUpgradeRoiConfig,
@@ -412,6 +412,116 @@ fn read_resource_cost(
     }
 
     Ok((best_resource, 0))
+}
+
+/// Baris `Wall` hasil scan di Builder Menu tab `Buildings`.
+#[derive(Debug, Clone)]
+pub struct WallRow {
+    pub anchor_y: i32,
+    pub resource: ResourceType,
+    pub cost: u32,
+    pub click_x: i32,
+    pub click_y: i32,
+}
+
+/// Scan semua baris `Wall` di tab `Buildings` pada screenshot saat ini,
+/// sekaligus kembalikan `(resource, cost)` baris terbawah untuk deteksi akhir scroll (`same_cost`).
+pub fn scan_wall_rows(
+    screen: &Image,
+    roi: &AutoUpgradeRoiConfig,
+    ocr: &mut SymbolOcr,
+    assets: &AutoUpgradeAssets,
+) -> Result<(Vec<WallRow>, Option<(ResourceType, u64)>)> {
+    let Some(corner) = assets.menu.as_ref() else {
+        return Ok((Vec::new(), None));
+    };
+
+    let cx0 = roi.corner_search.0.max(0);
+    let cy0 = roi.corner_search.1.max(0);
+    let cx1 = roi.corner_search.2.min(screen.width() as i32);
+    let cy1 = roi.corner_search.3.min(screen.height() as i32);
+    if cx1 <= cx0 || cy1 <= cy0 {
+        return Ok((Vec::new(), None));
+    }
+
+    let crop_w = (cx1 - cx0) as u32;
+    let crop_h = (cy1 - cy0) as u32;
+    let mut working_strip =
+        image::imageops::crop_imm(screen, cx0 as u32, cy0 as u32, crop_w, crop_h).to_image();
+
+    let corner_matcher = TemplateMatcher {
+        min_confidence: CORNER_MIN_CONFIDENCE,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let mut corners = Vec::with_capacity(MAX_CORNER_ITERATIONS);
+    let strip_stride = (crop_w as usize) * 4;
+
+    for _ in 0..MAX_CORNER_ITERATIONS {
+        if let Some(mut m) = corner_matcher
+            .find_all_region(&working_strip, corner, (0, 0, crop_w as i32, crop_h as i32))
+            .into_iter()
+            .max_by(|a, b| {
+                a.confidence
+                    .partial_cmp(&b.confidence)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        {
+            let local_y = m.y;
+            let mh = m.h as i32;
+            m.x += cx0;
+            m.y += cy0;
+            corners.push(m);
+
+            let band_y0 = (local_y - CORNER_BLACKOUT_BAND).max(0) as usize;
+            let band_y1 = (local_y + mh + CORNER_BLACKOUT_BAND).min(crop_h as i32) as usize;
+            let raw = working_strip.as_mut();
+            for row_y in band_y0..band_y1 {
+                let start = row_y * strip_stride;
+                raw[start..start + strip_stride].fill(0);
+            }
+        } else {
+            break;
+        }
+    }
+
+    corners.sort_by_key(|m| m.y);
+    let mut walls = Vec::new();
+    let mut bottom_cost: Option<(ResourceType, u64)> = None;
+
+    for (idx, m) in corners.iter().enumerate() {
+        let Some(name_read) = read_card_name_with_meta(
+            screen,
+            m.y,
+            UpgradeTab::Buildings,
+            UpgradeSection::Normal,
+            roi,
+            ocr,
+            "coc-upgrademenu-name",
+        ) else {
+            continue;
+        };
+
+        let (resource, cost) = read_resource_cost(screen, m.y, roi, ocr, assets, idx)?;
+        if cost == 0 {
+            continue;
+        }
+        bottom_cost = Some((resource, cost as u64));
+
+        let clean_name = strip_building_count_suffix(name_read.text.trim());
+        if clean_name.contains("Wall") {
+            let (rx_off, ry_off) = roi.row_click;
+            walls.push(WallRow {
+                anchor_y: m.y,
+                resource,
+                cost,
+                click_x: rx_off,
+                click_y: m.y + ry_off,
+            });
+        }
+    }
+
+    Ok((walls, bottom_cost))
 }
 
 /// Bersihkan akhiran `"x2"`, `"x 2"`, `"xl5"`, `"x?5"`, atau trailing `'x'` artefak OCR di tab Buildings.

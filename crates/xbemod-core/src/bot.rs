@@ -910,6 +910,31 @@ impl Bot {
                 || cfg.pet_house.enabled)
     }
 
+    async fn run_wall_upgrade_phase(&mut self) -> Result<bool> {
+        if !self.auto_upgrade_config.walls.enabled {
+            return Ok(false);
+        }
+        self.set_telemetry_step("Village report & wall upgrade");
+        let report = self.read_village_report().await?;
+        if self.check_abort().is_some() {
+            return Ok(false);
+        }
+        if !report.ok {
+            tracing::warn!("Skip Wall Upgrade: village report gagal membaca total builder (ok=false)");
+            return Ok(false);
+        }
+        if report.free_builders == 0 {
+            tracing::info!(
+                "Skip Wall Upgrade: builders 0/{} (butuh >= 1 builder)",
+                report.total_builders
+            );
+            return Ok(false);
+        }
+        let upgraded = crate::auto_upgrade::walls::run_wall_upgrade(self).await?;
+        self.last_upgrade_check = Some(Instant::now());
+        Ok(upgraded)
+    }
+
     async fn run_upgrade_phase(&mut self) -> Result<bool> {
         self.set_telemetry_step("Village report & auto-upgrade");
         let report = self.read_village_report().await?;
@@ -1009,19 +1034,37 @@ impl Bot {
         let (mut halted, status) = self.check_storage_halted().await?;
         let mut upgraded = false;
 
+        let can_try_wall = report.ok
+            && self.auto_upgrade_config.walls.enabled
+            && report.free_builders > 0
+            && (self.auto_upgrade_config.walls.use_gold
+                || self.auto_upgrade_config.walls.use_elixir);
         let can_try_upgrade = report.ok && self.any_upgrade_module_eligible(report.free_builders);
 
-        if halted && can_try_upgrade {
+        if halted && (can_try_wall || can_try_upgrade) {
             tracing::info!(
-                "FirstCheck: halt_attack={:?} aktif (G={} E={} D={}) & builder tersedia -> Auto-Upgrade dulu",
+                "FirstCheck: halt_attack={:?} aktif (G={} E={} D={}) -> jalankan Wall/Auto-Upgrade dulu (wall={}, auto_upgrade={})",
                 halt_when,
                 status.gold_full,
                 status.elixir_full,
-                status.dark_full
+                status.dark_full,
+                can_try_wall,
+                can_try_upgrade
             );
-            self.set_telemetry_step("FirstCheck: Auto-Upgrade");
-            run_auto_upgrade(self).await?;
-            upgraded = true;
+            if can_try_wall {
+                self.set_telemetry_step("FirstCheck: Upgrade Wall");
+                if crate::auto_upgrade::walls::run_wall_upgrade(self).await? {
+                    upgraded = true;
+                }
+                if let Some(cont) = self.check_abort() {
+                    return Ok((halted, upgraded, Some(cont)));
+                }
+            }
+            if can_try_upgrade {
+                self.set_telemetry_step("FirstCheck: Auto-Upgrade");
+                run_auto_upgrade(self).await?;
+                upgraded = true;
+            }
             if report.ok {
                 self.last_upgrade_check = Some(Instant::now());
             }
@@ -2003,15 +2046,25 @@ impl Bot {
         self.collect_clan_capital_gold().await?;
         self.check_clear_obstacles().await?;
 
-        // 8. Check Auto-Upgrade terpadu (jalan jika baru selesai attack atau cooldown upgrade due, dan belum ditolak FirstCheck)
+        // 8. Check Wall Upgrade (duluan) lalu Auto-Upgrade terpadu (jalan jika baru selesai attack atau cooldown due)
         let upgrade_due = self
             .last_upgrade_check
             .map(|t| t.elapsed() >= self.upgrade_interval)
             .unwrap_or(true);
+        let upgrade_window_due = did_attack || (!upgraded_in_first_check && upgrade_due);
         let mut ran_upgrade_end = false;
-        if self.auto_upgrade_config.enabled && (did_attack || (!upgraded_in_first_check && upgrade_due))
-        {
-            ran_upgrade_end = self.run_upgrade_phase().await?;
+        if self.auto_upgrade_config.walls.enabled && upgrade_window_due {
+            if self.run_wall_upgrade_phase().await? {
+                ran_upgrade_end = true;
+            }
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+        }
+        if self.auto_upgrade_config.enabled && upgrade_window_due {
+            if self.run_upgrade_phase().await? {
+                ran_upgrade_end = true;
+            }
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
             }

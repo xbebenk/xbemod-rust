@@ -199,6 +199,7 @@ impl Default for AutoUpgradeConfig {
             walls: WallConfig {
                 enabled: true,
                 max_level: 17,
+                ..WallConfig::default()
             },
             lab: LabConfig::default(),
             blacksmith: BlacksmithConfig::default(),
@@ -292,6 +293,10 @@ mod tests {
         src.walls = WallConfig {
             enabled: true,
             max_level: 15,
+            use_gold: true,
+            use_elixir: false,
+            min_gold: 5_000_000,
+            min_elixir: 10_000_000,
         };
         src.lab = LabConfig {
             enabled: true,
@@ -323,7 +328,14 @@ mod tests {
         assert!(dst.ignored_upgrades.contains("Wall"));
         assert!(dst.ignored_upgrades.contains("Mortar"));
         assert!(dst.heroes.king && dst.heroes.queen && !dst.heroes.warden);
-        assert!(dst.walls.enabled && dst.walls.max_level == 15);
+        assert!(
+            dst.walls.enabled
+                && dst.walls.max_level == 15
+                && dst.walls.use_gold
+                && !dst.walls.use_elixir
+                && dst.walls.min_gold == 5_000_000
+                && dst.walls.min_elixir == 10_000_000
+        );
         assert!(dst.lab.enabled && dst.lab.priority == vec!["Dragon", "Balloon"] && dst.lab.upgrade_any);
         assert!(dst.blacksmith.enabled && dst.blacksmith.min_shiny_ore == 1000 && dst.blacksmith.prioritize_equipped);
         assert!(dst.pet_house.enabled && dst.pet_house.priority == vec!["Unicorn"] && dst.pet_house.prioritize_assigned);

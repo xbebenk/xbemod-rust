@@ -509,11 +509,28 @@ impl Default for HeroUpgradeConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WallConfig {
     pub enabled: bool,
     pub max_level: u8,
+    pub use_gold: bool,
+    pub use_elixir: bool,
+    pub min_gold: u64,
+    pub min_elixir: u64,
+}
+
+impl Default for WallConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_level: 0,
+            use_gold: true,
+            use_elixir: true,
+            min_gold: 0,
+            min_elixir: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

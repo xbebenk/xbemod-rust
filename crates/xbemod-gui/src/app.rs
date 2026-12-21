@@ -5400,6 +5400,20 @@ impl ConfigApp {
                                 s.start_test_auto_upgrade();
                             }
 
+                            if widgets::cta_button(
+                                ui,
+                                icons::SHIELD,
+                                "Test Upgrade Wall",
+                                ACCENT,
+                            )
+                            .on_hover_text(
+                                "Jalankan khusus run_wall_upgrade (2-pass Builder Menu -> cost termurah -> upgrade_more/add_wall, pakai config profil saat ini)",
+                            )
+                            .clicked()
+                            {
+                                s.start_test_wall_upgrade();
+                            }
+
                             ui.checkbox(
                                 &mut s.vision_upgrade_dry_run,
                                 "Dry-run (stop sebelum klik Upgrade)",
@@ -6183,13 +6197,22 @@ impl ConfigApp {
     }
 
     fn start_test_auto_upgrade(&mut self) {
+        self.start_test_upgrade_impl(false);
+    }
+
+    fn start_test_wall_upgrade(&mut self) {
+        self.start_test_upgrade_impl(true);
+    }
+
+    fn start_test_upgrade_impl(&mut self, wall_only: bool) {
         if self.running {
             return;
         }
+        let test_name = if wall_only { "Wall Upgrade" } else { "Auto-Upgrade" };
         let profile = match self.build_runtime_profile() {
             Ok(p) => p,
             Err(e) => {
-                let msg = format!("Cannot start Auto-Upgrade test: {}", e);
+                let msg = format!("Cannot start {} test: {}", test_name, e);
                 self.add_log("ERROR", &msg);
                 self.vision_upgrade_status = msg.clone();
                 self.set_config_status(msg, true);
@@ -6209,9 +6232,9 @@ impl ConfigApp {
         self.emu.rx = Some(rx);
         self.emu.pending = true;
         let mode_lbl = if dry_run { "DRY-RUN" } else { "LIVE" };
-        self.emu.status = format!("Auto-Upgrade test ({}) starting...", mode_lbl);
-        self.vision_upgrade_status = format!("Running Auto-Upgrade full loop ({})...", mode_lbl);
-        self.set_config_status(format!("Auto-Upgrade Test ({})", mode_lbl), false);
+        self.emu.status = format!("{} test ({}) starting...", test_name, mode_lbl);
+        self.vision_upgrade_status = format!("Running {} ({})...", test_name, mode_lbl);
+        self.set_config_status(format!("{} Test ({})", test_name, mode_lbl), false);
         self.running = true;
         self.stopping = false;
 
@@ -6251,8 +6274,8 @@ impl ConfigApp {
                     }
 
                     let _ = tx_prog.send(format!(
-                        "PROGRESS:Auto-Upgrade test ({}) running...",
-                        mode_lbl
+                        "PROGRESS:{} test ({}) running...",
+                        test_name, mode_lbl
                     ));
                     let mut bot = Bot::new(profile, session.emulator, session.capture);
                     bot.control = Arc::clone(&control);
@@ -6264,13 +6287,20 @@ impl ConfigApp {
 
                     let ctrl_grace = Arc::clone(&control);
                     let res = tokio::select! {
-                        res = xbemod_core::vision_test::test_auto_upgrade_full(&mut bot, dry_run) => Some(res),
+                        res = async {
+                            if wall_only {
+                                xbemod_core::vision_test::test_wall_upgrade_full(&mut bot, dry_run).await
+                            } else {
+                                xbemod_core::vision_test::test_auto_upgrade_full(&mut bot, dry_run).await
+                            }
+                        } => Some(res),
                         _ = async move {
                             wait_until_stopped(ctrl_grace).await;
                             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                         } => {
                             tracing::warn!(
-                                "Auto-Upgrade test tidak selesai dalam 2s setelah Stop; tugas dibatalkan."
+                                "{} test tidak selesai dalam 2s setelah Stop; tugas dibatalkan.",
+                                test_name
                             );
                             None
                         }

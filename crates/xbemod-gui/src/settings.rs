@@ -527,7 +527,42 @@ impl ConfigApp {
                     &mut s.config.upgrade.walls.enabled,
                     "Auto-upgrade Walls",
                 );
-                ui.add_space(4.0);
+                ui.add_space(6.0);
+                egui::Grid::new("upgrade_walls_resources_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.walls.use_gold,
+                            "Use Gold",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Min Gold").color(TEXT_SECONDARY));
+                            ui.add(
+                                egui::DragValue::new(&mut s.config.upgrade.walls.min_gold)
+                                    .range(0..=50_000_000)
+                                    .speed(10_000.0),
+                            );
+                        });
+                        ui.end_row();
+
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.upgrade.walls.use_elixir,
+                            "Use Elixir",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Min Elixir").color(TEXT_SECONDARY));
+                            ui.add(
+                                egui::DragValue::new(&mut s.config.upgrade.walls.min_elixir)
+                                    .range(0..=50_000_000)
+                                    .speed(10_000.0),
+                            );
+                        });
+                        ui.end_row();
+                    });
+                ui.add_space(6.0);
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.upgrade_wall_save_builder,

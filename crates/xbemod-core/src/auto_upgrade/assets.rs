@@ -46,6 +46,13 @@ pub struct AutoUpgradeAssets {
     pub sec_unequipped: Option<Template>,
     pub sec_assigned: Option<Template>,
     pub sec_unassigned: Option<Template>,
+    pub wall_up_gold: Option<Template>,
+    pub wall_up_elix: Option<Template>,
+    pub wall_upgrade_more: Option<Template>,
+    pub wall_add_wall: Option<Template>,
+    pub wall_confirm_gold: Option<Template>,
+    pub wall_confirm_elix: Option<Template>,
+    pub wall_okay: Option<Template>,
 }
 
 impl AutoUpgradeAssets {
@@ -148,6 +155,13 @@ impl AutoUpgradeAssets {
         assets.sec_unequipped = load_opt("menu/sec_unequipped.png");
         assets.sec_assigned = load_opt("menu/sec_assigned.png");
         assets.sec_unassigned = load_opt("menu/sec_unassigned.png");
+        assets.wall_up_gold = load_opt("walls/up_with_gold.png");
+        assets.wall_up_elix = load_opt("walls/up_with_elix.png");
+        assets.wall_upgrade_more = load_opt("walls/upgrade_more.png");
+        assets.wall_add_wall = load_opt("walls/add_wall.png");
+        assets.wall_confirm_gold = load_opt("walls/confirm_gold.png");
+        assets.wall_confirm_elix = load_opt("walls/confirm_elix.png");
+        assets.wall_okay = load_opt("walls/upgrade_wall_okay.png");
 
         let res_files = [
             (ResourceType::Gold, "resources/res_gold.png"),

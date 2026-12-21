@@ -347,6 +347,11 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
                 for candidate in candidates {
                     crate::control::check_control_or(&bot.control).await?;
 
+                    if candidate.name == "Wall" {
+                        tracing::debug!("Skip Wall di regular auto_upgrade (ditangani oleh run_wall_upgrade)");
+                        continue;
+                    }
+
                     if is_town_hall(&candidate.name)
                         && bot.auto_upgrade_session.borrow().found_new_upgrade
                     {
