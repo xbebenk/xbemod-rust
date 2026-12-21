@@ -413,23 +413,43 @@ impl MinitouchDaemon {
         for attempt in 0..2 {
             let _ = self.ensure_connected(guard).await?;
             let sess = guard.as_mut().expect("session connected");
-            match sess.stream.write_all(payload.as_bytes()).await {
-                Ok(()) => {
-                    if let Err(e) = sess.stream.flush().await {
-                        tracing::warn!("minitouch flush error (attempt {}): {}", attempt + 1, e);
-                        *guard = None;
-                        continue;
+            match tokio::time::timeout(
+                Duration::from_secs(5),
+                sess.stream.write_all(payload.as_bytes()),
+            )
+            .await
+            {
+                Ok(Ok(())) => {
+                    match tokio::time::timeout(Duration::from_secs(5), sess.stream.flush()).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            tracing::warn!("minitouch flush error (attempt {}): {}", attempt + 1, e);
+                            *guard = None;
+                            continue;
+                        }
+                        Err(_) => {
+                            tracing::warn!("minitouch flush timed out (5s, attempt {})", attempt + 1);
+                            *guard = None;
+                            continue;
+                        }
                     }
                     if wait_ms > 0 {
                         tokio::time::sleep(Duration::from_millis(wait_ms)).await;
                     }
                     return Ok(());
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     tracing::warn!(
                         "minitouch write error (attempt {}), reconnecting: {}",
                         attempt + 1,
                         e
+                    );
+                    *guard = None;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "minitouch write timed out (5s, attempt {}), reconnecting",
+                        attempt + 1
                     );
                     *guard = None;
                 }
@@ -451,12 +471,17 @@ impl MinitouchDaemon {
     }
 
     async fn ensure_remote_binary(&self) -> Result<()> {
-        let exists = crate::adb_command(&self.adb_path)
-            .args(["-s", &self.serial, "shell", "ls", MINITOUCH_REMOTE_PATH])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let exists = tokio::time::timeout(
+            Duration::from_secs(10),
+            crate::adb_command(&self.adb_path)
+                .args(["-s", &self.serial, "shell", "ls", MINITOUCH_REMOTE_PATH])
+                .output(),
+        )
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .map(|o| o.status.success())
+        .unwrap_or(false);
         if !exists {
             push_binary(&self.adb_path, &self.serial, &self.local_bin).await?;
         }

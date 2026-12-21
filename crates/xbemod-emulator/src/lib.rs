@@ -109,6 +109,7 @@ pub fn resolve_shared_adb_exe() -> Option<PathBuf> {
 pub fn adb_command(adb: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
     let adb_ref = adb.as_ref();
     let mut cmd = tokio::process::Command::new(adb_ref);
+    cmd.kill_on_drop(true);
     cmd.env("ANDROID_ADB_SERVER_PORT", adb_server_port_for(adb_ref));
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);

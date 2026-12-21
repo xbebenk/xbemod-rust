@@ -165,12 +165,16 @@ async fn wait_for_adb_serial(
 
 async fn adb_connect(paths: &MuMuPaths, port: u16) -> Result<()> {
     let target = format!("127.0.0.1:{}", port);
-    let output = crate::adb_command(&paths.adb)
-        .arg("connect")
-        .arg(&target)
-        .output()
-        .await
-        .map_err(|e| anyhow!("adb connect failed: {}", e))?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        crate::adb_command(&paths.adb)
+            .arg("connect")
+            .arg(&target)
+            .output(),
+    )
+    .await
+    .map_err(|_| anyhow!("adb connect {} timed out (15s)", target))?
+    .map_err(|e| anyhow!("adb connect failed: {}", e))?;
     if !output.status.success() {
         tracing::warn!(
             "adb connect {} returned non-zero: stderr={:?} stdout={:?}",
@@ -212,15 +216,18 @@ pub async fn verify_adb_ready(
     let mut last_err = String::new();
 
     loop {
-        let state_out = crate::adb_command(&paths.adb)
-            .arg("-s")
-            .arg(serial)
-            .arg("get-state")
-            .output()
-            .await;
+        let state_out = tokio::time::timeout(
+            Duration::from_secs(5),
+            crate::adb_command(&paths.adb)
+                .arg("-s")
+                .arg(serial)
+                .arg("get-state")
+                .output(),
+        )
+        .await;
 
         let is_device = match state_out {
-            Ok(out) => {
+            Ok(Ok(out)) => {
                 let st = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if out.status.success() && st == "device" {
                     true
@@ -233,63 +240,82 @@ pub async fn verify_adb_ready(
                     false
                 }
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 last_err = format!("adb get-state error: {}", e);
+                false
+            }
+            Err(_) => {
+                last_err = "adb get-state timed out (5s)".to_string();
                 false
             }
         };
 
         if is_device {
-            let boot_out = crate::adb_command(&paths.adb)
-                .arg("-s")
-                .arg(serial)
-                .arg("shell")
-                .arg("getprop sys.boot_completed")
-                .output()
-                .await;
+            let boot_out = tokio::time::timeout(
+                Duration::from_secs(5),
+                crate::adb_command(&paths.adb)
+                    .arg("-s")
+                    .arg(serial)
+                    .arg("shell")
+                    .arg("getprop sys.boot_completed")
+                    .output(),
+            )
+            .await;
             match boot_out {
-                Ok(out) if out.status.success() => {
+                Ok(Ok(out)) if out.status.success() => {
                     let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
                     if val == "1" {
-                        let pm_out = crate::adb_command(&paths.adb)
-                            .arg("-s")
-                            .arg(serial)
-                            .arg("shell")
-                            .arg("pm path android")
-                            .output()
-                            .await;
+                        let pm_out = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            crate::adb_command(&paths.adb)
+                                .arg("-s")
+                                .arg(serial)
+                                .arg("shell")
+                                .arg("pm path android")
+                                .output(),
+                        )
+                        .await;
                         match pm_out {
-                            Ok(pm) => {
+                            Ok(Ok(pm)) => {
                                 let pm_txt = String::from_utf8_lossy(&pm.stdout);
                                 if pm.status.success() && pm_txt.contains("package:") {
                                     return Ok(());
                                 }
                                 last_err = format!("package manager not ready: {:?}", pm_txt.trim());
                             }
-                            Err(e) => {
+                            Ok(Err(e)) => {
                                 last_err = format!("adb shell pm error: {}", e);
+                            }
+                            Err(_) => {
+                                last_err = "adb shell pm timed out (5s)".to_string();
                             }
                         }
                     } else {
                         last_err = format!("sys.boot_completed={:?}", val);
                     }
                 }
-                Ok(out) => {
+                Ok(Ok(out)) => {
                     last_err = format!(
                         "adb shell getprop failed: {}",
                         String::from_utf8_lossy(&out.stderr).trim()
                     );
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     last_err = format!("adb shell error: {}", e);
+                }
+                Err(_) => {
+                    last_err = "adb shell getprop timed out (5s)".to_string();
                 }
             }
         } else if serial.contains(':') {
-            let _ = crate::adb_command(&paths.adb)
-                .arg("connect")
-                .arg(serial)
-                .output()
-                .await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                crate::adb_command(&paths.adb)
+                    .arg("connect")
+                    .arg(serial)
+                    .output(),
+            )
+            .await;
         }
 
         if start.elapsed() >= timeout {

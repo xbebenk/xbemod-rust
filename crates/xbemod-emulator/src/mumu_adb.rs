@@ -116,14 +116,18 @@ impl MuMuAdbControl {
 
     /// Run an adb shell command and return stdout.
     async fn adb_shell(&self, cmd: &str) -> anyhow::Result<String> {
-        let output = crate::adb_command(&self.adb_path)
-            .arg("-s")
-            .arg(&self.serial)
-            .arg("shell")
-            .arg(cmd)
-            .output()
-            .await
-            .map_err(|e| anyhow::anyhow!("adb shell failed: {}", e))?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            crate::adb_command(&self.adb_path)
+                .arg("-s")
+                .arg(&self.serial)
+                .arg("shell")
+                .arg(cmd)
+                .output(),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("adb shell timed out after 15s: {}", cmd))?
+        .map_err(|e| anyhow::anyhow!("adb shell failed: {}", e))?;
         if !output.status.success() {
             return Err(anyhow::anyhow!(
                 "adb shell returned non-zero: {}",
@@ -296,15 +300,20 @@ impl EmulatorControl for MuMuAdbControl {
             if !emu_running {
                 self.relaunch().await?;
             } else if !self.serial.is_empty() {
-                let state_ok = crate::adb_command(&self.adb_path)
-                    .args(["-s", &self.serial, "get-state"])
-                    .output()
-                    .await
-                    .map(|o| {
-                        o.status.success()
-                            && String::from_utf8_lossy(&o.stdout).trim() == "device"
-                    })
-                    .unwrap_or(false);
+                let state_ok = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    crate::adb_command(&self.adb_path)
+                        .args(["-s", &self.serial, "get-state"])
+                        .output(),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .map(|o| {
+                    o.status.success()
+                        && String::from_utf8_lossy(&o.stdout).trim() == "device"
+                })
+                .unwrap_or(false);
                 if !state_ok {
                     tracing::warn!(
                         "BlueStacks5 ADB connection to {} lost on port {}; reconnecting...",
@@ -334,15 +343,20 @@ impl EmulatorControl for MuMuAdbControl {
             if !emu_running {
                 self.relaunch().await?;
             } else if !self.serial.is_empty() {
-                let state_ok = crate::adb_command(&self.adb_path)
-                    .args(["-s", &self.serial, "get-state"])
-                    .output()
-                    .await
-                    .map(|o| {
-                        o.status.success()
-                            && String::from_utf8_lossy(&o.stdout).trim() == "device"
-                    })
-                    .unwrap_or(false);
+                let state_ok = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    crate::adb_command(&self.adb_path)
+                        .args(["-s", &self.serial, "get-state"])
+                        .output(),
+                )
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .map(|o| {
+                    o.status.success()
+                        && String::from_utf8_lossy(&o.stdout).trim() == "device"
+                })
+                .unwrap_or(false);
                 if !state_ok {
                     tracing::warn!(
                         "ADB connection to {} lost on port {}; reconnecting...",
@@ -479,15 +493,19 @@ impl EmulatorControl for MuMuAdbControl {
             return Ok(save_path.to_path_buf());
         }
 
-        let output = crate::adb_command(&self.adb_path)
-            .arg("-s")
-            .arg(&self.serial)
-            .arg("exec-out")
-            .arg("screencap")
-            .arg("-p")
-            .output()
-            .await
-            .map_err(|e| anyhow::anyhow!("adb screencap failed: {}", e))?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            crate::adb_command(&self.adb_path)
+                .arg("-s")
+                .arg(&self.serial)
+                .arg("exec-out")
+                .arg("screencap")
+                .arg("-p")
+                .output(),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("adb screencap timed out after 15s"))?
+        .map_err(|e| anyhow::anyhow!("adb screencap failed: {}", e))?;
 
         if !output.status.success() {
             return Err(anyhow::anyhow!(
