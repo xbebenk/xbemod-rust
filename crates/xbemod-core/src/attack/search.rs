@@ -1061,7 +1061,7 @@ mod tests {
 
     #[test]
     fn parse_loot_ignores_trailing_2x_event_badge() {
-        let mk = |ch: char, x: i32| CharResult { ch, confidence: 0.95, bbox: (x, 0, 10, 20) };
+        let mk = |ch: char, x: i32| CharResult { ch, template_name: String::new(), confidence: 0.95, bbox: (x, 0, 10, 20) };
         let res = OcrResult {
             text: "3091846?2".to_string(),
             confidence: 0.95,

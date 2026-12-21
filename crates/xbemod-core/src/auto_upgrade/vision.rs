@@ -370,13 +370,16 @@ fn read_resource_cost(
     Ok((best_resource, 0))
 }
 
-/// Bersihkan akhiran `"x2"`, `"x 2"`, atau trailing `'x'` artefak OCR di tab Buildings.
+/// Bersihkan akhiran `"x2"`, `"x 2"`, `"xl5"`, `"x?5"`, atau trailing `'x'` artefak OCR di tab Buildings.
 pub fn strip_building_count_suffix(raw: &str) -> String {
     let mut name = raw.trim().to_string();
     if let Some(idx) = name.rfind(['x', 'X']) {
         let rest = name[idx + 1..].trim();
-        let is_count = (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
-            || (rest.is_empty() && idx >= 3);
+        let is_count = idx >= 3
+            && (rest.is_empty()
+                || rest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'l' | b'I' | b'?')));
         if is_count {
             name.truncate(idx);
             let trimmed_len = name.trim_end().len();
@@ -1574,5 +1577,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn strip_building_count_suffix_handles_digits_and_l_placeholders() {
+        assert_eq!(strip_building_count_suffix("Wallxl5"), "Wall");
+        assert_eq!(strip_building_count_suffix("Wallxl20"), "Wall");
+        assert_eq!(strip_building_count_suffix("Wallxl6"), "Wall");
+        assert_eq!(strip_building_count_suffix("Wall x l0l"), "Wall");
+        assert_eq!(strip_building_count_suffix("Wallx?5"), "Wall");
+        assert_eq!(strip_building_count_suffix("Wallx203"), "Wall");
+        assert_eq!(strip_building_count_suffix("GoldMinexl2"), "GoldMine");
+        assert_eq!(strip_building_count_suffix("GoldMinex4"), "GoldMine");
+        assert_eq!(strip_building_count_suffix("GoldMinexl"), "GoldMine");
+        assert_eq!(strip_building_count_suffix("GoldMinex"), "GoldMine");
+        assert_eq!(strip_building_count_suffix("ElixirCollector"), "ElixirCollector");
+        assert_eq!(strip_building_count_suffix("X-Bow"), "X-Bow");
     }
 }

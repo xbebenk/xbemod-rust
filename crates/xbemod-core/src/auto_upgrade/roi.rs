@@ -162,7 +162,7 @@ impl Default for AutoUpgradeRoiConfig {
             gear_badge: (725, 35, 50, 22),
             new_badge: (725, 35, 100, 30),
             row_click: (850, 28),
-            upgrade_btn: (695, 605, 185, 70),
+            upgrade_btn: (660, 585, 250, 100),
             confirm_btn: (540, 620, 120, 50),
             modal_click_away_rect: default_modal_click_away_rect(),
             cancel_btn: (1035, 10, 40, 40),

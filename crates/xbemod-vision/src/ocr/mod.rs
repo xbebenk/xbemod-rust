@@ -23,6 +23,7 @@ pub struct OcrResult {
 #[derive(Debug, Clone)]
 pub struct CharResult {
     pub ch: char,
+    pub template_name: String,
     pub confidence: f32,
     pub bbox: Rect,
 }
@@ -40,6 +41,7 @@ pub struct FontSymbols {
 pub struct Template {
     pub image: ImageBuf,
     pub scale: f32,
+    pub filename: String,
 }
 
 /// Segments text regions into character bounding boxes.
@@ -190,10 +192,13 @@ impl SymbolOcr {
         let mut widths = Vec::new();
         let mut heights = Vec::new();
 
-        for path in crate::assets::list_files(dir)? {
+        let mut files = crate::assets::list_files(dir)?;
+        files.sort();
+        for path in files {
             if path.extension().and_then(|e| e.to_str()) != Some("png") {
                 continue;
             }
+            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             let ch = parse_symbol_char(stem);
             let img = crate::assets::load_image(&path)?;
@@ -202,7 +207,7 @@ impl SymbolOcr {
             let (w, h) = img.dimensions();
             widths.push(w);
             heights.push(h);
-            let tmpl = Template { image: img, scale: 1.0 };
+            let tmpl = Template { image: img, scale: 1.0, filename: fname };
             symbols.entry(ch).or_default().push(tmpl);
         }
 
@@ -287,12 +292,15 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
             }
         }
 
-        // Precompute binarized templates (do NOT invert — match image polarity).
-        let mut tmpls: Vec<(char, image::GrayImage)> = Vec::new();
-        for (ch, list) in &font.symbols {
+        // Precompute binarized templates in deterministic char + filename order.
+        let mut sym_entries: Vec<(char, &Vec<Template>)> =
+            font.symbols.iter().map(|(&ch, list)| (ch, list)).collect();
+        sym_entries.sort_by_key(|(ch, _)| *ch);
+        let mut tmpls: Vec<(char, image::GrayImage, String)> = Vec::new();
+        for (ch, list) in sym_entries {
             for t in list {
                 let tg = binarize_high(&max_channel_gray(&t.image));
-                tmpls.push((*ch, tg));
+                tmpls.push((ch, tg, t.filename.clone()));
             }
         }
 
@@ -307,14 +315,35 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
             if sw == 0 || sw > rw {
                 continue;
             }
-            // Extract segment as binary.
+            // Extract segment as binary and measure active vertical bounds + fg pixel count.
             let seg = image::imageops::crop_imm(&bin, sx as u32, 0, sw, rh).to_image();
+            let mut seg_min_y = rh;
+            let mut seg_max_y = 0u32;
+            let mut seg_fg = 0u32;
+            for yy in 0..rh {
+                for xx in 0..sw {
+                    if seg.get_pixel(xx, yy).0[0] >= 128 {
+                        seg_fg += 1;
+                        seg_min_y = seg_min_y.min(yy);
+                        seg_max_y = seg_max_y.max(yy);
+                    }
+                }
+            }
+            let seg_active_h = if seg_fg > 0 { seg_max_y - seg_min_y + 1 } else { rh };
 
-            let mut candidates: Vec<(char, u32, u32, f32)> = Vec::new(); // (ch, tw, th, zncc)
-            for (ch, tg) in &tmpls {
+            let mut candidates: Vec<(char, u32, u32, f32, f32, String)> = Vec::new(); // (ch, tw, th, zncc, iou, fname)
+            for (ch, tg, tfile) in &tmpls {
                 let (tw, th) = tg.dimensions();
                 if tw == 0 || th == 0 || tw > sw + 2 || th > rh + 2 {
                     continue;
+                }
+                let mut tg_fg = 0u32;
+                for yy in 0..th {
+                    for xx in 0..tw {
+                        if tg.get_pixel(xx, yy).0[0] >= 128 {
+                            tg_fg += 1;
+                        }
+                    }
                 }
                 let padded;
                 let seg_use: &image::GrayImage = if tw > sw || th > rh {
@@ -325,6 +354,7 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
                 };
                 let seg_h = seg_use.height();
                 let mut best_zncc = f32::MIN;
+                let mut best_iou = 0.0f32;
                 for y in 0..=(seg_h - th) {
                     let mut score = zncc(seg_use, tg, 0, y as u32);
                     // Huruf 'l' sempit (w=3..4): batang vertikal tanpa celah titik seperti 'i'
@@ -339,25 +369,61 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
                             }
                         }
                     }
-                    if score > best_zncc {
+                    let mut inter = 0u32;
+                    for ty in 0..th {
+                        for tx in 0..tw {
+                            if seg_use.get_pixel(tx, y as u32 + ty).0[0] >= 128
+                                && tg.get_pixel(tx, ty).0[0] >= 128
+                            {
+                                inter += 1;
+                            }
+                        }
+                    }
+                    let union = seg_fg + tg_fg - inter;
+                    let iou = if union > 0 { inter as f32 / union as f32 } else { 0.0 };
+                    if score > best_zncc || ((score - best_zncc).abs() <= 1e-4 && iou > best_iou) {
                         best_zncc = score;
+                        best_iou = iou;
                     }
                 }
-                candidates.push((*ch, tw, th, best_zncc));
+                candidates.push((*ch, tw, th, best_zncc, best_iou, tfile.clone()));
             }
 
-            candidates.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
+            candidates.sort_by_key(|c| {
+                let z = if c.3.is_finite() { c.3.clamp(-1.0, 1.0) } else { -1.0 };
+                let z_bucket = (z * 100.0).round() as i32;
+                let h_diff = (c.2 as i32 - seg_active_h as i32).abs();
+                let iou_pts = (c.4.clamp(0.0, 1.0) * 1000.0).round() as i32 - h_diff * 50;
+                let z_exact = (z * 10000.0).round() as i32;
+                std::cmp::Reverse((z_bucket, iou_pts, z_exact))
+            });
 
             let matched_direct = candidates
                 .first()
-                .map(|&(ch, _, _, score)| (ch, score.clamp(0.0, 1.0)))
-                .filter(|&(_, conf)| conf >= self.min_confidence);
+                .filter(|c| c.3.clamp(0.0, 1.0) >= self.min_confidence)
+                .map(|c| (c.0, c.3.clamp(0.0, 1.0), c.5.clone()));
 
-            if let Some((ch, conf)) = matched_direct {
+            if let Some((ch, conf, fname)) = matched_direct {
+                if ocr_dbg {
+                    let top_score = candidates[0].3;
+                    let ties: Vec<String> = candidates
+                        .iter()
+                        .skip(1)
+                        .filter(|c| c.0 != ch && (top_score - c.3) <= 0.005)
+                        .map(|c| format!("'{}'[{}]={:.3}(iou={:.2})", c.0, c.5, c.3, c.4))
+                        .collect();
+                    if !ties.is_empty() {
+                        tracing::info!(
+                            "[OCR-TIE] font={} winner='{}'[{}]={:.3}(iou={:.2}) at x={} tied=[{}]",
+                            font_name, ch, fname, top_score, candidates[0].4, sx, ties.join(", ")
+                        );
+                    }
+                }
                 let bbox = (sx, 0, sw, rh);
                 text.push(ch);
                 char_results.push(CharResult {
                     ch,
+                    template_name: fname,
                     confidence: conf,
                     bbox,
                 });
@@ -408,7 +474,7 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
             };
             let detail: Vec<String> = char_results
                 .iter()
-                .map(|c| format!("'{}'@({},{},{},{})={:.2}", c.ch, c.bbox.0, c.bbox.1, c.bbox.2, c.bbox.3, c.confidence))
+                .map(|c| format!("'{}'[{}]@({},{},{},{})={:.2}", c.ch, c.template_name, c.bbox.0, c.bbox.1, c.bbox.2, c.bbox.3, c.confidence))
                 .collect();
             let saved = save_ocr_debug_bundle(
                 image,
@@ -463,7 +529,7 @@ impl Default for SymbolOcr {
 fn match_connected_components(
     seg: &image::GrayImage,
     seg_x: i32,
-    tmpls: &[(char, image::GrayImage)],
+    tmpls: &[(char, image::GrayImage, String)],
     min_conf: f32,
 ) -> Option<Vec<CharResult>> {
     let (sw, sh) = seg.dimensions();
@@ -523,8 +589,8 @@ fn match_connected_components(
             sub.put_pixel(px - min_x, py - min_y, image::Luma([255u8]));
         }
 
-        let mut best: Option<(char, f32)> = None;
-        for (tch, tg) in tmpls {
+        let mut best: Option<(char, f32, &str)> = None;
+        for (tch, tg, tfile) in tmpls {
             let (tw, th) = tg.dimensions();
             if tw == 0 || th == 0 || tw > cw + 2 || th > ch + 2 {
                 continue;
@@ -541,20 +607,21 @@ fn match_connected_components(
             for oy in 0..=max_oy {
                 for ox in 0..=max_ox {
                     let score = zncc(sub_use, tg, ox, oy);
-                    if best.map_or(true, |(_, bs)| score > bs) {
-                        best = Some((*tch, score));
+                    if best.map_or(true, |(_, bs, _)| score > bs) {
+                        best = Some((*tch, score, tfile.as_str()));
                     }
                 }
             }
         }
 
-        let (bch, bscore) = best?;
+        let (bch, bscore, bfile) = best?;
         let conf = bscore.clamp(0.0, 1.0);
         if conf < min_conf {
             return None;
         }
         out.push(CharResult {
             ch: bch,
+            template_name: bfile.to_string(),
             confidence: conf,
             bbox: (seg_x + min_x as i32, min_y as i32, cw, ch),
         });
@@ -1120,6 +1187,7 @@ mod tests {
         let bin = binarize_high(&max_channel_gray(&raw));
         let chars = vec![CharResult {
             ch: 'A',
+            template_name: "A.png".to_string(),
             confidence: 0.97,
             bbox: (2, 0, 3, 12),
         }];
