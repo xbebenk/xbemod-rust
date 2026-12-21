@@ -57,6 +57,21 @@ pub enum RunState {
     Stopped,
 }
 
+/// Per-account Clan Capital Raid report cached for the GUI Accounts Status page.
+#[derive(Debug, Clone, Default)]
+pub struct CapitalAccountReport {
+    pub cc_gold: Option<u64>,
+    pub cc_medal: Option<u64>,
+    pub cc_trophy: Option<u64>,
+    pub cc_gold_gain: u64,
+    pub battles_done: u32,
+    pub remain_attacks: Option<u8>,
+    pub total_miners_deployed: u32,
+    pub total_frosts_cast: u32,
+    pub last_status: Option<String>,
+    pub last_raid_epoch_secs: Option<u64>,
+}
+
 /// Per-account runtime status & cumulative session stats shared with the GUI.
 #[derive(Debug, Clone, Default)]
 pub struct AccountRuntimeSnapshot {
@@ -76,6 +91,7 @@ pub struct AccountRuntimeSnapshot {
     pub upgrades_started: u32,
     pub donated_items: u64,
     pub last_seen_epoch_secs: Option<u64>,
+    pub capital: CapitalAccountReport,
 }
 
 /// Live runtime snapshot shared with the GUI (step status, active slot, throttled preview).
@@ -739,6 +755,90 @@ impl Bot {
         }
     }
 
+    pub(crate) fn record_capital_hud(&mut self, report: &crate::capital::CapitalReport) {
+        let slot = self.current_snapshot_slot();
+        let now = Self::epoch_now_secs();
+        let gold = report.cc_gold.value;
+        let medal = report.cc_medal.value;
+        let trophy = report.cc_trophy.value;
+        if gold.is_none() && medal.is_none() && trophy.is_none() {
+            return;
+        }
+        self.update_account_snapshot(slot, |snap| {
+            if let Some(v) = gold {
+                snap.capital.cc_gold = Some(v);
+            }
+            if let Some(v) = medal {
+                snap.capital.cc_medal = Some(v);
+            }
+            if let Some(v) = trophy {
+                snap.capital.cc_trophy = Some(v);
+            }
+            snap.capital.last_raid_epoch_secs = Some(now);
+            snap.last_seen_epoch_secs = Some(now);
+        });
+    }
+
+    pub(crate) fn record_capital_battle(
+        &mut self,
+        miners_deployed: u32,
+        frosts_cast: u32,
+        remain_after: Option<u8>,
+    ) {
+        let slot = self.current_snapshot_slot();
+        let now = Self::epoch_now_secs();
+        self.update_account_snapshot(slot, |snap| {
+            snap.capital.battles_done += 1;
+            snap.capital.total_miners_deployed += miners_deployed;
+            snap.capital.total_frosts_cast += frosts_cast;
+            if let Some(r) = remain_after {
+                snap.capital.remain_attacks = Some(r);
+            }
+            snap.capital.last_status = Some("Raiding".to_string());
+            snap.capital.last_raid_epoch_secs = Some(now);
+            snap.last_seen_epoch_secs = Some(now);
+        });
+    }
+
+    pub(crate) fn record_capital_outcome(
+        &mut self,
+        status: &str,
+        remain_attacks: Option<u8>,
+        report_before: Option<&crate::capital::CapitalReport>,
+        report_after: Option<&crate::capital::CapitalReport>,
+    ) {
+        let slot = self.current_snapshot_slot();
+        let now = Self::epoch_now_secs();
+        let gain = match (
+            report_before.and_then(|r| r.cc_gold.value),
+            report_after.and_then(|r| r.cc_gold.value),
+        ) {
+            (Some(b), Some(a)) => a.saturating_sub(b),
+            _ => 0,
+        };
+        let latest = report_after.or(report_before);
+        self.update_account_snapshot(slot, |snap| {
+            if let Some(r) = latest {
+                if let Some(v) = r.cc_gold.value {
+                    snap.capital.cc_gold = Some(v);
+                }
+                if let Some(v) = r.cc_medal.value {
+                    snap.capital.cc_medal = Some(v);
+                }
+                if let Some(v) = r.cc_trophy.value {
+                    snap.capital.cc_trophy = Some(v);
+                }
+            }
+            snap.capital.cc_gold_gain += gain;
+            if let Some(rem) = remain_attacks {
+                snap.capital.remain_attacks = Some(rem);
+            }
+            snap.capital.last_status = Some(status.to_string());
+            snap.capital.last_raid_epoch_secs = Some(now);
+            snap.last_seen_epoch_secs = Some(now);
+        });
+    }
+
     pub(crate) fn active_account_slot(&self) -> Option<u32> {
         self.switch_accounts.get(self.account_cursor).copied()
     }
@@ -1248,6 +1348,13 @@ impl Bot {
                 report_before,
                 report_after,
             } => {
+                let st = if remain_attacks == Some(0) { "Done" } else { "OK" };
+                self.record_capital_outcome(
+                    st,
+                    remain_attacks,
+                    report_before.as_ref(),
+                    report_after.as_ref(),
+                );
                 if battles_run > 0 {
                     let rep_str = fmt_report(&report_after.or(report_before));
                     let detail = format!(
@@ -1261,6 +1368,7 @@ impl Bot {
                 }
             }
             crate::capital::CapitalRoutineOutcome::RaidNeedsStart { report } => {
+                self.record_capital_outcome("NeedsStart", None, report.as_ref(), None);
                 let detail = format!(
                     "Tombol Start Raid terdeteksi (belum di-start Leader/Co-leader). Bot TIDAK mengklik dan kembali aman ke Home Village. {}",
                     fmt_report(&report)
@@ -1274,6 +1382,7 @@ impl Bot {
                 );
             }
             crate::capital::CapitalRoutineOutcome::NoSuperMiner { battles_run, report } => {
+                self.record_capital_outcome("NoMiner", None, report.as_ref(), None);
                 self.capital_disabled_no_miner = true;
                 let auto_scope = if self.switch_accounts.len() <= 1 {
                     self.config.village.capital_attack_enabled = false;
@@ -1296,8 +1405,12 @@ impl Bot {
                     None,
                 );
             }
-            crate::capital::CapitalRoutineOutcome::NotReady { .. }
-            | crate::capital::CapitalRoutineOutcome::SwitchFailed => {}
+            crate::capital::CapitalRoutineOutcome::NotReady { report } => {
+                self.record_capital_outcome("NotReady", None, report.as_ref(), None);
+            }
+            crate::capital::CapitalRoutineOutcome::SwitchFailed => {
+                self.record_capital_outcome("SwitchFail", None, None, None);
+            }
         }
 
         let _ = self.recover_main_screen(Duration::from_secs(45)).await;

@@ -752,7 +752,7 @@ pub fn scan_raid_districts(
 
     hits.into_iter()
         .enumerate()
-        .map(|(idx, m)| {
+        .map(|(_idx, m)| {
             let (cx, cy) = m.center();
             let rx = cx + dx;
             let ry = cy + dy;
@@ -771,22 +771,8 @@ pub fn scan_raid_districts(
             if cw > 0 && ch > 0 {
                 let raw_crop = image::imageops::crop_imm(screen, x0, y0, cw, ch).to_image();
                 let white_crop = isolate_capital_white_text(&raw_crop);
-                if let Some(dir) = dump_dir {
-                    let _ = std::fs::create_dir_all(dir);
-                    let _ = raw_crop.save(dir.join(format!("pct_{:02}_raw.png", idx + 1)));
-                    let _ = white_crop.save(dir.join(format!("pct_{:02}_white.png", idx + 1)));
-                    let gdir = dir.join("glyphs");
-                    let _ = std::fs::create_dir_all(&gdir);
-                    for (gi, g) in extract_tight_glyph_crops(&white_crop).into_iter().enumerate() {
-                        let _ = g.save(gdir.join(format!(
-                            "d{:02}_g{:02}_{}x{}.png",
-                            idx + 1,
-                            gi + 1,
-                            g.width(),
-                            g.height()
-                        )));
-                    }
-                }
+                let _ = dump_dir;
+
                 if let Some(font_name) = active_font {
                     if let Ok(res) = ocr.recognize(&white_crop, font_name) {
                         white_ocr_text = res.text.trim().to_string();
@@ -885,21 +871,8 @@ pub fn read_remain_attacks(
 
     let raw_crop = image::imageops::crop_imm(screen, x0, y0, x1 - x0, y1 - y0).to_image();
     let white_crop = isolate_capital_white_text(&raw_crop);
-    if let Some(dir) = dump_dir {
-        let _ = std::fs::create_dir_all(dir);
-        let _ = raw_crop.save(dir.join("remain_attack_raw.png"));
-        let _ = white_crop.save(dir.join("remain_attack_white.png"));
-        let gdir = dir.join("remain_attack_glyphs");
-        let _ = std::fs::create_dir_all(&gdir);
-        for (gi, g) in extract_tight_glyph_crops(&white_crop).into_iter().enumerate() {
-            let _ = g.save(gdir.join(format!(
-                "ra_g{:02}_{}x{}.png",
-                gi + 1,
-                g.width(),
-                g.height()
-            )));
-        }
-    }
+    let _ = dump_dir;
+
 
     let mut best_font = roi.remain_attack_ocr_font.clone();
     let mut white_text = String::new();
@@ -1334,7 +1307,7 @@ pub fn read_capital_report(
     screen: &Image,
     ocr: &SymbolOcr,
     roi: &CapitalRoiConfig,
-    dump_dir: Option<&Path>,
+    _dump_dir: Option<&Path>,
 ) -> CapitalReport {
     CapitalReport {
         cc_gold: read_capital_hud_u64(
@@ -1343,7 +1316,7 @@ pub fn read_capital_report(
             roi.report_gold_rect,
             "coc-ms",
             false,
-            dump_dir.map(|d| (d, "gold")),
+            None,
         ),
         cc_medal: read_capital_hud_u64(
             screen,
@@ -1351,7 +1324,7 @@ pub fn read_capital_report(
             roi.report_medal_rect,
             "coc-ms",
             false,
-            dump_dir.map(|d| (d, "medal")),
+            None,
         ),
         cc_trophy: read_capital_hud_u64(
             screen,
@@ -1359,7 +1332,7 @@ pub fn read_capital_report(
             roi.report_trophy_rect,
             "coc-Builders",
             true,
-            dump_dir.map(|d| (d, "trophy")),
+            None,
         ),
     }
 }
@@ -1432,6 +1405,7 @@ pub async fn run_capital_routine(bot: &mut Bot) -> Result<CapitalRoutineOutcome>
     };
 
     if let Some(ref r) = report_before {
+        bot.record_capital_hud(r);
         tracing::info!(
             "Capital routine HUD (awal): gold={:?} medal={:?} trophy={:?}",
             r.cc_gold.value,
@@ -1491,6 +1465,11 @@ pub async fn run_capital_routine(bot: &mut Bot) -> Result<CapitalRoutineOutcome>
                     if let Some(r) = last_remain {
                         last_remain = Some(r.saturating_sub(1));
                     }
+                    bot.record_capital_battle(
+                        battle.super_miners_deployed,
+                        battle.frosts_cast,
+                        last_remain,
+                    );
                 }
                 if !battle.returned_to_raid_map {
                     tracing::warn!("Capital routine: tidak kembali ke CapitalRaidMap setelah battle -> stop loop.");
@@ -1528,7 +1507,9 @@ pub async fn run_capital_routine(bot: &mut Bot) -> Result<CapitalRoutineOutcome>
         .unwrap_or(false)
     {
         if let Ok(screen) = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await {
-            report_after = Some(try_read_capital_report_and_cache(bot, &screen, &roi));
+            let rep = try_read_capital_report_and_cache(bot, &screen, &roi);
+            bot.record_capital_hud(&rep);
+            report_after = Some(rep);
         }
     }
 

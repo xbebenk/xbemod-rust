@@ -2499,6 +2499,16 @@ impl ConfigApp {
         let sum_spent_d: u64 = rows.iter().map(|r| r.spent_dark).sum();
         let sum_upg: u32 = rows.iter().map(|r| r.upgrades_started).sum();
         let sum_donated: u64 = rows.iter().map(|r| r.donated_items).sum();
+        let sum_cap_battles: u32 = rows.iter().map(|r| r.capital.battles_done).sum();
+        let sum_cap_miners: u32 = rows.iter().map(|r| r.capital.total_miners_deployed).sum();
+        let sum_cap_frosts: u32 = rows.iter().map(|r| r.capital.total_frosts_cast).sum();
+        let sum_cap_gold_gain: u64 = rows.iter().map(|r| r.capital.cc_gold_gain).sum();
+        let sum_cap_gold_bal: u64 = rows.iter().filter_map(|r| r.capital.cc_gold).sum();
+        let sum_cap_medal_bal: u64 = rows.iter().filter_map(|r| r.capital.cc_medal).sum();
+        let cap_reported_accounts: usize = rows
+            .iter()
+            .filter(|r| r.capital.last_raid_epoch_secs.is_some() || r.capital.cc_gold.is_some())
+            .count();
 
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             let page_w = ui.available_width();
@@ -2578,6 +2588,32 @@ impl ConfigApp {
                     &format!("{} items", sum_donated),
                     "Troops / Spells / Sieges",
                     TEXT_PRIMARY,
+                );
+            });
+            ui.add_space(8.0);
+            ui.columns(2, |cols| {
+                draw_kpi(
+                    &mut cols[0],
+                    icons::SWORD,
+                    "Capital Raid",
+                    &format!("{} battle(s)", sum_cap_battles),
+                    &format!(
+                        "{} acct | {} miners / {} frost",
+                        cap_reported_accounts, sum_cap_miners, sum_cap_frosts
+                    ),
+                    if sum_cap_battles > 0 { SUCCESS } else { TEXT_PRIMARY },
+                );
+                draw_kpi(
+                    &mut cols[1],
+                    icons::COINS,
+                    "Capital Gold / Medal",
+                    &format!("+{} CC Gold", Self::fmt_compact_res(sum_cap_gold_gain)),
+                    &format!(
+                        "{} gold bal | {} medal",
+                        Self::fmt_compact_res(sum_cap_gold_bal),
+                        Self::fmt_compact_res(sum_cap_medal_bal)
+                    ),
+                    if sum_cap_gold_gain > 0 { ACCENT } else { TEXT_PRIMARY },
                 );
             });
 
@@ -2755,6 +2791,169 @@ impl ConfigApp {
                                             "Donated {} items | Updated: {}",
                                             row.donated_items, ago
                                         ));
+
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                },
+            );
+
+            ui.add_space(10.0);
+
+            self.card_with_icon(
+                ui,
+                icons::SWORD,
+                "Clan Capital Raid Status",
+                Some("Per-account Raid Weekend battles, remaining attacks, CC Gold gain, medals, trophies & deployed units"),
+                |s, ui| {
+                    let tbl_max_w = ui.available_width();
+                    ui.set_max_width(tbl_max_w);
+                    egui::ScrollArea::horizontal()
+                        .id_source("accounts_capital_table_scroll")
+                        .max_width(tbl_max_w)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            egui::Grid::new("accounts_capital_table")
+                                .num_columns(11)
+                                .striped(true)
+                                .spacing([12.0, 6.0])
+                                .show(ui, |ui| {
+                                    for h in [
+                                        "Account",
+                                        "TH",
+                                        "Status",
+                                        "Battles",
+                                        "Remain",
+                                        "CC Gold",
+                                        "CC Gain",
+                                        "Medals",
+                                        "Trophies",
+                                        "Miners / Frost",
+                                        "Last Raid",
+                                    ] {
+                                        ui.label(RichText::new(h).size(11.5).strong().color(TEXT_MUTED));
+                                    }
+                                    ui.end_row();
+
+                                    for row in &rows {
+                                        let cap = &row.capital;
+                                        let label = s.config.general.account_label(row.slot);
+                                        let is_current = s.running && active_slot_live == Some(row.slot);
+                                        let acc_color = if is_current {
+                                            SUCCESS
+                                        } else if cap.last_status.as_deref() == Some("NoMiner") {
+                                            DANGER
+                                        } else {
+                                            TEXT_PRIMARY
+                                        };
+                                        ui.label(RichText::new(&label).strong().color(acc_color));
+
+                                        let th_str = row
+                                            .town_hall_level
+                                            .map(|v| format!("TH{}", v))
+                                            .unwrap_or_else(|| "-".to_string());
+                                        ui.label(RichText::new(th_str).color(TEXT_SECONDARY));
+
+                                        let (st_txt, st_col, st_tip) = match cap.last_status.as_deref() {
+                                            Some("Raiding") => ("Raiding", SUCCESS, "Sedang menyerang Clan Capital".to_string()),
+                                            Some("Done") => ("Done", SUCCESS, "Semua serangan Raid Weekend habis (0 remain)".to_string()),
+                                            Some("OK") => ("OK", ACCENT, "Kunjungan Raid terakhir berhasil".to_string()),
+                                            Some("NeedsStart") => ("NeedsStart", WARNING, "Tombol Start Raid terdeteksi — belum di-start Leader/Co-leader".to_string()),
+                                            Some("NoMiner") => ("NoMiner", DANGER, "super_miner.png tidak tersedia — auto-disabled".to_string()),
+                                            Some("NotReady") => ("NotReady", TEXT_MUTED, "Di luar Raid Weekend / raid_map.png tidak tersedia".to_string()),
+                                            Some("SwitchFail") => ("SwitchFail", WARNING, "Gagal switch ke Clan Capital Map".to_string()),
+                                            Some(other) => (other, TEXT_SECONDARY, format!("Status: {}", other)),
+                                            None => ("-", TEXT_MUTED, "Belum ada data Raid Capital sesi ini".to_string()),
+                                        };
+                                        let font_id = egui::FontId::proportional(11.0);
+                                        let galley = ui.painter().layout_no_wrap(st_txt.to_string(), font_id, st_col);
+                                        let pad_x = 7.0_f32;
+                                        let pad_y = 2.0_f32;
+                                        let pill_size = egui::vec2(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
+                                        let (rect, resp) = ui.allocate_exact_size(pill_size, egui::Sense::hover());
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            Rounding::same(6.0),
+                                            egui::Color32::from_rgba_unmultiplied(st_col.r(), st_col.g(), st_col.b(), 30),
+                                        );
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            Rounding::same(6.0),
+                                            Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(st_col.r(), st_col.g(), st_col.b(), 95)),
+                                        );
+                                        ui.painter().galley(rect.min + egui::vec2(pad_x, pad_y), galley, st_col);
+                                        resp.on_hover_text(st_tip);
+
+                                        // Battles
+                                        ui.label(
+                                            RichText::new(cap.battles_done.to_string())
+                                                .color(if cap.battles_done > 0 { SUCCESS } else { TEXT_MUTED }),
+                                        );
+
+                                        // Remain
+                                        let rem_str = cap
+                                            .remain_attacks
+                                            .map(|v| format!("{}/6", v))
+                                            .unwrap_or_else(|| "-".to_string());
+                                        ui.label(
+                                            RichText::new(rem_str).color(match cap.remain_attacks {
+                                                Some(0) => TEXT_MUTED,
+                                                Some(_) => ACCENT,
+                                                None => TEXT_MUTED,
+                                            }),
+                                        );
+
+                                        // CC Gold balance
+                                        let cg_str = cap
+                                            .cc_gold
+                                            .map(Self::fmt_compact_res)
+                                            .unwrap_or_else(|| "-".to_string());
+                                        let cg_lbl = ui.label(RichText::new(cg_str).color(if cap.cc_gold.is_some() { TEXT_PRIMARY } else { TEXT_MUTED }));
+                                        if let Some(v) = cap.cc_gold {
+                                            cg_lbl.on_hover_text(format!("CC Gold: {}", v));
+                                        }
+
+                                        // CC Gold gain
+                                        let gain_str = if cap.cc_gold_gain > 0 {
+                                            format!("+{}", Self::fmt_compact_res(cap.cc_gold_gain))
+                                        } else {
+                                            "-".to_string()
+                                        };
+                                        ui.label(RichText::new(gain_str).color(if cap.cc_gold_gain > 0 { SUCCESS } else { TEXT_MUTED }))
+                                            .on_hover_text(format!("Session CC Gold Gain: {}", cap.cc_gold_gain));
+
+                                        // Medals
+                                        let md_str = cap
+                                            .cc_medal
+                                            .map(Self::fmt_compact_res)
+                                            .unwrap_or_else(|| "-".to_string());
+                                        let md_lbl = ui.label(RichText::new(md_str).color(if cap.cc_medal.is_some() { TEXT_PRIMARY } else { TEXT_MUTED }));
+                                        if let Some(v) = cap.cc_medal {
+                                            md_lbl.on_hover_text(format!("Raid Medals: {}", v));
+                                        }
+
+                                        // Trophies
+                                        let tr_str = cap
+                                            .cc_trophy
+                                            .map(Self::fmt_compact_res)
+                                            .unwrap_or_else(|| "-".to_string());
+                                        let tr_lbl = ui.label(RichText::new(tr_str).color(if cap.cc_trophy.is_some() { TEXT_PRIMARY } else { TEXT_MUTED }));
+                                        if let Some(v) = cap.cc_trophy {
+                                            tr_lbl.on_hover_text(format!("Clan Capital Trophies: {}", v));
+                                        }
+
+                                        // Miners / Frost
+                                        let units_str = if cap.battles_done > 0 {
+                                            format!("{} / {}", cap.total_miners_deployed, cap.total_frosts_cast)
+                                        } else {
+                                            "-".to_string()
+                                        };
+                                        ui.label(RichText::new(units_str).color(if cap.battles_done > 0 { TEXT_SECONDARY } else { TEXT_MUTED }));
+
+                                        // Last Raid
+                                        let last_str = Self::fmt_epoch_ago(cap.last_raid_epoch_secs);
+                                        ui.label(RichText::new(&last_str).color(TEXT_SECONDARY));
 
                                         ui.end_row();
                                     }

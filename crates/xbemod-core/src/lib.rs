@@ -18,7 +18,7 @@ pub mod village;
 pub mod vision_test;
 
 pub use attack::{AccountLootTotals, AttackReportEntry, SessionLootReport};
-pub use bot::{AccountRuntimeSnapshot, Bot, BotTelemetry, GameState, RunState};
+pub use bot::{AccountRuntimeSnapshot, Bot, BotTelemetry, CapitalAccountReport, GameState, RunState};
 pub use screen::{
     check_main_screen, check_obstacles, check_screen, classify_problem_kind, crop_problem_image, is_obstacle_stuck_xbemod_error,
     detect_screen, dismiss_screen_step, dismiss_screen_step_with_image, inspect_screen,

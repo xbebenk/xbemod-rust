@@ -622,8 +622,28 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
             ScreenStep::ArmyOverviewWindow => {
                 if !clicked_overview {
                     tracing::info!("Search: ArmyOverviewWindow terdeteksi, cek Request CC...");
-                    if let Err(e) = crate::donate::try_request_cc_in_army_overview(bot).await {
-                        tracing::warn!("Search: error saat cek Request CC di ArmyOverview: {}", e);
+                    let req_sent = match crate::donate::try_request_cc_in_army_overview(bot).await {
+                        Ok(s) => s,
+                        Err(e) => {
+                            tracing::warn!("Search: error saat cek Request CC di ArmyOverview: {}", e);
+                            false
+                        }
+                    };
+                    if req_sent {
+                        let back_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                        let mut back_on_overview = false;
+                        while tokio::time::Instant::now() < back_deadline {
+                            let f2 = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                            if detect_screen(&analyzer, &f2, &bot.screen_cfg) == ScreenStep::ArmyOverviewWindow {
+                                back_on_overview = true;
+                                break;
+                            }
+                            sleep_control(Duration::from_millis(200)).await?;
+                        }
+                        if !back_on_overview {
+                            tracing::warn!("Search: belum kembali ke ArmyOverviewWindow setelah Send Request CC; re-check loop.");
+                            continue;
+                        }
                     }
                     tracing::info!("Search: ArmyOverviewWindow -> tap Attack!");
                     tap_rect_random(&*bot.emulator, bot.attack_roi.army_overview_attack_btn).await?;

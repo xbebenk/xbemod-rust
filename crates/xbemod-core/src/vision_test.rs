@@ -823,9 +823,7 @@ pub async fn test_donate_cards(
     }
     let screen = capture.capture(None).await?;
     let dbg_dir = xbemod_common::logs_path("donate_crops");
-    let glyph_dir = dbg_dir.join("glyphs");
     let _ = std::fs::create_dir_all(&dbg_dir);
-    let _ = std::fs::create_dir_all(&glyph_dir);
     let _ = screen.save(dbg_dir.join("donate_cards_raw.png"));
 
     let analyzer = xbemod_vision::ColorAnalyzer::new();
@@ -871,7 +869,7 @@ pub async fn test_donate_cards(
             btn,
             if font_ready { Some(&ocr) } else { None },
             Some(&tset),
-            Some(&glyph_dir),
+            None,
             &tag,
         );
 
@@ -984,10 +982,10 @@ pub async fn test_donate_cards(
 
     let _ = overlay.save(dbg_dir.join("donate_cards_overlay.png"));
     Ok(format!(
-        "Screen={:?} | font({})={} | {} cards: {} | saved Logs/donate_crops/donate_cards_overlay.png & glyphs/",
+        "Screen={:?} | font({})={} | {} cards: {} | saved Logs/donate_crops/donate_cards_overlay.png (glyph via debug OCR toggle)",
         step,
         crate::donate::card::COC_DONATE_FONT,
-        if font_ready { "READY" } else { "EMPTY(cek glyphs/)" },
+        if font_ready { "READY" } else { "EMPTY(nyalakan debug OCR)" },
         hits.len(),
         card_summaries.join(" ; ")
     ))
@@ -2728,7 +2726,7 @@ pub async fn test_capital_scan_districts(bot: &mut crate::Bot) -> Result<String>
         .contains_key(&roi.percent_ocr_font);
 
     Ok(format!(
-        "ScanDistricts | RaidMap={} font({})={} | RemainAtk={:?} (font={} w={:?} r={:?} oc={:.2}) | hits={} attackable={} | {} | saved raid_districts_overlay.png & pct_* crops",
+        "ScanDistricts | RaidMap={} font({})={} | RemainAtk={:?} (font={} w={:?} r={:?} oc={:.2}) | hits={} attackable={} | {} | saved raid_districts_overlay.png (glyph via debug OCR toggle)",
         is_rm,
         roi.percent_ocr_font,
         font_ok,

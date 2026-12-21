@@ -550,7 +550,7 @@ pub async fn test_read_cc_gold_ocr_manual(bot: &mut Bot) -> Result<String> {
 
     let ocr_res = {
         let ocr = bot.auto_upgrade_ocr.borrow();
-        read_cc_gold_capacity(&screen, &ocr, true)
+        read_cc_gold_capacity(&screen, &ocr, false)
     };
 
     if let Some(ref cap) = ocr_res.capacity {
@@ -562,7 +562,7 @@ pub async fn test_read_cc_gold_ocr_manual(bot: &mut Bot) -> Result<String> {
 
     let msg = match &ocr_res.capacity {
         Some(cap) => format!(
-            "cc_gold_ocr [MANUAL]: {}/{} | raw={:?} conf={:.2} glyphs={} forge_win={} | saved Logs/village_crops/cc_gold_glyphs/",
+            "cc_gold_ocr [MANUAL]: {}/{} | raw={:?} conf={:.2} glyphs={} forge_win={} (glyph via debug OCR toggle)",
             cap.current,
             cap.max
                 .map(|m| m.to_string())
@@ -573,7 +573,7 @@ pub async fn test_read_cc_gold_ocr_manual(bot: &mut Bot) -> Result<String> {
             forge_win
         ),
         None => format!(
-            "cc_gold_ocr [MANUAL]: NONE | font={} raw={:?} conf={:.2} glyphs={} forge_win={} | saved Logs/village_crops/cc_gold_glyphs/",
+            "cc_gold_ocr [MANUAL]: NONE | font={} raw={:?} conf={:.2} glyphs={} forge_win={} (glyph via debug OCR toggle)",
             if ocr_res.font_loaded { "ok" } else { "missing" },
             ocr_res.raw_text,
             ocr_res.confidence,
@@ -853,7 +853,7 @@ pub async fn collect_clan_capital_gold_with_options(
     };
     let ocr_res = {
         let ocr = bot.auto_upgrade_ocr.borrow();
-        read_cc_gold_capacity(&ocr_screen, &ocr, save_ov)
+        read_cc_gold_capacity(&ocr_screen, &ocr, false)
     };
     if let Some(ref cap) = ocr_res.capacity {
         bot.last_cc_gold = Some(cap.current);

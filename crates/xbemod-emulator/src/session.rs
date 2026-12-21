@@ -28,6 +28,8 @@ pub const REQUIRED_SCREEN_WIDTH: u32 = 1080;
 pub const REQUIRED_SCREEN_HEIGHT: u32 = 760;
 /// Required emulator display DPI for xbeMod vision coordinates.
 pub const REQUIRED_SCREEN_DPI: u32 = 160;
+/// Max full emulator restarts when ADB fails or stays offline during session connect.
+const MAX_ADB_RESTART_RETRIES: usize = 3;
 
 /// Configuration needed to establish an emulator session.
 #[derive(Debug, Clone)]
@@ -276,7 +278,46 @@ async fn connect_bluestacks_session_with_progress(
     } else {
         report(&format!("Menjalankan BlueStacks5 '{}' & menunggu ADB...", inst.key));
     }
-    let (inst_after, mut info) = launch_bluestacks(&bs_paths, &inst.key, cfg.auto_launch).await?;
+    let (inst_after, mut info) = match launch_bluestacks(&bs_paths, &inst.key, cfg.auto_launch).await {
+        Ok(ok) => ok,
+        Err(first_err) if cfg.auto_launch => {
+            let mut last_err = first_err;
+            let mut recovered = None;
+            for attempt in 1..=MAX_ADB_RESTART_RETRIES {
+                report(&format!(
+                    "ADB BlueStacks5 '{}' gagal ({}); restart emulator ({}/{})...",
+                    inst.key, last_err, attempt, MAX_ADB_RESTART_RETRIES
+                ));
+                if let Err(e) = stop_bluestacks_instance(&inst.key).await {
+                    tracing::warn!("Gagal stop BlueStacks5 '{}' (attempt {}): {}", inst.key, attempt, e);
+                }
+                let _ = wait_for_bluestacks_stopped(&bs_paths, &inst.key, Duration::from_secs(45)).await;
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                match launch_bluestacks(&bs_paths, &inst.key, true).await {
+                    Ok(ok) => {
+                        report(&format!(
+                            "BlueStacks5 '{}' pulih & ADB siap setelah restart ke-{}.",
+                            inst.key, attempt
+                        ));
+                        recovered = Some(ok);
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e;
+                    }
+                }
+            }
+            recovered.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "ADB tetap gagal setelah {}x restart BlueStacks5 '{}': {}",
+                    MAX_ADB_RESTART_RETRIES,
+                    inst.key,
+                    last_err
+                )
+            })?
+        }
+        Err(e) => return Err(e),
+    };
 
     if cfg.enforce_display_settings {
         info.screen_size = (cfg.expected_width, cfg.expected_height);
@@ -403,7 +444,46 @@ pub async fn connect_mumu_session_with_progress(
     } else {
         report(&format!("Starting MuMu instance {} & waiting for ADB...", index));
     }
-    let mut info = launch_mumu(&paths, index, true).await?;
+    let mut info = match launch_mumu(&paths, index, true).await {
+        Ok(ok) => ok,
+        Err(first_err) if cfg.auto_launch => {
+            let mut last_err = first_err;
+            let mut recovered = None;
+            for attempt in 1..=MAX_ADB_RESTART_RETRIES {
+                report(&format!(
+                    "ADB MuMu instance {} gagal ({}); restart emulator ({}/{})...",
+                    index, last_err, attempt, MAX_ADB_RESTART_RETRIES
+                ));
+                if let Err(e) = stop_instance(&paths, index).await {
+                    tracing::warn!("Gagal stop MuMu instance {} (attempt {}): {}", index, attempt, e);
+                }
+                let _ = wait_for_stopped(&paths, index, Duration::from_secs(45)).await;
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                match launch_mumu(&paths, index, true).await {
+                    Ok(ok) => {
+                        report(&format!(
+                            "MuMu instance {} pulih & ADB siap setelah restart ke-{}.",
+                            index, attempt
+                        ));
+                        recovered = Some(ok);
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e;
+                    }
+                }
+            }
+            recovered.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "ADB tetap gagal setelah {}x restart MuMu instance {}: {}",
+                    MAX_ADB_RESTART_RETRIES,
+                    index,
+                    last_err
+                )
+            })?
+        }
+        Err(e) => return Err(e),
+    };
 
     if cfg.headless {
         report("Headless mode: menyembunyikan window MuMu...");

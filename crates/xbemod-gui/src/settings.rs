@@ -1194,6 +1194,23 @@ impl ConfigApp {
                 } else {
                     let count = s.config.general.switch_accounts.len();
                     let snapshot = s.config.general.switch_accounts.clone();
+                    let name_ids: Vec<egui::Id> = snapshot
+                        .iter()
+                        .map(|&slot| egui::Id::new(("acc_name_input", slot)))
+                        .collect();
+                    if let Some(cur_idx) = ui
+                        .ctx()
+                        .memory(|m| m.focused())
+                        .and_then(|fid| name_ids.iter().position(|&id| id == fid))
+                    {
+                        if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
+                            let prev_idx = (cur_idx + count - 1) % count;
+                            ui.ctx().memory_mut(|m| m.request_focus(name_ids[prev_idx]));
+                        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                            let next_idx = (cur_idx + 1) % count;
+                            ui.ctx().memory_mut(|m| m.request_focus(name_ids[next_idx]));
+                        }
+                    }
                     let mut move_up: Option<usize> = None;
                     let mut move_down: Option<usize> = None;
                     let mut remove_idx: Option<usize> = None;
@@ -1277,8 +1294,10 @@ impl ConfigApp {
                                             .unwrap_or("")
                                             .to_string();
                                         let name_w = ui.available_width().max(70.0);
+                                        let name_id = name_ids[idx];
                                         let resp = ui.add(
                                             egui::TextEdit::singleline(&mut name_buf)
+                                                .id(name_id)
                                                 .desired_width(name_w)
                                                 .hint_text(format!(
                                                     "Nickname (Slot {})",

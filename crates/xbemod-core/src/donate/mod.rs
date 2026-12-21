@@ -204,19 +204,52 @@ pub async fn try_submit_cc_request_in_region(
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     let m = matcher_with_conf(bot.config.advanced.template_confidence);
 
-    if let Some(made_tmpl) = load_button_template("request_made") {
-        if m.find_best_region(&screen, &made_tmpl, search_bounds).is_some() {
-            tracing::info!("request ({}): Request CC masih cooldown / sudah dibuat", source_label);
+    let req_opt = m.find_best_region(&screen, &req_tmpl, search_bounds);
+    let made_tmpl_opt = load_button_template("request_made");
+    let made_opt = made_tmpl_opt
+        .as_ref()
+        .and_then(|t| m.find_best_region(&screen, t, search_bounds));
+
+    let req_match = match (req_opt, made_opt) {
+        (Some(rm), Some(mm)) if mm.confidence >= rm.confidence => {
+            tracing::info!(
+                "request ({}): Request CC masih cooldown (made_conf={:.2} >= req_conf={:.2})",
+                source_label,
+                mm.confidence,
+                rm.confidence
+            );
             return Ok(false);
         }
-    }
-
-    let Some(req_match) = m.find_best_region(&screen, &req_tmpl, search_bounds) else {
-        tracing::info!(
-            "request ({}): tombol Request tidak tersedia (cooldown/CC penuh/tidak dalam clan)",
-            source_label
-        );
-        return Ok(false);
+        (Some(rm), _) => rm,
+        (None, Some(mm)) => {
+            tracing::info!(
+                "request ({}): Request CC masih cooldown / sudah dibuat (made_conf={:.2})",
+                source_label,
+                mm.confidence
+            );
+            return Ok(false);
+        }
+        (None, None) => {
+            let probe = matcher_with_conf(0.0);
+            let req_near = probe
+                .find_best_region(&screen, &req_tmpl, search_bounds)
+                .map(|h| format!("{:.2}@({},{})", h.confidence, h.center().0, h.center().1))
+                .unwrap_or_else(|| "none".to_string());
+            let made_near = made_tmpl_opt
+                .as_ref()
+                .and_then(|t| probe.find_best_region(&screen, t, search_bounds))
+                .map(|h| format!("{:.2}@({},{})", h.confidence, h.center().0, h.center().1))
+                .unwrap_or_else(|| "none".to_string());
+            tracing::info!(
+                "request ({}): tombol Request tidak tersedia (req_near={}, made_near={}, bounds={:?}, min_conf={:.2})",
+                source_label,
+                req_near,
+                made_near,
+                search_bounds,
+                bot.config.advanced.template_confidence
+            );
+            return Ok(false);
+        }
     };
     if !is_slot_active(&screen, &req_match, &req_tmpl) {
         let ((pl, pc), (tl, tc)) = slot_luma_chroma(&screen, &req_match, &req_tmpl);
@@ -259,18 +292,11 @@ pub async fn run_request_cc_in_open_chat(bot: &mut Bot) -> Result<bool> {
     try_submit_cc_request_in_region(bot, bot.donate_roi.request_btn_search_rect, "chat").await
 }
 
-/// Try CC Request from `ArmyOverviewWindow` before attacking if request is enabled and due.
+/// Try CC Request from `ArmyOverviewWindow` before attacking whenever request is enabled.
+/// Relies directly on the live in-game button state (ready / full-grey / cooldown icon)
+/// instead of duplicating CoC's cooldown timer in bot memory.
 pub async fn try_request_cc_in_army_overview(bot: &mut Bot) -> Result<bool> {
-    let donate_cfg = bot.config.donate.clone();
-    if !donate_cfg.request_enabled {
-        return Ok(false);
-    }
-    let request_due = bot
-        .last_request
-        .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.request_interval_secs))
-        .unwrap_or(true);
-    if !request_due {
-        tracing::debug!("request (ArmyOverview): cooldown belum habis, lewati");
+    if !bot.config.donate.request_enabled {
         return Ok(false);
     }
 
