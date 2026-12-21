@@ -4,6 +4,12 @@ Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membua
 
 ## [Unreleased]
 
+## [0.4.2]
+- **Dedicated Wall Upgrade (Main Village)**: Runner mandiri 2-pass smart via Builder Menu tanpa scan tembok manual di map: Pass 1 mengumpulkan semua variasi cost Wall & early-exit jika saldo di bawah batas minimum (reset scroll via tab Lab -> Buildings), Pass 2 mengeksekusi Wall termurah dengan prioritas Elixir baru Gold (fallback otomatis). Mendukung single-wall maupun multi-wall batch (upgrade_more + dd_wall), serta berjalan independen di FirstCheck dan Step 8 loop utama selama ada builder bebas. Regular auto-upgrade otomatis mengabaikan kartu Wall.
+- **Wall Upgrade Configuration & UI Settings**: Opsi konfigurasi baru WallConfig dengan toggle independen use_gold & use_elixir serta batas cadangan saldo min_gold & min_elixir. Card Settings UI kini dilengkapi kontrol toggle dan input batas minimum tersebut.
+- **Wall Upgrade Assets & Vision Tester**: Penambahan 7 template action bar/konfirmasi (dd_wall, up_with_gold, up_with_elix, upgrade_more, confirm_gold, confirm_elix, upgrade_wall_okay) beserta ROI terkait, serta tombol baru Test Upgrade Wall di Vision Tester GUI (mendukung opsi Dry-Run dan Stop).
+- **Builder Menu Swipe & Transition Tuning**: Jarak swipe Builder Menu dioptimalkan dari y=250 ke y=100 agar scroll kartu jauh lebih cepat, tracking state menu_open, serta penambahan delay penutupan (800ms) dan settle HUD report (1000ms) untuk mencegah glitch visual OCR ????????.
+
 ## [0.4.1]
 - **Auto-Upgrade Low Cost Mode**: Saat low_cost_mode aktif (wall reserve, sisa 1 builder, least upgrade time > 1 hari), building murah (<= 500k) yang ada di daftar ignore tetap diizinkan agar slot builder tidak menganggur (tetap menghormati Wall OFF, stay_at_th_level, dan toggle Hero OFF).
 - **Standalone Embedded Assets**: Perbaikan `gembox` (sebelumnya cek disk langsung sehingga gagal tanpa folder `assets/`), lazy-load font OCR Clan Capital, dan `scan_donate_dir_matches` di Vision Tester agar seluruhnya memakai `xbemod_vision::assets::*`.

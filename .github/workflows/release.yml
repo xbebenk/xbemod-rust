@@ -189,3 +189,74 @@ jobs:
             "dist\SHA256SUMS.txt" `
             --title "xbeMod $tag" `
             --notes-file "dist\RELEASE_NOTES.md"
+
+      - name: Notify Discord on Release
+        shell: pwsh
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:DISCORD_WEBHOOK)) {
+            Write-Host "DISCORD_WEBHOOK_URL secret not configured. Skipping Discord notification."
+            exit 0
+          }
+
+          $tag = "${{ github.ref_name }}"
+          $tagVer = $tag.TrimStart("v")
+          $repo = "${{ github.repository }}"
+          $releaseUrl = "https://github.com/$repo/releases/tag/$tag"
+
+          # Ambil highlights jika ada
+          $highlights = ""
+          if (Test-Path "CHANGELOG.md") {
+            $cl = Get-Content -Raw -Path "CHANGELOG.md"
+            $pat = "(?ms)^##\s+\[?(?:v)?$([regex]::Escape($tagVer))\]?[^\r\n]*\r?\n(.*?)(?=^##\s|\z)"
+            $m = [regex]::Match($cl, $pat)
+            if ($m.Success) {
+              $body = $m.Groups[1].Value.Trim()
+              if (-not [string]::IsNullOrWhiteSpace($body)) {
+                # Potong jika terlalu panjang untuk Discord embed (max 2048 char)
+                if ($body.Length -gt 1500) {
+                  $highlights = $body.Substring(0, 1500) + "`n... (truncated, see full release)"
+                } else {
+                  $highlights = $body
+                }
+              }
+            }
+          }
+
+          $description = if ($highlights) {
+            "**Highlights:**`n$highlights`n`n[View Full Release & Downloads]($releaseUrl)"
+          } else {
+            "New release **$tag** is now available!`n`n[View Full Release & Downloads]($releaseUrl)"
+          }
+
+          $payload = @{
+            username   = "xbeMod Release"
+            avatar_url = "https://github.com/github.png"
+            embeds     = @(
+              @{
+                title       = "🚀 xbeMod $tag Released!"
+                url         = $releaseUrl
+                description = $description
+                color       = 3066993 # Emerald / 0x2ecc71
+                fields      = @(
+                  @{
+                    name   = "📦 Assets"
+                    value  = "• ``xbemod-$tag-windows-x86_64.zip```n• ``xbemod.exe```n• ``SHA256SUMS.txt``"
+                    inline = $false
+                  }
+                )
+                footer      = @{
+                  text = "$repo • $tag"
+                }
+                timestamp   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              }
+            )
+          } | ConvertTo-Json -Depth 6
+
+          try {
+            $resp = Invoke-RestMethod -Uri $env:DISCORD_WEBHOOK -Method Post -ContentType 'application/json' -Body ([System.Text.Encoding]::UTF8.GetBytes($payload))
+            Write-Host "Discord release notification sent successfully!" -ForegroundColor Green
+          } catch {
+            Write-Warning "Failed to send Discord notification: $_"
+          }
