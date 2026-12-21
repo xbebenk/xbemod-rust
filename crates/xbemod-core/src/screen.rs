@@ -230,6 +230,11 @@ pub struct CoCScreenConfig {
     /// Rect of the "Okay" / dismiss button on post-defense screen.
     pub post_defense_ok: Rect,
 
+    /// Raid Weekend Result summary popup.
+    pub raid_weekend_result: [PixelPoint; 2],
+    /// Rect of the close/dismiss button on Raid Weekend Result popup.
+    pub raid_weekend_result_ok: Rect,
+
     /// Star Bonus reward popup.
     pub star_bonus_page: [PixelPoint; 2],
     /// Rect of the dismiss/okay button on Star Bonus popup.
@@ -501,6 +506,12 @@ impl Default for CoCScreenConfig {
             ],
             post_defense_ok: (24, 640, 100, 100),
 
+            raid_weekend_result: [
+                PixelPoint::rgb(345, 142, 0xDB, 0xE8, 0xEF),
+                PixelPoint::rgb(990, 690, 0x88, 0xD3, 0x3A),
+            ],
+            raid_weekend_result_ok: (965, 45, 40, 40),
+
             star_bonus_page: [
                 PixelPoint::rgb(545, 615, 0x8B, 0xD4, 0x3B), // green dismiss button
                 PixelPoint::rgb(543, 223, 0xFF, 0xFF, 0xFF), // white popup anchor
@@ -638,6 +649,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "return_home_bb", roi: (775, 495, 50, 50) }, // done
     ScreenTemplateSpec { stage_key: "post_defense", roi: (24, 640, 100, 100) },
+    ScreenTemplateSpec { stage_key: "raid_weekend_result", roi: (80, 380, 70, 60) },
     ScreenTemplateSpec { stage_key: "live_replay", roi: (960, 330, 70, 70) }, //done
     ScreenTemplateSpec { stage_key: "star_bonus_page", roi: (520, 570, 80, 50) },
     ScreenTemplateSpec { stage_key: "builder_menu", roi: (1020, 0, 60, 60) },
@@ -832,6 +844,7 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ReturnHomeLose => Some("return_home_lose"),
             ScreenStep::ReturnHomeBb => Some("return_home_bb"),
             ScreenStep::PostDefense => Some("post_defense"),
+            ScreenStep::RaidWeekendResult => Some("raid_weekend_result"),
             ScreenStep::LiveReplay => Some("live_replay"),
             ScreenStep::StarBonusPage => Some("star_bonus_page"),
             ScreenStep::MiddleBuilderTunnel => Some("middle_builder_tunnel"),
@@ -885,6 +898,7 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::ReturnHomeLose => &cfg.return_home_lose,
         ScreenStep::ReturnHomeBb => &cfg.return_home_bb,
         ScreenStep::PostDefense => &cfg.post_defense,
+        ScreenStep::RaidWeekendResult => &cfg.raid_weekend_result,
         ScreenStep::StarBonusPage => &cfg.star_bonus_page,
         ScreenStep::ForgeWindow
         | ScreenStep::LiveReplay
@@ -1035,6 +1049,8 @@ pub enum ScreenStep {
     ReturnHomeBb,
     /// Post-defense summary ("While you were away!").
     PostDefense,
+    /// Raid Weekend Result summary popup.
+    RaidWeekendResult,
     /// Live Replay screen when switching into an account currently under attack.
     LiveReplay,
     /// Star Bonus reward popup.
@@ -1428,6 +1444,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "problem", &cfg.problem, cfg.problem_tolerance);
     log_stage(analyzer, img, "problem_pie", &cfg.problem_pie, cfg.problem_tolerance);
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
+    log_stage(analyzer, img, "raid_weekend_result", &cfg.raid_weekend_result, cfg.tolerance);
     log_stage(analyzer, img, "star_bonus_page", &cfg.star_bonus_page, cfg.tolerance);
     log_stage(analyzer, img, "return_home", &cfg.return_home, cfg.tolerance);
     log_stage(analyzer, img, "return_home_lose", &cfg.return_home_lose, cfg.tolerance);
@@ -1684,6 +1701,8 @@ pub fn check_obstacles_in_context(
         ScreenStep::ReturnMapCapital
     } else if allow_village && is_post_defense(analyzer, img, cfg) {
         ScreenStep::PostDefense
+    } else if allow_village && is_raid_weekend_result(analyzer, img, cfg) {
+        ScreenStep::RaidWeekendResult
     } else if allow_village && is_star_bonus_page(analyzer, img, cfg) {
         ScreenStep::StarBonusPage
     } else if allow_attack && is_return_home(analyzer, img, cfg) {
@@ -1819,6 +1838,7 @@ pub fn matching_screens(
     if is_next_raid_capital(analyzer, img, cfg) { hits.push(ScreenStep::NextRaidCapital); }
     if is_return_map_capital(analyzer, img, cfg) { hits.push(ScreenStep::ReturnMapCapital); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
+    if is_raid_weekend_result(analyzer, img, cfg) { hits.push(ScreenStep::RaidWeekendResult); }
     if is_live_replay(img, cfg) { hits.push(ScreenStep::LiveReplay); }
     if is_builder_screen(analyzer, img, cfg) && is_middle_builder_tunnel(img, cfg) { hits.push(ScreenStep::MiddleBuilderTunnel); }
     if is_star_bonus_page(analyzer, img, cfg) { hits.push(ScreenStep::StarBonusPage); }
@@ -2541,6 +2561,15 @@ pub fn is_bb_post_battle_modal_green_btn(img: &Image) -> bool {
     false
 }
 
+/// Raid Weekend Result summary popup.
+pub fn is_raid_weekend_result(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.raid_weekend_result, "raid_weekend_result")
+}
+
 /// Star Bonus reward popup (Home Village gold or Builder Base blue theme).
 pub fn is_star_bonus_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     if is_return_map_capital(analyzer, img, cfg)
@@ -2958,6 +2987,9 @@ pub async fn dismiss_screen_step_with_image(
         }
         ScreenStep::PostDefense => {
             tap_if_calibrated(emulator, "Post-defense screen", cfg.post_defense_ok).await
+        }
+        ScreenStep::RaidWeekendResult => {
+            tap_if_calibrated(emulator, "Raid Weekend Result popup", cfg.raid_weekend_result_ok).await
         }
         ScreenStep::MiddleBuilderTunnel => {
             if let Some(frame) = img {
@@ -4029,6 +4061,30 @@ mod tests {
             screen_template_roi("middle_builder_tunnel"),
             Some((175, 260, 560, 350))
         );
+    }
+
+    #[test]
+    fn detect_raid_weekend_result_and_roi() {
+        let cfg = synthetic_cfg();
+        let analyzer = ColorAnalyzer::new();
+        let img = img_with(&cfg.raid_weekend_result);
+        assert_eq!(
+            screen_template_roi("raid_weekend_result"),
+            Some((80, 380, 70, 60))
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img, &cfg),
+            ScreenStep::RaidWeekendResult
+        );
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Village),
+            ScreenStep::RaidWeekendResult
+        );
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Attack),
+            ScreenStep::Unknown
+        );
+        assert_eq!(cfg.raid_weekend_result_ok, (965, 45, 40, 40));
     }
 
     #[test]
