@@ -7,6 +7,7 @@ pub mod attack_csv;
 pub mod auto_upgrade;
 pub mod bot;
 pub mod builderbase;
+pub mod capital;
 pub mod control;
 pub mod donate;
 pub mod helpers;

@@ -753,6 +753,22 @@ impl Notifier {
             cooldown,
         });
     }
+
+    /// Fire-and-forget summary after finishing one or more Clan Capital Raid battles.
+    pub fn notify_capital_raid_summary(&mut self, title: &str, detail: &str) {
+        self.send(NotifyMessage {
+            event: NotifyEvent::LootSummary,
+            severity: NotifySeverity::Success,
+            title: title.to_string(),
+            description: detail.to_string(),
+            fields: Vec::new(),
+            ping: false,
+            screenshot_path: None,
+            delete_screenshot_after_send: false,
+            cooldown_key: None,
+            cooldown: Duration::ZERO,
+        });
+    }
 }
 
 #[cfg(test)]

@@ -2269,3 +2269,766 @@ pub async fn test_builder_menu_entry_flow(bot: &mut crate::Bot) -> Result<String
     tracing::warn!("VisionTester BuilderMenuFlow: {}", msg);
     Ok(msg)
 }
+
+/// Vision Tester: inspect Clan Capital screen status, `cc_medal.png`, `airship.png`, & `return_home.png`,
+/// saving raw + overlay to `Logs/capital_crops/capital_overlay.png`.
+pub async fn test_capital_status_and_airship(
+    bot: &mut crate::Bot,
+    pan_first: bool,
+) -> Result<String> {
+    let roi = crate::capital::roi::CapitalRoiConfig::default();
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+
+    if pan_first {
+        if !bot.screenshot_path.as_os_str().is_empty() {
+            bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+        }
+        let pre = bot.capture.capture(None).await?;
+        if crate::screen::check_main_screen(&analyzer, &pre, &bot.screen_cfg)
+            == Some(crate::screen::MainKind::Normal)
+        {
+            let _ = crate::village::view::converge_view(bot, 6, 30, 0.9, 1.2, false).await?;
+            bot.needs_converge = false;
+            let post_conv = crate::helpers::pixels::grab_screen(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+            )
+            .await?;
+            crate::capital::pan_camera_for_airship(
+                bot,
+                post_conv.width(),
+                post_conv.height(),
+                &roi,
+            )
+            .await?;
+        }
+    }
+
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("capital_raw.png"));
+
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    let kind = if step == crate::screen::ScreenStep::MainScreen {
+        crate::screen::detect_main_kind(&analyzer, &screen, &bot.screen_cfg)
+    } else {
+        crate::screen::MainKind::Unknown
+    };
+    let (px0_ok, px1_ok, medal_conf) =
+        crate::screen::probe_clan_capital(&analyzer, &screen, &bot.screen_cfg);
+    let is_cc = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+        && crate::screen::is_clan_capital(&analyzer, &screen, &bot.screen_cfg);
+    let (rm_px0_ok, rm_px1_ok, rtc_conf) =
+        crate::screen::probe_capital_raid_map(&analyzer, &screen, &bot.screen_cfg);
+    let is_raid_map = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+        && crate::screen::is_capital_raid_map(&analyzer, &screen, &bot.screen_cfg);
+
+    let mut overlay = screen.clone();
+    draw_rect_bounds(&mut overlay, crate::helpers::image_search::rect_bounds(roi.airship_search_rect), (255, 220, 0, 255), 2);
+    draw_rect_bounds(&mut overlay, crate::helpers::image_search::rect_bounds(roi.cc_medal_rect), (183, 25, 224, 255), 2);
+    draw_rect_bounds(&mut overlay, crate::helpers::image_search::rect_bounds(roi.return_home_search_rect), (0, 220, 255, 255), 2);
+    draw_rect_bounds(&mut overlay, crate::helpers::image_search::rect_bounds(roi.start_raid_rect), (255, 140, 0, 255), 2);
+
+    let airship_det = crate::capital::detect_airship(&screen, &roi);
+    let airship_desc = if let Some(m) = &airship_det.template_match {
+        let (cx, cy) = m.center();
+        crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 2);
+        format!("FOUND@({},{}) conf={:.2}", cx, cy, m.confidence)
+    } else {
+        let near_miss = if airship_det.template_exists {
+            Template::load(Path::new(airship_det.template_path))
+                .ok()
+                .and_then(|t| {
+                    let probe = TemplateMatcher {
+                        min_confidence: 0.0,
+                        scales: vec![0.95, 1.0, 1.05],
+                        ..Default::default()
+                    };
+                    probe.find_best_region(&screen, &t, airship_det.search_rect)
+                })
+        } else {
+            None
+        };
+        if let Some(nm) = near_miss {
+            let (cx, cy) = nm.center();
+            crate::helpers::pixels::draw_rect(&mut overlay, nm.x, nm.y, nm.w, nm.h, (255, 70, 70, 255), 2);
+            format!("MISS(near={:.2}@({},{}))", nm.confidence, cx, cy)
+        } else {
+            format!("MISS(tmpl_exists={})", airship_det.template_exists)
+        }
+    };
+
+    let rh_desc = if let Some(m) = crate::capital::detect_capital_return_home(&screen, &roi) {
+        let (cx, cy) = m.center();
+        crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 2);
+        format!("FOUND@({},{}) conf={:.2}", cx, cy, m.confidence)
+    } else {
+        "MISS".to_string()
+    };
+
+    let (raid_state, start_det, raid_map_det) =
+        crate::capital::detect_capital_raid_state(&screen, &roi);
+    if let Some(m) = &start_det.template_match {
+        crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, (255, 200, 0, 255), 2);
+    }
+    if let Some(m) = &raid_map_det.template_match {
+        crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 2);
+    }
+    let rtc_desc = if let Some(m) = crate::capital::detect_return_to_capital(&screen, &roi) {
+        let (cx, cy) = m.center();
+        crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, (0, 255, 180, 255), 2);
+        format!("FOUND@({},{}) conf={:.2}", cx, cy, m.confidence)
+    } else {
+        rtc_conf
+            .map(|c| format!("MISS({:.2})", c))
+            .unwrap_or_else(|| "MISS".to_string())
+    };
+
+    let _ = overlay.save(dbg_dir.join("capital_overlay.png"));
+    let medal_str = medal_conf
+        .map(|c| format!("{:.2}", c))
+        .unwrap_or_else(|| "none".to_string());
+    let raid_btn_desc = format!(
+        "{:?}(start={:.2}, raid_map={:.2})",
+        raid_state, start_det.confidence, raid_map_det.confidence
+    );
+
+    Ok(format!(
+        "Screen={:?}({:?}) | ClanCapital={} (px0={} px1={} cc_medal={}) | RaidMap={} (px0={} px1={} rtc={}) | Airship={} | ReturnHome={} | ReturnToCap={} | RaidBtn={} | saved Logs/capital_crops/capital_overlay.png",
+        step, kind, is_cc, px0_ok, px1_ok, medal_str, is_raid_map, rm_px0_ok, rm_px1_ok, rtc_desc, airship_desc, rh_desc, rtc_desc, raid_btn_desc
+    ))
+}
+
+/// Vision Tester: live switch from Home Village -> Clan Capital Map (converge -> pan -> Airship -> wait ClanCapital).
+pub async fn test_capital_switch_to_map(bot: &mut crate::Bot) -> Result<String> {
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        let t0 = std::time::Instant::now();
+        let ok = crate::capital::switch_to_capital_map(bot, std::time::Duration::from_secs(30)).await?;
+        let ms = t0.elapsed().as_millis();
+        if ok {
+            Ok(format!("Switch -> Capital Map OK ({}ms)", ms))
+        } else {
+            Ok(format!(
+                "Switch -> Capital Map GAGAL ({}ms). Jalankan Test Capital Status & cek Logs/capital_crops/capital_overlay.png",
+                ms
+            ))
+        }
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(msg) => Ok(msg),
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Switch -> Capital Map dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Vision Tester: live roundtrip `MainKind::Normal` -> `ClanCapital` -> `MainKind::Normal`.
+pub async fn test_capital_switch_roundtrip(bot: &mut crate::Bot) -> Result<String> {
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        let t0 = std::time::Instant::now();
+        let to_cap =
+            crate::capital::switch_to_capital_map(bot, std::time::Duration::from_secs(30)).await?;
+        let cap_ms = t0.elapsed().as_millis();
+        if !to_cap {
+            return Ok(format!(
+                "Capital Roundtrip gagal pada Normal->Capital ({}ms). Cek Logs/capital_crops/capital_overlay.png",
+                cap_ms
+            ));
+        }
+
+        crate::control::sleep_control(std::time::Duration::from_millis(600)).await?;
+
+        let t1 = std::time::Instant::now();
+        let to_main =
+            crate::capital::switch_to_normal_village(bot, std::time::Duration::from_secs(30))
+                .await?;
+        let main_ms = t1.elapsed().as_millis();
+        if !to_main {
+            return Ok(format!(
+                "Normal->Capital OK ({}ms), tapi Capital->Normal GAGAL ({}ms). Cek template return_home.png",
+                cap_ms, main_ms
+            ));
+        }
+
+        Ok(format!(
+            "Capital Roundtrip OK | Normal->Capital={}ms | Capital->Normal={}ms",
+            cap_ms, main_ms
+        ))
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(msg) => Ok(msg),
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Capital switch roundtrip dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Vision Tester: inspect `start_raid.png` vs `raid_map.png` in `(960, 645, 95, 95)` on Clan Capital Map.
+/// Safety: if `start_raid.png` matches (`NeedsStart`), NEVER taps even when `dry_run == false`.
+/// Only taps random `(960, 645, 95, 95)` when `raid_map.png` matches (`Ready`), then waits for `CapitalRaidMap`
+/// and saves `Logs/capital_crops/raid_map_raw.png` + `raid_map_overlay.png`.
+pub async fn test_capital_start_raid_btn(
+    bot: &mut crate::Bot,
+    dry_run: bool,
+) -> Result<String> {
+    let roi = crate::capital::roi::CapitalRoiConfig::default();
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("raid_btn_raw.png"));
+
+    let is_cc = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+        && crate::screen::is_clan_capital(&analyzer, &screen, &bot.screen_cfg);
+    let is_rm = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+        && crate::screen::is_capital_raid_map(&analyzer, &screen, &bot.screen_cfg);
+
+    let mut overlay = screen.clone();
+    draw_rect_bounds(
+        &mut overlay,
+        crate::helpers::image_search::rect_bounds(roi.start_raid_rect),
+        (255, 140, 0, 255),
+        2,
+    );
+
+    let (state, start_det, raid_det) = crate::capital::detect_capital_raid_state(&screen, &roi);
+    if let Some(m) = &start_det.template_match {
+        crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, (255, 200, 0, 255), 2);
+    }
+    if let Some(m) = &raid_det.template_match {
+        crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 2);
+    }
+    let _ = overlay.save(dbg_dir.join("raid_btn_overlay.png"));
+
+    let state_desc = format!(
+        "state={:?} start_raid={:.2} raid_map={:.2}",
+        state, start_det.confidence, raid_det.confidence
+    );
+
+    if dry_run {
+        return Ok(format!(
+            "EnterRaidMap [DRY-RUN] | ClanCapital={} CapitalRaidMap={} | {} | saved raid_btn_overlay.png",
+            is_cc, is_rm, state_desc
+        ));
+    }
+
+    if is_rm {
+        let (px0, px1, rtc) =
+            crate::screen::probe_capital_raid_map(&analyzer, &screen, &bot.screen_cfg);
+        return Ok(format!(
+            "EnterRaidMap: sudah di CapitalRaidMap (px0={} px1={} rtc={:?})",
+            px0, px1, rtc
+        ));
+    }
+
+    if !is_cc {
+        return Ok(format!(
+            "EnterRaidMap [LIVE] dibatalkan: layar saat ini bukan ClanCapital | {}",
+            state_desc
+        ));
+    }
+
+    let t0 = std::time::Instant::now();
+    let outcome = crate::capital::enter_raid_map(bot, std::time::Duration::from_secs(8)).await?;
+    let ms = t0.elapsed().as_millis();
+
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let after = bot.capture.capture(None).await?;
+    let _ = after.save(dbg_dir.join("raid_map_raw.png"));
+    let (px0, px1, rtc) =
+        crate::screen::probe_capital_raid_map(&analyzer, &after, &bot.screen_cfg);
+    let entered = !crate::screen::is_main_screen(&analyzer, &after, &bot.screen_cfg)
+        && crate::screen::is_capital_raid_map(&analyzer, &after, &bot.screen_cfg);
+
+    let mut post_ov = after.clone();
+    draw_rect_bounds(
+        &mut post_ov,
+        crate::helpers::image_search::rect_bounds(roi.return_to_capital_search_rect),
+        (0, 220, 255, 255),
+        2,
+    );
+    if let Some(m) = crate::capital::detect_return_to_capital(&after, &roi) {
+        crate::helpers::pixels::draw_rect(&mut post_ov, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 2);
+    }
+    let _ = post_ov.save(dbg_dir.join("raid_map_overlay.png"));
+
+    Ok(format!(
+        "EnterRaidMap [LIVE] | outcome={:?} ({}ms) | {} | CapitalRaidMap={} (px0={} px1={} rtc={:.2}) | saved raid_map_raw.png & raid_map_overlay.png",
+        outcome,
+        ms,
+        state_desc,
+        entered,
+        px0,
+        px1,
+        rtc.unwrap_or(0.0)
+    ))
+}
+
+/// Vision Tester: live roundtrip `ClanCapital` -> `CapitalRaidMap` -> `ClanCapital`.
+pub async fn test_capital_raid_map_roundtrip(bot: &mut crate::Bot) -> Result<String> {
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        let t0 = std::time::Instant::now();
+        let outcome =
+            crate::capital::enter_raid_map(bot, std::time::Duration::from_secs(10)).await?;
+        let enter_ms = t0.elapsed().as_millis();
+        match outcome {
+            crate::capital::EnterRaidOutcome::NeedsStart => {
+                return Ok(format!(
+                    "RaidMap Roundtrip: start_raid.png terdeteksi (Raid belum di-start Leader/Co-leader) — batal klik ({}ms)",
+                    enter_ms
+                ));
+            }
+            crate::capital::EnterRaidOutcome::NotReady => {
+                return Ok(format!(
+                    "RaidMap Roundtrip gagal masuk CapitalRaidMap ({}ms). Pastikan di ClanCapital & cek raid_btn_overlay.png",
+                    enter_ms
+                ));
+            }
+            crate::capital::EnterRaidOutcome::Entered => {}
+        }
+
+        crate::control::sleep_control(std::time::Duration::from_millis(600)).await?;
+
+        let t1 = std::time::Instant::now();
+        let back =
+            crate::capital::return_from_raid_map_to_capital(bot, std::time::Duration::from_secs(10))
+                .await?;
+        let back_ms = t1.elapsed().as_millis();
+
+        Ok(format!(
+            "RaidMap Roundtrip {} | Capital->RaidMap={}ms | RaidMap->Capital={}ms",
+            if back { "OK" } else { "GAGAL balik" },
+            enter_ms,
+            back_ms
+        ))
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(msg) => Ok(msg),
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("RaidMap roundtrip dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Vision Tester: scan `percent.png` inside `(160, 160, 700, 520)` sorted by `y` descending,
+/// run `coc-ms` OCR on `(cx-55, cy-15, 50, 30)`, and dump overlay + crops to `Logs/capital_crops/`.
+pub async fn test_capital_scan_districts(bot: &mut crate::Bot) -> Result<String> {
+    let roi = crate::capital::roi::CapitalRoiConfig::default();
+    if !bot.auto_upgrade_ocr.borrow().fonts.contains_key(&roi.percent_ocr_font) {
+        let local_font = Path::new("assets").join("ocr_symbols").join(&roi.percent_ocr_font);
+        if local_font.exists() {
+            let _ = bot
+                .auto_upgrade_ocr
+                .borrow_mut()
+                .load_font(&roi.percent_ocr_font, &local_font);
+        }
+    }
+
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("raid_districts_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let is_rm = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+        && crate::screen::is_capital_raid_map(&analyzer, &screen, &bot.screen_cfg);
+
+    crate::capital::ensure_capital_ocr_fonts(bot);
+    let (remain_ocr, candidates) = {
+        let ocr = bot.auto_upgrade_ocr.borrow();
+        let ra = crate::capital::read_remain_attacks(&screen, &ocr, &roi, Some(&dbg_dir));
+        let cands = crate::capital::scan_raid_districts(&screen, &ocr, &roi, Some(&dbg_dir));
+        (ra, cands)
+    };
+
+    let mut overlay = screen.clone();
+    draw_rect_bounds(
+        &mut overlay,
+        crate::helpers::image_search::rect_bounds(roi.raid_percent_roi),
+        (255, 165, 0, 255),
+        2,
+    );
+    draw_rect_bounds(
+        &mut overlay,
+        crate::helpers::image_search::rect_bounds(roi.remain_attack_ocr_rect),
+        (255, 0, 255, 255),
+        2,
+    );
+
+    let mut details = Vec::with_capacity(candidates.len());
+    for (idx, c) in candidates.iter().enumerate() {
+        let pct_color = if c.attackable {
+            (0, 255, 0, 255)
+        } else if c.destruction_pct == Some(100) {
+            (255, 220, 0, 255)
+        } else {
+            (255, 70, 70, 255)
+        };
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            c.percent_match.x,
+            c.percent_match.y,
+            c.percent_match.w,
+            c.percent_match.h,
+            pct_color,
+            2,
+        );
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            c.ocr_rect.0,
+            c.ocr_rect.1,
+            c.ocr_rect.2,
+            c.ocr_rect.3,
+            (0, 220, 255, 255),
+            2,
+        );
+        details.push(format!(
+            "#{}@({},{}) %=conf:{:.2} pct={:?}{} [w={:?} r={:?} oc={:.2}]",
+            idx + 1,
+            c.cx,
+            c.cy,
+            c.percent_match.confidence,
+            c.destruction_pct,
+            if c.attackable { " ATK" } else { "" },
+            c.white_ocr_text,
+            c.raw_ocr_text,
+            c.ocr_confidence
+        ));
+    }
+
+    let _ = overlay.save(dbg_dir.join("raid_districts_overlay.png"));
+    let attackable_cnt = candidates.iter().filter(|c| c.attackable).count();
+    let font_ok = bot
+        .auto_upgrade_ocr
+        .borrow()
+        .fonts
+        .contains_key(&roi.percent_ocr_font);
+
+    Ok(format!(
+        "ScanDistricts | RaidMap={} font({})={} | RemainAtk={:?} (font={} w={:?} r={:?} oc={:.2}) | hits={} attackable={} | {} | saved raid_districts_overlay.png & pct_* crops",
+        is_rm,
+        roi.percent_ocr_font,
+        font_ok,
+        remain_ocr.remaining,
+        remain_ocr.font_used,
+        remain_ocr.white_text,
+        remain_ocr.raw_text,
+        remain_ocr.confidence,
+        candidates.len(),
+        attackable_cnt,
+        if details.is_empty() {
+            "none".to_string()
+        } else {
+            details.join(" ; ")
+        }
+    ))
+}
+
+/// Vision Tester: from `CapitalRaidMap`, run pre-attack flow up to `AttackNow` (BEFORE clicking `attack_2.png`):
+/// check remain attacks -> tap bottom-most attackable district `(x,y,60,100)` -> scan & tap `attack_1.png`
+/// -> verify `close_attacknow.png` -> verify `super_miner.png` -> scan `attack_2.png` (no click).
+pub async fn test_capital_enter_attack_now(bot: &mut crate::Bot) -> Result<String> {
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        let dbg_dir = xbemod_common::logs_path("capital_crops");
+        let t0 = std::time::Instant::now();
+        let res = crate::capital::prepare_capital_attack_to_attack_now(bot, false, Some(&dbg_dir)).await?;
+        let ms = t0.elapsed().as_millis();
+
+        let fmt_hit = |h: &Option<xbemod_vision::Match>, n: &Option<xbemod_vision::Match>| -> String {
+            if let Some(m) = h {
+                let (cx, cy) = m.center();
+                format!("OK@({},{}) {:.2}", cx, cy, m.confidence)
+            } else if let Some(nm) = n {
+                let (cx, cy) = nm.center();
+                format!("MISS(near={:.2}@({},{}))", nm.confidence, cx, cy)
+            } else {
+                "MISS".to_string()
+            }
+        };
+
+        Ok(format!(
+            "EnterAttackNow [{}ms] | stage={} | RemainAtk={:?} ({}) | District={:?} tap={:?} | atk1={} | close_an={} | super_miner={} ({}) | atk2={} | saved district_scout_overlay.png & attack_now_overlay.png",
+            ms,
+            res.stage_reached,
+            res.remain_attacks,
+            res.remain_ocr_raw,
+            res.picked_district,
+            res.district_tap_rect,
+            fmt_hit(&res.attack_1_hit, &res.attack_1_near),
+            fmt_hit(&res.close_attacknow_hit, &res.close_attacknow_near),
+            res.has_super_miner,
+            fmt_hit(&res.super_miner_hit, &res.super_miner_near),
+            fmt_hit(&res.attack_2_hit, &res.attack_2_near),
+        ))
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(msg) => Ok(msg),
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Test Enter -> AttackNow dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Vision Tester: read Clan Capital Map HUD report (`cc_gold`, `cc_medal`, `cc_trophy`)
+/// and save `Logs/capital_crops/report_overlay.png` + per-field raw/white crops.
+pub async fn test_capital_report(bot: &mut crate::Bot) -> Result<String> {
+    let roi = crate::capital::roi::CapitalRoiConfig::default();
+    crate::capital::ensure_capital_ocr_fonts(bot);
+
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("report_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let is_cc = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+        && crate::screen::is_clan_capital(&analyzer, &screen, &bot.screen_cfg);
+
+    let report = {
+        let ocr = bot.auto_upgrade_ocr.borrow();
+        crate::capital::read_capital_report(&screen, &ocr, &roi, Some(&dbg_dir))
+    };
+
+    let mut overlay = screen.clone();
+    for (r, col) in [
+        (roi.report_gold_rect, (183, 25, 224, 255)),
+        (roi.report_medal_rect, (0, 220, 255, 255)),
+        (roi.report_trophy_rect, (255, 215, 0, 255)),
+    ] {
+        draw_rect_bounds(
+            &mut overlay,
+            crate::helpers::image_search::rect_bounds(r),
+            col,
+            2,
+        );
+    }
+    let _ = overlay.save(dbg_dir.join("report_overlay.png"));
+
+    Ok(format!(
+        "CapitalReport | ClanCapital={} | Gold={:?} [w={:?} r={:?} oc={:.2}] | Medal={:?} [w={:?} r={:?} oc={:.2}] | Trophy={:?} [w={:?} r={:?} oc={:.2}] | saved Logs/capital_crops/report_overlay.png",
+        is_cc,
+        report.cc_gold.value,
+        report.cc_gold.white_text,
+        report.cc_gold.raw_text,
+        report.cc_gold.confidence,
+        report.cc_medal.value,
+        report.cc_medal.white_text,
+        report.cc_medal.raw_text,
+        report.cc_medal.confidence,
+        report.cc_trophy.value,
+        report.cc_trophy.white_text,
+        report.cc_trophy.raw_text,
+        report.cc_trophy.confidence,
+    ))
+}
+
+/// Vision Tester (read-only): inspect `AttackPageCapital` & `ReturnMapCapital`, scan `capital/attack_bar`,
+/// detect deploy candidates, troop green healthbars, & predicted Frost lead target,
+/// saving `Logs/capital_crops/attack_page_overlay.png`.
+pub async fn test_capital_attack_screen_inspect(bot: &mut crate::Bot) -> Result<String> {
+    let roi = crate::capital::roi::CapitalRoiConfig::default();
+    let assets = crate::capital::attack::load_capital_attack_assets();
+
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("attack_page_raw.png"));
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let (ap_px0, ap_px1, ap_sur) =
+        crate::screen::probe_attack_page_capital(&analyzer, &screen, &bot.screen_cfg);
+    let is_apc = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+        && crate::screen::is_attack_page_capital(&analyzer, &screen, &bot.screen_cfg);
+
+    let (rm_px0, rm_px1, rm_ret) =
+        crate::screen::probe_return_map_capital(&analyzer, &screen, &bot.screen_cfg);
+    let is_ret = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+        && crate::screen::is_return_map_capital(&analyzer, &screen, &bot.screen_cfg);
+
+    let bar = crate::capital::attack::scan_capital_attack_bar(bot, &screen, &assets);
+    let scenery_res = crate::capital::scenery::measure_capital_scenery(&screen);
+    let candidates = crate::capital::attack::find_capital_deploy_candidates_in_diamond(&screen, scenery_res.diamond);
+    let bars = crate::capital::attack::detect_capital_troop_health_bars(&screen, scenery_res.diamond);
+    let origin = candidates.first().copied().unwrap_or((600, 520));
+    let frost_pred =
+        crate::capital::attack::predict_frost_target_safe(&screen, &bars, origin, None, &[], &roi, scenery_res.diamond, 10.0);
+
+    let mut overlay = screen.clone();
+    crate::capital::scenery::draw_capital_scenery_overlay(&mut overlay, &scenery_res);
+    draw_rect_bounds(
+        &mut overlay,
+        crate::helpers::image_search::rect_bounds(roi.attackpage_surrender_rect),
+        (255, 80, 80, 255),
+        2,
+    );
+    draw_rect_bounds(
+        &mut overlay,
+        crate::helpers::image_search::rect_bounds(roi.return_map_capital_rect),
+        (255, 220, 0, 255),
+        2,
+    );
+    for (idx, &(cx, cy)) in candidates.iter().enumerate() {
+        let col = if idx == 0 {
+            (0, 255, 0, 255)
+        } else {
+            (0, 200, 120, 255)
+        };
+        crate::helpers::pixels::draw_rect(&mut overlay, cx - 8, cy - 8, 16, 16, col, 2);
+    }
+    for b in &bars {
+        crate::helpers::pixels::draw_rect(&mut overlay, b.x - 7, b.y - 4, 14, 8, (180, 255, 80, 255), 1);
+    }
+    if let Some((fx, fy, (clx, cly))) = frost_pred {
+        crate::helpers::pixels::draw_rect(&mut overlay, clx - 10, cly - 10, 20, 20, (255, 220, 0, 255), 2);
+        crate::helpers::pixels::draw_rect(&mut overlay, fx - 14, fy - 14, 28, 28, (0, 220, 255, 255), 3);
+    }
+    let _ = overlay.save(dbg_dir.join("attack_page_overlay.png"));
+
+    let bar_desc: Vec<String> = bar
+        .slots
+        .iter()
+        .map(|s| format!("{}x{}@({},{})", s.name, s.amount, s.tap_x, s.tap_y))
+        .collect();
+
+    Ok(format!(
+        "AttackCapital={} (px0={} px1={} sur={:.2}) | ReturnMapCap={} (px0={} px1={} ret={:.2}) | Bar=[{}] | DeployCand={} (top={:?}) | HPBars={} | FrostPred={:?} | saved Logs/capital_crops/attack_page_overlay.png",
+        is_apc,
+        ap_px0,
+        ap_px1,
+        ap_sur.unwrap_or(0.0),
+        is_ret,
+        rm_px0,
+        rm_px1,
+        rm_ret.unwrap_or(0.0),
+        bar_desc.join(", "),
+        candidates.len(),
+        candidates.first(),
+        bars.len(),
+        frost_pred.map(|(fx, fy, _)| (fx, fy)),
+    ))
+}
+
+/// Vision Tester (LIVE): run 1 full Capital battle.
+/// Works from either `AttackPageCapital` directly OR from `CapitalRaidMap`
+/// (enters bottom-most district -> verifies Super Miner -> clicks `attack_2` -> deploys -> Frost -> returns to `CapitalRaidMap`).
+pub async fn test_capital_run_single_battle(bot: &mut crate::Bot) -> Result<String> {
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let fut = async {
+        let roi = crate::capital::roi::CapitalRoiConfig::default();
+        let assets = crate::capital::attack::load_capital_attack_assets();
+        let dbg_dir = xbemod_common::logs_path("capital_crops");
+        let analyzer = xbemod_vision::ColorAnalyzer::new();
+
+        let screen = crate::helpers::pixels::grab_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+        )
+        .await?;
+        let on_apc = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+            && crate::screen::is_attack_page_capital(&analyzer, &screen, &bot.screen_cfg);
+
+        if !on_apc {
+            let entry =
+                crate::capital::prepare_capital_attack_to_attack_now(bot, true, Some(&dbg_dir))
+                    .await?;
+            if entry.stage_reached != "attack_2_clicked" {
+                return Ok(format!(
+                    "RunCapitalBattle berhenti di pre-attack: stage={} RemainAtk={:?} super_miner={}",
+                    entry.stage_reached, entry.remain_attacks, entry.has_super_miner
+                ));
+            }
+            crate::control::sleep_control(std::time::Duration::from_millis(1200)).await?;
+        }
+
+        let res =
+            crate::capital::attack::run_capital_single_battle(bot, &roi, &assets, Some(&dbg_dir))
+                .await?;
+        Ok(format!(
+            "RunCapitalBattle executed={} note={} | SuperMiners={} @ {:?} | Frosts={} | ReturnedMap={} | {:.1}s",
+            res.executed,
+            res.note,
+            res.super_miners_deployed,
+            res.deploy_point,
+            res.frosts_cast,
+            res.returned_to_raid_map,
+            res.elapsed_secs
+        ))
+    };
+
+    match crate::control::scope_control(ctrl, fut).await {
+        Ok(msg) => Ok(msg),
+        Err(e) if crate::control::is_stopped_error(&e) => {
+            Ok("Run Capital Battle dihentikan oleh user.".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Vision Tester (read-only): measure Clan Capital district scenery (`pillar_693_543.png` & `stone_649_97.png`),
+/// zoom, camera delta, and dynamic diamond, saving `Logs/capital_crops/capital_scenery_overlay.png`.
+pub async fn test_capital_scenery(bot: &mut crate::Bot) -> Result<String> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("capital_scenery_raw.png"));
+
+    let res = crate::capital::scenery::measure_capital_scenery(&screen);
+    let mut overlay = screen.clone();
+    crate::capital::scenery::draw_capital_scenery_overlay(&mut overlay, &res);
+    let _ = overlay.save(dbg_dir.join("capital_scenery_overlay.png"));
+
+    let fmt_m = |m: &Option<xbemod_vision::Match>| -> String {
+        m.as_ref()
+            .map(|h| {
+                let (cx, cy) = h.center();
+                format!("OK@({},{}) {:.2}", cx, cy, h.confidence)
+            })
+            .unwrap_or_else(|| "MISS".to_string())
+    };
+    Ok(format!(
+        "CapitalScenery | measured={} zoom={:.3} dist={:?} delta={:?} | pillar={} stone={} | diamond={:?} | saved Logs/capital_crops/capital_scenery_overlay.png",
+        res.measured,
+        res.zoom,
+        res.distance.map(|d| format!("{:.2}", d)),
+        res.delta,
+        fmt_m(&res.pillar),
+        fmt_m(&res.stone),
+        res.diamond
+    ))
+}

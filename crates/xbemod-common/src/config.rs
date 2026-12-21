@@ -644,6 +644,10 @@ impl Default for NotifyConfig {
     }
 }
 
+fn default_capital_attack_interval_secs() -> u64 {
+    3600
+}
+
 /// Village routine toggles and periodic loop intervals.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -676,6 +680,12 @@ pub struct VillageTasksConfig {
     pub clan_capital_gold: bool,
     /// Contribute collected Capital Gold in Clan Capital upgrades.
     pub clan_capital_contribute: bool,
+    /// Run Clan Capital Raid attack routine (Super Miner + Frost tracking).
+    #[serde(default)]
+    pub capital_attack_enabled: bool,
+    /// Minimum interval between Clan Capital Raid checks (seconds).
+    #[serde(default = "default_capital_attack_interval_secs")]
+    pub capital_attack_interval_secs: u64,
     /// Remove removable normal village obstacles (trees/bushes/mushrooms/trunks).
     pub clear_obstacles: bool,
     /// Remove seasonal/event village obstacles (`obstacles/event/`).
@@ -716,6 +726,8 @@ impl Default for VillageTasksConfig {
             achievements: false,
             clan_capital_gold: false,
             clan_capital_contribute: false,
+            capital_attack_enabled: false,
+            capital_attack_interval_secs: default_capital_attack_interval_secs(),
             clear_obstacles: false,
             clear_obstacles_event: false,
             clear_obstacles_stone: false,

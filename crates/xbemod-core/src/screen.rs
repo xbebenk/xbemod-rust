@@ -835,7 +835,13 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::LiveReplay => Some("live_replay"),
             ScreenStep::StarBonusPage => Some("star_bonus_page"),
             ScreenStep::MiddleBuilderTunnel => Some("middle_builder_tunnel"),
-            ScreenStep::MainScreen | ScreenStep::Unknown => None,
+            ScreenStep::ClanCapital
+            | ScreenStep::CapitalRaidMap
+            | ScreenStep::AttackPageCapital
+            | ScreenStep::NextRaidCapital
+            | ScreenStep::ReturnMapCapital
+            | ScreenStep::MainScreen
+            | ScreenStep::Unknown => None,
         },
     }
 }
@@ -880,7 +886,16 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::ReturnHomeBb => &cfg.return_home_bb,
         ScreenStep::PostDefense => &cfg.post_defense,
         ScreenStep::StarBonusPage => &cfg.star_bonus_page,
-        ScreenStep::ForgeWindow | ScreenStep::LiveReplay | ScreenStep::MiddleBuilderTunnel | ScreenStep::MainScreen | ScreenStep::Unknown => &[],
+        ScreenStep::ForgeWindow
+        | ScreenStep::LiveReplay
+        | ScreenStep::MiddleBuilderTunnel
+        | ScreenStep::ClanCapital
+        | ScreenStep::CapitalRaidMap
+        | ScreenStep::AttackPageCapital
+        | ScreenStep::NextRaidCapital
+        | ScreenStep::ReturnMapCapital
+        | ScreenStep::MainScreen
+        | ScreenStep::Unknown => &[],
     }
 }
 
@@ -1026,6 +1041,16 @@ pub enum ScreenStep {
     StarBonusPage,
     /// Builder Base middle cave/tunnel switch button (middle_builder_tunnel.png).
     MiddleBuilderTunnel,
+    /// Clan Capital Map screen.
+    ClanCapital,
+    /// Clan Capital Raid Map screen.
+    CapitalRaidMap,
+    /// Clan Capital live attack / scouting page.
+    AttackPageCapital,
+    /// Clan Capital post-battle Next Raid / district cleared overlay.
+    NextRaidCapital,
+    /// Clan Capital post-battle Return to Map overlay.
+    ReturnMapCapital,
     /// Main screen (ready).
     MainScreen,
     /// No known stage matched.
@@ -1647,6 +1672,16 @@ pub fn check_obstacles_in_context(
 
     if is_confirmed_problem_popup(analyzer, img, cfg) {
         ScreenStep::Problem
+    } else if is_clan_capital(analyzer, img, cfg) {
+        ScreenStep::ClanCapital
+    } else if is_capital_raid_map(analyzer, img, cfg) {
+        ScreenStep::CapitalRaidMap
+    } else if is_attack_page_capital(analyzer, img, cfg) {
+        ScreenStep::AttackPageCapital
+    } else if is_next_raid_capital(analyzer, img, cfg) {
+        ScreenStep::NextRaidCapital
+    } else if is_return_map_capital(analyzer, img, cfg) {
+        ScreenStep::ReturnMapCapital
     } else if allow_village && is_post_defense(analyzer, img, cfg) {
         ScreenStep::PostDefense
     } else if allow_village && is_star_bonus_page(analyzer, img, cfg) {
@@ -1778,6 +1813,11 @@ pub fn matching_screens(
 ) -> Vec<ScreenStep> {
     let mut hits = Vec::new();
     if is_problem_affect(analyzer, img, cfg) { hits.push(ScreenStep::Problem); }
+    if is_clan_capital(analyzer, img, cfg) { hits.push(ScreenStep::ClanCapital); }
+    if is_capital_raid_map(analyzer, img, cfg) { hits.push(ScreenStep::CapitalRaidMap); }
+    if is_attack_page_capital(analyzer, img, cfg) { hits.push(ScreenStep::AttackPageCapital); }
+    if is_next_raid_capital(analyzer, img, cfg) { hits.push(ScreenStep::NextRaidCapital); }
+    if is_return_map_capital(analyzer, img, cfg) { hits.push(ScreenStep::ReturnMapCapital); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
     if is_live_replay(img, cfg) { hits.push(ScreenStep::LiveReplay); }
     if is_builder_screen(analyzer, img, cfg) && is_middle_builder_tunnel(img, cfg) { hits.push(ScreenStep::MiddleBuilderTunnel); }
@@ -2382,7 +2422,10 @@ pub fn is_return_home_lose(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScree
 /// Cocok via pixel anchor+template (`stage_match`) atau langsung via template `post_defense.png`
 /// di `(24, 640, 100, 100)` selama bukan `MainScreen` dan bukan `DailyChallengeWindow`.
 pub fn is_post_defense(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    if is_dailychallenge_window(analyzer, img, cfg) {
+    if is_dailychallenge_window(analyzer, img, cfg)
+        || is_clan_capital(analyzer, img, cfg)
+        || is_capital_raid_map(analyzer, img, cfg)
+    {
         return false;
     }
     if stage_match(analyzer, img, cfg, &cfg.post_defense, "post_defense") {
@@ -2500,7 +2543,10 @@ pub fn is_bb_post_battle_modal_green_btn(img: &Image) -> bool {
 
 /// Star Bonus reward popup (Home Village gold or Builder Base blue theme).
 pub fn is_star_bonus_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    if !is_main_screen(analyzer, img, cfg) && is_return_home_bb(analyzer, img, cfg) {
+    if is_return_map_capital(analyzer, img, cfg)
+        || is_next_raid_capital(analyzer, img, cfg)
+        || (!is_main_screen(analyzer, img, cfg) && is_return_home_bb(analyzer, img, cfg))
+    {
         return false;
     }
     stage_match(analyzer, img, cfg, &cfg.star_bonus_page, "star_bonus_page")
@@ -2893,6 +2939,22 @@ pub async fn dismiss_screen_step_with_image(
         }
         ScreenStep::ReturnHomeBb => {
             tap_if_calibrated(emulator, "Builder Base Return Home screen", cfg.return_home_bb_ok).await
+        }
+        ScreenStep::ClanCapital => {
+            tap_if_calibrated(emulator, "Clan Capital Return Home button", CLAN_CAPITAL_RETURN_HOME_ROI).await
+        }
+        ScreenStep::CapitalRaidMap => {
+            tap_if_calibrated(emulator, "Clan Capital Raid Map Return button", CAPITAL_RAID_RETURN_ROI).await
+        }
+        ScreenStep::NextRaidCapital => {
+            tap_if_calibrated(emulator, "Clan Capital Next Raid button", (460, 650, 160, 55)).await
+        }
+        ScreenStep::ReturnMapCapital => {
+            tap_if_calibrated(emulator, "Clan Capital Return Map button", RETURN_MAP_CAPITAL_ROI).await
+        }
+        ScreenStep::AttackPageCapital => {
+            tracing::info!("AttackPageCapital aktif — tidak auto-dismiss saat battle.");
+            Ok(false)
         }
         ScreenStep::PostDefense => {
             tap_if_calibrated(emulator, "Post-defense screen", cfg.post_defense_ok).await
@@ -4203,4 +4265,149 @@ mod surrender_and_bb_bonus_tests {
         assert!(hits.contains(&ScreenStep::ReturnHomeBb));
         assert!(!hits.contains(&ScreenStep::StarBonusPage));
     }
+}
+
+// --- Clan Capital Screen Detectors & Helpers ---
+
+pub const CLAN_CAPITAL_MEDAL_ROI: Rect = (1010, 75, 65, 60);
+pub const CLAN_CAPITAL_RETURN_HOME_ROI: Rect = (25, 640, 94, 95);
+pub const CAPITAL_RAID_RETURN_ROI: Rect = (25, 640, 94, 95);
+pub const ATTACK_PAGE_CAPITAL_SURRENDER_ROI: Rect = (20, 585, 115, 35);
+pub const RETURN_MAP_CAPITAL_ROI: Rect = (460, 630, 160, 55);
+pub const NEXT_RAID_CAPITAL_ROI: Rect = (565, 240, 100, 75);
+
+fn resolve_capital_template(file: &str) -> PathBuf {
+    let local = Path::new("assets").join("templates").join("capital").join(file);
+    if xbemod_vision::assets::exists(&local) {
+        local
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("templates")
+            .join("capital")
+            .join(file)
+    }
+}
+
+fn loaded_capital_medal_template() -> Option<&'static Template> {
+    static TMPL: OnceLock<Option<Template>> = OnceLock::new();
+    TMPL.get_or_init(|| Template::load(&resolve_capital_template("cc_medal.png")).ok()).as_ref()
+}
+
+
+fn loaded_capital_return_to_capital_template() -> Option<&'static Template> {
+    static TMPL: OnceLock<Option<Template>> = OnceLock::new();
+    TMPL.get_or_init(|| Template::load(&resolve_capital_template("return_to_capital.png")).ok()).as_ref()
+}
+
+fn loaded_capital_surrender_template() -> Option<&'static Template> {
+    static TMPL: OnceLock<Option<Template>> = OnceLock::new();
+    TMPL.get_or_init(|| Template::load(&resolve_capital_template("attackpage_surrender.png")).ok()).as_ref()
+}
+
+fn loaded_capital_return_map_template() -> Option<&'static Template> {
+    static TMPL: OnceLock<Option<Template>> = OnceLock::new();
+    TMPL.get_or_init(|| Template::load(&resolve_capital_template("return_map_capital.png")).ok()).as_ref()
+}
+
+pub fn is_clan_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> bool {
+    let pxs = [PixelPoint::rgb(81, 651, 0xB8, 0x48, 0x27), PixelPoint::rgb(1040, 35, 0xB7, 0x19, 0xE0)];
+    if !all_match(analyzer, img, &pxs, 35) { return false; }
+    let Some(tmpl) = loaded_capital_medal_template() else { return false; };
+    verify_template_in_rect(img, tmpl, CLAN_CAPITAL_MEDAL_ROI, 0.80, "cc_medal")
+}
+
+pub fn probe_clan_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> (bool, bool, Option<f32>) {
+    let pxs = [PixelPoint::rgb(81, 651, 0xB8, 0x48, 0x27), PixelPoint::rgb(1040, 35, 0xB7, 0x19, 0xE0)];
+    let ok0 = analyzer.color_at(img, pxs[0].x, pxs[0].y, pxs[0].color, 35);
+    let ok1 = analyzer.color_at(img, pxs[1].x, pxs[1].y, pxs[1].color, 35);
+    let conf = loaded_capital_medal_template().and_then(|t| {
+        TemplateMatcher { min_confidence: 0.0, ..Default::default() }
+            .find_best_region(img, t, (CLAN_CAPITAL_MEDAL_ROI.0, CLAN_CAPITAL_MEDAL_ROI.1, CLAN_CAPITAL_MEDAL_ROI.0 + CLAN_CAPITAL_MEDAL_ROI.2 as i32, CLAN_CAPITAL_MEDAL_ROI.1 + CLAN_CAPITAL_MEDAL_ROI.3 as i32))
+            .map(|m| m.confidence)
+    });
+    (ok0, ok1, conf)
+}
+
+pub fn is_capital_raid_map(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> bool {
+    let pxs = [PixelPoint::rgb(230, 75, 0x94, 0x6F, 0x67), PixelPoint::rgb(810, 75, 0x94, 0x6F, 0x67)];
+    if !all_match(analyzer, img, &pxs, 35) { return false; }
+    let Some(tmpl) = loaded_capital_return_to_capital_template() else { return false; };
+    verify_template_in_rect(img, tmpl, CAPITAL_RAID_RETURN_ROI, 0.80, "return_to_capital")
+}
+
+pub fn probe_capital_raid_map(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> (bool, bool, Option<f32>) {
+    let pxs = [PixelPoint::rgb(230, 75, 0x94, 0x6F, 0x67), PixelPoint::rgb(810, 75, 0x94, 0x6F, 0x67)];
+    let ok0 = analyzer.color_at(img, pxs[0].x, pxs[0].y, pxs[0].color, 35);
+    let ok1 = analyzer.color_at(img, pxs[1].x, pxs[1].y, pxs[1].color, 35);
+    let conf = loaded_capital_return_to_capital_template().and_then(|t| {
+        TemplateMatcher { min_confidence: 0.0, ..Default::default() }
+            .find_best_region(img, t, (CAPITAL_RAID_RETURN_ROI.0, CAPITAL_RAID_RETURN_ROI.1, CAPITAL_RAID_RETURN_ROI.0 + CAPITAL_RAID_RETURN_ROI.2 as i32, CAPITAL_RAID_RETURN_ROI.1 + CAPITAL_RAID_RETURN_ROI.3 as i32))
+            .map(|m| m.confidence)
+    });
+    (ok0, ok1, conf)
+}
+
+pub fn is_attack_page_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> bool {
+    let pxs = [PixelPoint::rgb(29, 121, 0xAA, 0x0C, 0xD3), PixelPoint::rgb(1044, 99, 0x92, 0xB3, 0xCC)];
+    if !all_match(analyzer, img, &pxs, 35) { return false; }
+    let Some(tmpl) = loaded_capital_surrender_template() else { return false; };
+    verify_template_in_rect(img, tmpl, ATTACK_PAGE_CAPITAL_SURRENDER_ROI, 0.80, "attackpage_surrender")
+}
+
+pub fn probe_attack_page_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> (bool, bool, Option<f32>) {
+    let pxs = [PixelPoint::rgb(29, 121, 0xAA, 0x0C, 0xD3), PixelPoint::rgb(1044, 99, 0x92, 0xB3, 0xCC)];
+    let ok0 = analyzer.color_at(img, pxs[0].x, pxs[0].y, pxs[0].color, 35);
+    let ok1 = analyzer.color_at(img, pxs[1].x, pxs[1].y, pxs[1].color, 35);
+    let conf = loaded_capital_surrender_template().and_then(|t| {
+        TemplateMatcher { min_confidence: 0.0, ..Default::default() }
+            .find_best_region(img, t, (ATTACK_PAGE_CAPITAL_SURRENDER_ROI.0, ATTACK_PAGE_CAPITAL_SURRENDER_ROI.1, ATTACK_PAGE_CAPITAL_SURRENDER_ROI.0 + ATTACK_PAGE_CAPITAL_SURRENDER_ROI.2 as i32, ATTACK_PAGE_CAPITAL_SURRENDER_ROI.1 + ATTACK_PAGE_CAPITAL_SURRENDER_ROI.3 as i32))
+            .map(|m| m.confidence)
+    });
+    (ok0, ok1, conf)
+}
+
+pub fn is_return_map_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> bool {
+    let pxs = [PixelPoint::rgb(60, 710, 0x00, 0x00, 0x00), PixelPoint::rgb(1035, 365, 0x00, 0x00, 0x00)];
+    if !all_match(analyzer, img, &pxs, 35) { return false; }
+    let Some(tmpl) = loaded_capital_return_map_template() else { return false; };
+    verify_template_in_rect(img, tmpl, RETURN_MAP_CAPITAL_ROI, 0.80, "return_map_capital")
+}
+
+pub fn probe_return_map_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> (bool, bool, Option<f32>) {
+    let pxs = [PixelPoint::rgb(60, 710, 0x00, 0x00, 0x00), PixelPoint::rgb(1035, 365, 0x00, 0x00, 0x00)];
+    let ok0 = analyzer.color_at(img, pxs[0].x, pxs[0].y, pxs[0].color, 35);
+    let ok1 = analyzer.color_at(img, pxs[1].x, pxs[1].y, pxs[1].color, 35);
+    let conf = loaded_capital_return_map_template().and_then(|t| {
+        TemplateMatcher { min_confidence: 0.0, ..Default::default() }
+            .find_best_region(img, t, (RETURN_MAP_CAPITAL_ROI.0, RETURN_MAP_CAPITAL_ROI.1, RETURN_MAP_CAPITAL_ROI.0 + RETURN_MAP_CAPITAL_ROI.2 as i32, RETURN_MAP_CAPITAL_ROI.1 + RETURN_MAP_CAPITAL_ROI.3 as i32))
+            .map(|m| m.confidence)
+    });
+    (ok0, ok1, conf)
+}
+
+fn loaded_capital_next_raid_template() -> Option<&'static Template> {
+    static TMPL: OnceLock<Option<Template>> = OnceLock::new();
+    TMPL.get_or_init(|| Template::load(&resolve_capital_template("next_raid_capital.png")).ok()).as_ref()
+}
+
+pub fn is_next_raid_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> bool {
+    let pxs = [PixelPoint::rgb(540, 686, 0x8B, 0xD4, 0x3B), PixelPoint::rgb(540, 300, 0xB8, 0x2F, 0x2E)];
+    if !all_match(analyzer, img, &pxs, 35) { return false; }
+    let Some(tmpl) = loaded_capital_next_raid_template() else { return false; };
+    verify_template_in_rect(img, tmpl, NEXT_RAID_CAPITAL_ROI, 0.80, "next_raid_capital")
+}
+
+pub fn probe_next_raid_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> (bool, bool, Option<f32>) {
+    let pxs = [PixelPoint::rgb(540, 686, 0x8B, 0xD4, 0x3B), PixelPoint::rgb(540, 300, 0xB8, 0x2F, 0x2E)];
+    let ok0 = analyzer.color_at(img, pxs[0].x, pxs[0].y, pxs[0].color, 35);
+    let ok1 = analyzer.color_at(img, pxs[1].x, pxs[1].y, pxs[1].color, 35);
+    let conf = loaded_capital_next_raid_template().and_then(|t| {
+        TemplateMatcher { min_confidence: 0.0, ..Default::default() }
+            .find_best_region(img, t, (NEXT_RAID_CAPITAL_ROI.0, NEXT_RAID_CAPITAL_ROI.1, NEXT_RAID_CAPITAL_ROI.0 + NEXT_RAID_CAPITAL_ROI.2 as i32, NEXT_RAID_CAPITAL_ROI.1 + NEXT_RAID_CAPITAL_ROI.3 as i32))
+            .map(|m| m.confidence)
+    });
+    (ok0, ok1, conf)
 }

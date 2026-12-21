@@ -250,6 +250,7 @@ enum VisionTarget {
     Attack,
     Upgrade,
     Donate,
+    Capital,
 }
 
 struct VisionTaskResult {
@@ -384,6 +385,9 @@ pub struct ConfigApp {
     pub vision_builderbase_status: String,
     pub vision_builderbase_collect_tap: bool,
     pub vision_builderbase_upgrade_dry_run: bool,
+    pub vision_capital_status: String,
+    pub vision_capital_pan_before_scan: bool,
+    pub vision_capital_raid_dry_run: bool,
     pub vision_screen_status: String,
     pub vision_attack_status: String,
     pub vision_upgrade_status: String,
@@ -604,6 +608,9 @@ impl ConfigApp {
             vision_builderbase_status: String::new(),
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,
+            vision_capital_status: String::new(),
+            vision_capital_pan_before_scan: true,
+            vision_capital_raid_dry_run: true,
             vision_screen_status: String::new(),
             vision_attack_status: String::new(),
             vision_upgrade_status: String::new(),
@@ -890,6 +897,7 @@ impl ConfigApp {
             VisionTarget::Attack => self.vision_attack_status = status,
             VisionTarget::Upgrade => self.vision_upgrade_status = status,
             VisionTarget::Donate => self.vision_donate_status = status,
+            VisionTarget::Capital => self.vision_capital_status = status,
         }
     }
 
@@ -3153,6 +3161,44 @@ impl ConfigApp {
         ui.add_space(10.0);
         self.card_with_icon(
             ui,
+            icons::SWORD,
+            "Clan Capital Raid",
+            Some("Switch via Airship, safety guard Start Raid, Super Miner + Frost tracking, auto-disable & Discord alert if Super Miner unavailable"),
+            |s, ui| {
+                ui.add_enabled_ui(!s.running, |ui| {
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.capital_attack_enabled,
+                        "Attack Capital (Super Miner + Frost)",
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Check interval:")
+                                .size(12.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.village.capital_attack_interval_secs)
+                                .speed(60.0)
+                                .suffix(" s"),
+                        );
+                        if s.config.village.capital_attack_interval_secs < 60 {
+                            s.config.village.capital_attack_interval_secs = 60;
+                        }
+                        ui.label(
+                            RichText::new("(min 60s; cooldown per account)")
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                });
+            },
+        );
+
+        ui.add_space(10.0);
+        self.card_with_icon(
+            ui,
             icons::COMPASS,
             "Builder Base",
             Some("Switch via Boat, collect resources/Gems/Elixir Cart, Clock Tower, and Master Builder / Star Lab upgrade"),
@@ -3381,6 +3427,7 @@ impl ConfigApp {
                 (4, "Attack"),
                 (5, "Upgrade"),
                 (6, "Donate"),
+                (7, "Clan Capital"),
             ] {
                 if widgets::subtab_pill(ui, "", label, self.vision_category == idx).clicked() {
                     self.vision_category = idx;
@@ -4565,6 +4612,261 @@ impl ConfigApp {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&s.vision_builderbase_status)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    }
+                },
+            );
+
+            }
+            if cat == 0 || cat == 7 {
+            self.card_with_icon(
+                ui,
+                icons::COMPASS,
+                "Clan Capital (capital)",
+                Some("Test switch Home Village <-> Clan Capital Map via Airship (converge -> pan kiri-bawah -> airship.png -> ClanCapital), overlay di Logs/capital_crops"),
+                |s, ui| {
+                    let pan_first = s.vision_capital_pan_before_scan;
+                    let raid_dry_run = s.vision_capital_raid_dry_run;
+                    ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(format!("{}  Test Capital Status & Airship", icons::SCAN))
+                                .on_hover_text("Deteksi MainKind / ClanCapital (cc_medal.png), airship.png di (120,520,310,240), & return_home.png")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Capital Status & Airship...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    false,
+                                    false,
+                                    "Running Test Capital Status & Airship...",
+                                    move |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_status_and_airship(&mut b, pan_first).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+                            ui.checkbox(
+                                &mut s.vision_capital_pan_before_scan,
+                                "Converge + pan before scan",
+                            );
+
+                            if ui
+                                .button(format!("{}  Test Switch -> Capital Map", icons::COMPASS))
+                                .on_hover_text("Converge -> pan kiri-bawah -> tap airship.png -> tunggu 2-6s sampai ScreenStep::ClanCapital")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Switch -> Capital Map...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    false,
+                                    false,
+                                    "Switching to Clan Capital Map...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_switch_to_map(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test Switch Roundtrip", icons::COMPASS))
+                                .on_hover_text("Switch Home Village -> Clan Capital Map lalu Return Home kembali ke MainKind::Normal")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Capital Switch Roundtrip...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    false,
+                                    false,
+                                    "Running Capital Switch Roundtrip...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_switch_roundtrip(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(format!("{}  Test Enter Raid Map", icons::SWORD))
+                                .on_hover_text("Scan start_raid.png vs raid_map.png di (960,645,95,95). Aman: jika start_raid.png match, TIDAK diklik. Jika raid_map.png match & dry-run off, masuk CapitalRaidMap & simpan raid_map_raw.png")
+                                .clicked()
+                            {
+                                let mode_lbl = if raid_dry_run { "dry-run" } else { "LIVE" };
+                                s.add_log("INFO", &format!("VisionTester: running Test Enter Raid Map ({})...", mode_lbl));
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    false,
+                                    false,
+                                    "Testing Enter Raid Map...",
+                                    move |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_start_raid_btn(&mut b, raid_dry_run).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+                            ui.checkbox(
+                                &mut s.vision_capital_raid_dry_run,
+                                "Dry-run Enter Raid",
+                            );
+
+                            if ui
+                                .button(format!("{}  Test Raid Map Roundtrip", icons::COMPASS))
+                                .on_hover_text("Dari ClanCapital: masuk CapitalRaidMap via raid_map.png lalu balik via return_to_capital.png")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Raid Map Roundtrip...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    false,
+                                    false,
+                                    "Running Raid Map Roundtrip...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_raid_map_roundtrip(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test Scan Districts (%)", icons::SCAN))
+                                .on_hover_text("Di CapitalRaidMap: OCR RemainAtk (985,603,20,24), scan percent.png (160,160,700,520) urut y descending, & OCR % (x-50,y-10,43,18)")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Scan Districts (%)...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    true,
+                                    false,
+                                    "Scanning Raid Districts (%)...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_scan_districts(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test Enter -> AttackNow", icons::SWORD))
+                                .on_hover_text("Dari CapitalRaidMap: cek RemainAtk -> tap district terbawah -> attack_1.png -> verify close_attacknow.png & super_miner.png -> scan attack_2.png (berhenti sebelum klik attack_2)")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Enter -> AttackNow...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    true,
+                                    false,
+                                    "Entering district up to AttackNow...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_enter_attack_now(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test Capital Report", icons::COINS))
+                                .on_hover_text("Di ClanCapital Map: OCR cc_gold (900,26,105,20), cc_medal (900,88,105,20), & cc_trophy (90,109,60,22)")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Capital Report...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    true,
+                                    false,
+                                    "Reading Clan Capital Report...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_report(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(format!("{}  Test Capital Attack Screen", icons::SCAN))
+                                .on_hover_text("Inspeksi AttackPageCapital / ReturnMapCapital, scan capital/attack_bar (SuperMiner & FrostSpell), kandidat titik deploy, healthbar, & prediksi Frost (read-only)")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Capital Attack Screen...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    true,
+                                    false,
+                                    "Inspecting Capital Attack screen...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_attack_screen_inspect(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test Run 1 Capital Battle", icons::SWORD))
+                                .on_hover_text("LIVE: jalankan 1 serangan Super Miner + Frost tracking (dari AttackPageCapital langsung atau dari CapitalRaidMap via attack_2) lalu ReturnMapCapital")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Run 1 Capital Battle...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    true,
+                                    false,
+                                    "Running 1 Clan Capital battle...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_run_single_battle(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test Capital Scenery", icons::SCAN))
+                                .on_hover_text("Ukur pillar_693_543.png & stone_649_97.png, jarak/zoom, delta center, & diamond dinamis Capital")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Capital Scenery...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    false,
+                                    false,
+                                    "Measuring Capital Scenery...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_scenery(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+                        });
+                    });
+                    if s.vision_pending {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            if widgets::cta_button(ui, icons::STOP, "Stop Vision Test", DANGER_SOLID).clicked() {
+                                s.stop_vision_test();
+                            }
+                        });
+                    }
+                    if !s.vision_capital_status.is_empty() {
+                        ui.add_space(6.0);
+                        egui::Frame::none()
+                            .fill(BG_INPUT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&s.vision_capital_status)
                                             .monospace()
                                             .color(TEXT_PRIMARY),
                                     )
@@ -6710,6 +7012,9 @@ mod tests {
             vision_builderbase_status: String::new(),
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,
+            vision_capital_status: String::new(),
+            vision_capital_pan_before_scan: true,
+            vision_capital_raid_dry_run: true,
             vision_screen_status: String::new(),
             vision_attack_status: String::new(),
             vision_upgrade_status: String::new(),

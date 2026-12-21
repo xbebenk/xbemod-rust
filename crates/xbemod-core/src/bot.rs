@@ -37,6 +37,8 @@ struct AccountState {
     last_donate_empty: Option<Instant>,
     last_builder_base: Option<Instant>,
     last_clock_tower: Option<Instant>,
+    last_capital_attack: Option<Instant>,
+    capital_disabled_no_miner: bool,
     upgrade_session: crate::auto_upgrade::models::UpgradeSession,
     village_report: Option<crate::village::report::VillageReport>,
     detected_th_level: Option<u8>,
@@ -148,6 +150,8 @@ pub struct Bot {
     pub last_donate_empty: Option<Instant>,
     pub last_builder_base: Option<Instant>,
     pub last_clock_tower: Option<Instant>,
+    pub last_capital_attack: Option<Instant>,
+    pub capital_disabled_no_miner: bool,
     pub cycle_interval: Duration,
     pub attack_interval: Duration,
     pub collect_interval: Duration,
@@ -382,6 +386,8 @@ impl Bot {
             last_donate_empty: None,
             last_builder_base: None,
             last_clock_tower: None,
+            last_capital_attack: None,
+            capital_disabled_no_miner: false,
             cycle_interval,
             attack_interval: Duration::ZERO,
             collect_interval,
@@ -1207,6 +1213,97 @@ impl Bot {
         crate::builderbase::run_builderbase_routine(self).await
     }
 
+    async fn capital_attack_routine(&mut self) -> Result<()> {
+        if !self.config.village.capital_attack_enabled || self.capital_disabled_no_miner {
+            return Ok(());
+        }
+        let interval = Duration::from_secs(self.config.village.capital_attack_interval_secs.max(60));
+        let now = Instant::now();
+        if !is_cooldown_due(self.last_capital_attack, interval, now) {
+            return Ok(());
+        }
+
+        let acc_slot = self.switch_accounts.get(self.account_cursor).copied().unwrap_or(0);
+        self.set_telemetry_step("Clan Capital Raid");
+
+        let outcome = crate::capital::run_capital_routine(self).await?;
+        self.last_capital_attack = Some(Instant::now());
+
+        let fmt_report = |rep: &Option<crate::capital::CapitalReport>| -> String {
+            match rep {
+                Some(r) => format!(
+                    "Gold: {} | Medal: {} | Trophy: {}",
+                    r.cc_gold.value.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string()),
+                    r.cc_medal.value.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string()),
+                    r.cc_trophy.value.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string()),
+                ),
+                None => "Report unavailable".to_string(),
+            }
+        };
+
+        match outcome {
+            crate::capital::CapitalRoutineOutcome::Completed {
+                battles_run,
+                remain_attacks,
+                report_before,
+                report_after,
+            } => {
+                if battles_run > 0 {
+                    let rep_str = fmt_report(&report_after.or(report_before));
+                    let detail = format!(
+                        "Battles: {} | Remain: {} | {}",
+                        battles_run,
+                        remain_attacks.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string()),
+                        rep_str
+                    );
+                    self.notifier
+                        .notify_capital_raid_summary("Clan Capital Raid Selesai", &detail);
+                }
+            }
+            crate::capital::CapitalRoutineOutcome::RaidNeedsStart { report } => {
+                let detail = format!(
+                    "Tombol Start Raid terdeteksi (belum di-start Leader/Co-leader). Bot TIDAK mengklik dan kembali aman ke Home Village. {}",
+                    fmt_report(&report)
+                );
+                self.notifier.notify_manual_action(
+                    "Clan Capital Raid Belum Dimulai",
+                    &detail,
+                    Some(format!("capital_needs_start_{}", acc_slot)),
+                    Duration::from_secs(6 * 3600),
+                    None,
+                );
+            }
+            crate::capital::CapitalRoutineOutcome::NoSuperMiner { battles_run, report } => {
+                self.capital_disabled_no_miner = true;
+                let auto_scope = if self.switch_accounts.len() <= 1 {
+                    self.config.village.capital_attack_enabled = false;
+                    "Attack Capital dinonaktifkan otomatis."
+                } else {
+                    "Attack Capital dinonaktifkan untuk akun ini pada sesi berjalan."
+                };
+                let detail = format!(
+                    "super_miner.png tidak ditemukan di window AttackNow (battles selesai: {}). {} {}",
+                    battles_run,
+                    auto_scope,
+                    fmt_report(&report)
+                );
+                tracing::warn!("Capital routine: {}", detail);
+                self.notifier.notify_manual_action(
+                    "Attack Capital Auto-Disabled (No Super Miner)",
+                    &detail,
+                    Some(format!("capital_no_miner_{}", acc_slot)),
+                    Duration::from_secs(6 * 3600),
+                    None,
+                );
+            }
+            crate::capital::CapitalRoutineOutcome::NotReady { .. }
+            | crate::capital::CapitalRoutineOutcome::SwitchFailed => {}
+        }
+
+        let _ = self.recover_main_screen(Duration::from_secs(45)).await;
+        Ok(())
+    }
+
     async fn switch_or_halt_at_end(&mut self, halted: bool) -> Result<Option<bool>> {
         let mut excluded_current_account = false;
         let mut excluded_account_id: Option<u32> = None;
@@ -1345,6 +1442,8 @@ impl Bot {
                     last_donate_empty: self.last_donate_empty,
                     last_builder_base: self.last_builder_base,
                     last_clock_tower: self.last_clock_tower,
+                    last_capital_attack: self.last_capital_attack,
+                    capital_disabled_no_miner: self.capital_disabled_no_miner,
                     upgrade_session: self.auto_upgrade_session.borrow().clone(),
                     village_report: self.last_village_report.clone(),
                     detected_th_level: cur_th,
@@ -1379,6 +1478,8 @@ impl Bot {
         self.last_donate_empty = next_state.last_donate_empty;
         self.last_builder_base = next_state.last_builder_base;
         self.last_clock_tower = next_state.last_clock_tower;
+        self.last_capital_attack = next_state.last_capital_attack;
+        self.capital_disabled_no_miner = next_state.capital_disabled_no_miner;
         *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
         self.last_village_report = next_state.village_report;
         if let Ok(mut t) = self.telemetry.lock() {
@@ -1813,6 +1914,9 @@ impl Bot {
 
         // 9. Builder Base routine
         self.builderbase_routine().await?;
+
+        // 9b. Clan Capital Raid routine
+        self.capital_attack_routine().await?;
 
         // 10. Switch account / eksekusi flag halted di ujung loop
         if let Some(cont) = self.switch_or_halt_at_end(halted).await? {
