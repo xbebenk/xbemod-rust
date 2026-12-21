@@ -42,7 +42,7 @@ pub fn ensure_capital_troopcount_font(bot: &Bot) {
     let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
     if !ocr.fonts.contains_key("coc-troopcount") {
         let dir = Path::new("assets").join("ocr_symbols").join("coc-troopcount");
-        if dir.exists() {
+        if xbemod_vision::assets::is_dir(&dir) {
             let _ = ocr.load_font("coc-troopcount", &dir);
         }
     }

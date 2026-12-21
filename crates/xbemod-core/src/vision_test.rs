@@ -171,15 +171,11 @@ fn scan_donate_dir_matches(
     color: (u8, u8, u8, u8),
 ) -> Vec<String> {
     let dir_path = Path::new(dir);
-    if !dir_path.exists() {
-        return Vec::new();
-    }
-    let Ok(entries) = std::fs::read_dir(dir_path) else {
+    let Ok(entries) = xbemod_vision::assets::list_files(dir_path) else {
         return Vec::new();
     };
     let mut paths: Vec<std::path::PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
+        .into_iter()
         .filter(|p| {
             p.extension()
                 .and_then(|s| s.to_str())
@@ -2634,7 +2630,7 @@ pub async fn test_capital_scan_districts(bot: &mut crate::Bot) -> Result<String>
     let roi = crate::capital::roi::CapitalRoiConfig::default();
     if !bot.auto_upgrade_ocr.borrow().fonts.contains_key(&roi.percent_ocr_font) {
         let local_font = Path::new("assets").join("ocr_symbols").join(&roi.percent_ocr_font);
-        if local_font.exists() {
+        if xbemod_vision::assets::is_dir(&local_font) {
             let _ = bot
                 .auto_upgrade_ocr
                 .borrow_mut()

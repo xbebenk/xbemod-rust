@@ -823,7 +823,7 @@ pub fn ensure_capital_ocr_fonts(bot: &Bot) {
     for font_name in ["coc-capital", "coc-ms", "coc-Builders"] {
         if !ocr.fonts.contains_key(font_name) {
             let dir = Path::new("assets").join("ocr_symbols").join(font_name);
-            if dir.exists() {
+            if xbemod_vision::assets::is_dir(&dir) {
                 if let Err(e) = ocr.load_font(font_name, &dir) {
                     tracing::warn!("Capital: gagal load OCR font {}: {}", font_name, e);
                 }

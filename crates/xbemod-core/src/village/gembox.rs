@@ -103,15 +103,18 @@ pub fn is_gembox_template_name(file_name: &str) -> bool {
 }
 
 fn load_gembox_templates(dir: &Path) -> Vec<(String, Template)> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(entries) = xbemod_vision::assets::list_files(dir) else {
         tracing::warn!("gembox: folder template {} tidak ditemukan", dir.display());
         return Vec::new();
     };
     let mut files = Vec::new();
-    for entry in rd.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
+    for path in entries {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         if is_gembox_template_name(&name) {
-            files.push((name, entry.path()));
+            files.push((name, path));
         }
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
