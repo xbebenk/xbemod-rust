@@ -242,13 +242,13 @@ async fn open_bb_builder_menu(bot: &mut Bot, _bb_roi: &BuilderBaseRoiConfig) -> 
     )
     .await
 }
-async fn dismiss_upgrade_modal(bot: &mut Bot, roi: &AutoUpgradeRoiConfig) -> Result<()> {
+async fn dismiss_upgrade_modal(bot: &mut Bot, _roi: &AutoUpgradeRoiConfig) -> Result<()> {
     let analyzer = ColorAnalyzer::new();
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::UpgradeWindow {
         let _ = dismiss_screen_step_with_image(&*bot.emulator, ScreenStep::UpgradeWindow, Some(&screen), &bot.screen_cfg).await?;
     } else {
-        click_away(&*bot.emulator, roi.cancel_btn).await?;
+        click_away(&*bot.emulator).await?;
     }
     wait_ms(400).await;
     Ok(())
@@ -383,7 +383,7 @@ async fn do_bb_upgrade_candidate(
             "BB Gem window terbuka saat upgrade '{}', batal",
             candidate.name
         );
-        click_away(&*bot.emulator, roi.cancel_btn).await?;
+        click_away(&*bot.emulator).await?;
         wait_ms(400).await;
         return Ok(false);
     }

@@ -104,10 +104,10 @@ pub async fn tap_rect_random(emulator: &dyn EmulatorControl, rect: Rect) -> Resu
     tap_inner(emulator, rx, ry).await
 }
 
-/// Dismiss dialog/popup dengan mengetuk area `rect` (domain-agnostic).
+/// Dismiss dialog/popup dengan mengetuk titik acak di dalam `UNKNOWN_SAFE_CLICK_RECT`.
 #[inline]
-pub async fn click_away(emulator: &dyn EmulatorControl, rect: Rect) -> Result<()> {
-    tap_rect_center(emulator, rect).await
+pub async fn click_away(emulator: &dyn EmulatorControl) -> Result<()> {
+    tap_rect_random(emulator, crate::screen::UNKNOWN_SAFE_CLICK_RECT).await
 }
 
 /// Drag dari `(sx, sy)` ke `(ex, ey)` (game-space) dengan delay akhir `stop_delay_ms`.

@@ -883,7 +883,7 @@ pub async fn collect_clan_capital_gold_with_options(
 
     // 7. Tutup popup Forge dengan `click_away` + delay 500ms.
     check_control().await?;
-    click_away(&*bot.emulator, crate::screen::UNKNOWN_SAFE_CLICK_RECT).await?;
+    click_away(&*bot.emulator).await?;
     sleep_control(FORGE_CLOSE_DELAY).await?;
 
     let msg = format!(

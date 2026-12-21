@@ -200,7 +200,7 @@ async fn check_helper_assign(
     tap_rect_random(emulator, roi.apprentice_confirm_btn).await?;
     wait_ms(1000).await;
 
-    click_away(emulator, roi.cancel_btn).await?;
+    click_away(emulator).await?;
     wait_ms(1000).await;
 
     tracing::info!("SpeedUp Upgrade, activating {}", label);

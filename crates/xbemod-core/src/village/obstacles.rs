@@ -680,7 +680,7 @@ pub async fn clear_obstacles_with_options(
 
         let after = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         let Some(cache) = TemplateMatcher::prepare_region_cache(&after, remove_roi_xyxy) else {
-            click_away(&*bot.emulator, crate::screen::UNKNOWN_SAFE_CLICK_RECT).await?;
+            click_away(&*bot.emulator).await?;
             sleep_control(CLICK_AWAY_DELAY).await?;
             missed_remove += 1;
             continue;
@@ -700,7 +700,7 @@ pub async fn clear_obstacles_with_options(
                 saved_rem_ov |= save_remove_overlay(&after, REMOVE_BTN_ROI_XYWH, Some(sh), None, None);
             }
             stashed_skipped += 1;
-            click_away(&*bot.emulator, crate::screen::UNKNOWN_SAFE_CLICK_RECT).await?;
+            click_away(&*bot.emulator).await?;
             sleep_control(CLICK_AWAY_DELAY).await?;
             continue;
         }
@@ -767,7 +767,7 @@ pub async fn clear_obstacles_with_options(
             missed_remove += 1;
         }
 
-        click_away(&*bot.emulator, crate::screen::UNKNOWN_SAFE_CLICK_RECT).await?;
+        click_away(&*bot.emulator).await?;
         sleep_control(CLICK_AWAY_DELAY).await?;
     }
 

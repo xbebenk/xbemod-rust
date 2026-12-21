@@ -362,13 +362,13 @@ pub async fn do_upgrade(
             candidate.click_x,
             candidate.click_y
         );
-        click_away(emu, roi.cancel_btn).await?;
+        click_away(emu).await?;
         return Ok(false);
     }
 
     // 3. Klik tombol Upgrade di dalam popup (verified via template)
     if !tap_upgrade_button(emu, capture, screenshot_path, assets, roi).await? {
-        click_away(emu, roi.cancel_btn).await?;
+        click_away(emu).await?;
         return Ok(false);
     }
     wait_ms(500).await;
@@ -390,7 +390,7 @@ pub async fn do_upgrade(
     let screen = grab_screen(emu, capture, screenshot_path).await?;
     if is_gem_open(&screen, roi).await {
         tracing::warn!("Gem window terbuka, batal upgrade");
-        click_away(emu, roi.cancel_btn).await?;
+        click_away(emu).await?;
         return Ok(false);
     }
 
@@ -845,7 +845,7 @@ pub async fn do_drawer_upgrade(
         if detect_screen(&analyzer, &screen, screen_cfg) == ScreenStep::UpgradeWindow {
             let _ = dismiss_screen_step(emu, ScreenStep::UpgradeWindow, screen_cfg).await?;
         } else {
-            click_away(emu, roi.cancel_btn).await?;
+            click_away(emu).await?;
         }
         wait_ms(400).await;
         return Ok(false);
@@ -863,7 +863,7 @@ pub async fn do_drawer_upgrade(
         if detect_screen(&analyzer, &screen, screen_cfg) == ScreenStep::UpgradeWindow {
             let _ = dismiss_screen_step(emu, ScreenStep::UpgradeWindow, screen_cfg).await?;
         } else {
-            click_away(emu, roi.cancel_btn).await?;
+            click_away(emu).await?;
         }
         wait_ms(400).await;
         return Ok(false);
@@ -873,7 +873,7 @@ pub async fn do_drawer_upgrade(
     let screen = grab_screen(emu, capture, screenshot_path).await?;
     if is_gem_open(&screen, roi).await {
         tracing::warn!("Gem window terbuka saat drawer upgrade '{}', batal", candidate.name);
-        click_away(emu, roi.cancel_btn).await?;
+        click_away(emu).await?;
         wait_ms(400).await;
         return Ok(false);
     }

@@ -21,7 +21,6 @@ use crate::control::{check_control, sleep_control};
 use crate::helpers::click::{click_away, rand_range, tap};
 use crate::notify::{save_temp_image_png, NotifyEvent, NotifyMessage, NotifySeverity};
 use crate::helpers::pixels::{draw_line, draw_rect};
-use crate::screen::UNKNOWN_SAFE_CLICK_RECT;
 use crate::screen::{
     capture_screen, check_main_screen, is_chest_page, is_chest_page_collect,
     is_dailychallenge_window, wait_main_screen_kind, MainKind,
@@ -1465,7 +1464,7 @@ async fn handle_storage_full_after_tap(
             label, hit.confidence, sh.cx, sh.cy, sh.x, sh.y, sh.w, sh.h, sh.confidence
         );
         tracing::warn!("daily_bonus: {} -> skip + dicatat untuk summary Discord", detail);
-        click_away(&*bot.emulator, UNKNOWN_SAFE_CLICK_RECT).await?;
+        click_away(&*bot.emulator).await?;
         sleep_control(DAILY_CLOSE_DELAY).await?;
         let after = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         if let Some((cx, cy)) = find_reward_choice_close_button(&after, close_tmpl) {
@@ -1482,7 +1481,7 @@ async fn handle_storage_full_after_tap(
     let detail = format!("{} (storage_full conf={:.2}, {})", label, hit.confidence, sell_diag);
     tracing::warn!("daily_bonus: {} -> skip + dicatat untuk summary Discord", detail);
 
-    click_away(&*bot.emulator, UNKNOWN_SAFE_CLICK_RECT).await?;
+    click_away(&*bot.emulator).await?;
     sleep_control(DAILY_CLOSE_DELAY).await?;
     let after = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     if let Some((cx, cy)) = find_reward_choice_close_button(&after, close_tmpl) {

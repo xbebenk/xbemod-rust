@@ -502,7 +502,7 @@ async fn run_free_magic_once(
     let _ = save_free_magic_popup_overlay(&popup_img, use_rect, &use_hits, diag_best.as_ref());
 
     let Some(target) = use_hits.first().copied() else {
-        click_away(&*bot.emulator, bot.auto_upgrade_roi.cancel_btn).await?;
+        click_away(&*bot.emulator).await?;
         let diag_str = match diag_best {
             Some(d) => format!("near-miss pos=({}, {}) conf={:.3}", d.x, d.y, d.confidence),
             None => format!("best < {:.2}", USE_BTN_DIAG_CONF),
@@ -554,7 +554,7 @@ async fn run_free_magic_once(
                     cy,
                     c.confidence
                 );
-                click_away(&*bot.emulator, bot.auto_upgrade_roi.cancel_btn).await?;
+                click_away(&*bot.emulator).await?;
                 sleep_control(DISMISS_DELAY).await?;
                 format!(
                     "[DRY-RUN] confirm MATCH pos=({}, {}) center=({}, {}) conf={:.3} (SKIP klik, click_away)",
@@ -608,7 +608,7 @@ async fn run_free_magic_once(
                     cooldown: MANUAL_NOTIFY_COOLDOWN,
                 });
             }
-            click_away(&*bot.emulator, bot.auto_upgrade_roi.cancel_btn).await?;
+            click_away(&*bot.emulator).await?;
             sleep_control(DISMISS_DELAY).await?;
             format!(
                 "[{}] confirm NOT FOUND ({}) -> click_away{}",
