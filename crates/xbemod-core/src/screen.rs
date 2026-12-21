@@ -613,8 +613,8 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "axe_builderbase", roi: (30, 645, 90, 70) }, //done
     ScreenTemplateSpec { stage_key: "welcome", roi: (685, 105, 70, 60) }, //done
     ScreenTemplateSpec { stage_key: "goldpass", roi: (905, 125, 60, 60) },
-    ScreenTemplateSpec { stage_key: "snackpack", roi: (835, 385, 60, 60) },
-    ScreenTemplateSpec { stage_key: "snackpack_collect", roi: (490, 580, 60, 60) }, 
+    ScreenTemplateSpec { stage_key: "snackpack", roi: (880, 385, 100, 80) },
+    ScreenTemplateSpec { stage_key: "snackpack_collect", roi: (130, 410, 100, 60) }, 
     ScreenTemplateSpec { stage_key: "problem", roi: (485, 315, 60, 60) },
     ScreenTemplateSpec { stage_key: "chestpage", roi: (690, 520, 100, 80) },
     ScreenTemplateSpec { stage_key: "chestpage_collect", roi: (480, 590, 140, 40) },

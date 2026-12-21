@@ -1,6 +1,0 @@
-Stage Key   : chestpage_collect
-Target PNG  : assets/templates/screens/chestpage_collect.png
-Scan ROI    : (520, 590, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (550,650) krem, (550,622) tombol hijau
-Instruksi   : Potong ~30x30 tombol hijau Collect Chest.
-              Simpan crop (~30x30 px) sebagai chestpage_collect.png di folder ini, lalu HAPUS file .txt ini.
