@@ -460,82 +460,82 @@ const NAV_EMULATOR: usize = 10;
 
 const NAV: &[NavItem] = &[
     NavItem {
-        section: Some("MONITOR"),
+        section: Some("nav.section.monitor"),
         icon: icons::HOUSE,
-        title: "Dashboard",
-        subtitle: "Runtime channels, account rotation status, and live preview",
+        title: "nav.dashboard.title",
+        subtitle: "nav.dashboard.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::TERMINAL_WINDOW,
-        title: "Logs",
-        subtitle: "Live tracing events and bot execution history",
+        title: "nav.logs.title",
+        subtitle: "nav.logs.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::COINS,
-        title: "Attack Report",
-        subtitle: "Session loot totals, per-account breakdown, and raid history",
+        title: "nav.attack_report.title",
+        subtitle: "nav.attack_report.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::USER,
-        title: "Accounts",
-        subtitle: "Per-account resources, builders, gain, upgrade spent, donate & rotation status",
+        title: "nav.accounts.title",
+        subtitle: "nav.accounts.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::SCAN,
-        title: "Vision Tester",
-        subtitle: "Test screen capture, village size, obstacles, and OCR readers",
+        title: "nav.vision.title",
+        subtitle: "nav.vision.subtitle",
     },
     NavItem {
-        section: Some("AUTOMATION"),
+        section: Some("nav.section.automation"),
         icon: icons::TREE,
-        title: "Village",
-        subtitle: "Home Village routines, Magic Items, Achievements, and Builder Base 2.0",
+        title: "nav.village.title",
+        subtitle: "nav.village.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::SWORD,
-        title: "Attack & Search",
-        subtitle: "Attack strategy, troop composition, and village search filters",
+        title: "nav.attack_search.title",
+        subtitle: "nav.attack_search.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::HAMMER,
-        title: "Upgrades",
-        subtitle: "Building priority, heroes, walls, lab, and pet house automation",
+        title: "nav.upgrades.title",
+        subtitle: "nav.upgrades.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::SHIELD,
-        title: "Donate",
-        subtitle: "Clan Castle request & quick donate rules",
+        title: "nav.donate.title",
+        subtitle: "nav.donate.subtitle",
     },
     NavItem {
-        section: Some("SYSTEM"),
+        section: Some("nav.section.system"),
         icon: icons::SLIDERS,
-        title: "General & Accounts",
-        subtitle: "Profile identity, capture/touch backend, and multi-account rotation",
+        title: "nav.general_accounts.title",
+        subtitle: "nav.general_accounts.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::MONITOR,
-        title: "Emulator",
-        subtitle: "MuMu 12 / BlueStacks 5 instance controls, display settings, and window visibility",
+        title: "nav.emulator.title",
+        subtitle: "nav.emulator.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::CPU,
-        title: "Notify & Advanced",
-        subtitle: "Notification webhooks, vision thresholds, and runtime flags",
+        title: "nav.notify_advanced.title",
+        subtitle: "nav.notify_advanced.subtitle",
     },
     NavItem {
         section: None,
         icon: icons::INFO,
-        title: "About",
-        subtitle: "Features, roadmap, known issues, and support",
+        title: "nav.about.title",
+        subtitle: "nav.about.subtitle",
     },
 ];
 
@@ -553,6 +553,7 @@ impl ConfigApp {
             .as_ref()
             .map(|p| p.config.clone())
             .unwrap_or_default();
+        xbemod_common::set_current_language(config.general.language);
         let mut emu = EmulatorTabState::default();
         if let Some(p) = &profile {
             emu.instance = p.config.general.instance.clone();
@@ -687,29 +688,32 @@ impl ConfigApp {
                 .map(|p| p.name.clone())
                 .unwrap_or_default();
             let detail = if startup.created_new {
-                format!(
-                    "Profile '{}' sedang digunakan oleh instance lain.\n\nInstance ini otomatis dibuatkan profile baru '{}' (pengaturan disalin dari '{}').\n\nPastikan Emulator / Instance pada tab Emulator berbeda sebelum menekan Start!",
-                    from, active, from
+                xbemod_common::tr_fmt(
+                    "modals.redirected_created",
+                    &[("from", &from), ("active", &active)],
                 )
             } else {
-                format!(
-                    "Profile '{}' sedang digunakan oleh instance lain.\n\nInstance ini otomatis dialihkan ke profile '{}' yang sedang tidak aktif.\n\nPastikan Emulator / Instance pada tab Emulator berbeda sebelum menekan Start!",
-                    from, active
+                xbemod_common::tr_fmt(
+                    "modals.redirected_existing",
+                    &[("from", &from), ("active", &active)],
                 )
             };
             app.add_log(
                 "WARN",
-                &format!(
-                    "Profile '{}' sedang aktif di instance lain -> dialihkan ke '{}'",
-                    from, active
+                &xbemod_common::tr_fmt(
+                    "modals.redirected_log",
+                    &[("from", &from), ("active", &active)],
                 ),
             );
             app.set_config_status(
-                format!("Dialihkan ke profile '{}' ('{}' sedang aktif).", active, from),
+                xbemod_common::tr_fmt(
+                    "modals.redirected_status",
+                    &[("active", &active), ("from", &from)],
+                ),
                 false,
             );
             app.lock_alert_modal = Some(LockAlertModal {
-                title: "Peringatan Multi-Instance".to_string(),
+                title: xbemod_common::tr("modals.multi_instance_title").to_string(),
                 message: detail,
                 show_open_emulator_btn: true,
             });
@@ -786,12 +790,15 @@ impl ConfigApp {
                 &self.config.general.instance,
             )
         {
-            let msg = format!(
-                "Emulator {} instance {} sedang dijalankan oleh instance lain! Ganti nomor Instance sebelum Save.",
-                self.config.general.emulator, self.config.general.instance
+            let msg = xbemod_common::tr_fmt(
+                "modals.emulator_conflict_msg",
+                &[
+                    ("emulator", &self.config.general.emulator),
+                    ("instance", &self.config.general.instance),
+                ],
             );
             self.lock_alert_modal = Some(LockAlertModal {
-                title: "Bentrok Emulator Instance".to_string(),
+                title: xbemod_common::tr("modals.emulator_conflict_title").to_string(),
                 message: msg.clone(),
                 show_open_emulator_btn: true,
             });
@@ -809,9 +816,12 @@ impl ConfigApp {
         let path = profile.config_path.display().to_string();
         self.profile = Some(profile);
 
-        let msg = format!("Saved profile '{}' ({}).", name, path);
+        let msg = xbemod_common::tr_fmt("modals.saved_log", &[("name", &name), ("path", &path)]);
         self.add_log("INFO", &msg);
-        self.set_config_status(format!("Saved to {}", path), false);
+        self.set_config_status(
+            xbemod_common::tr_fmt("modals.saved_status", &[("path", &path)]),
+            false,
+        );
         Ok(())
     }
 
@@ -833,10 +843,11 @@ impl ConfigApp {
         profile.save()?;
         self.emu.instance = profile.config.general.instance.clone();
         self.config = profile.config.clone();
+        xbemod_common::set_current_language(self.config.general.language);
         xbemod_common::set_logs_dir(&profile.logs_path);
         self.profile_lock = Some(new_lock);
         self.profile = Some(profile);
-        let msg = format!("Created profile '{}'.", trimmed);
+        let msg = xbemod_common::tr_fmt("modals.created_log", &[("name", trimmed)]);
         self.add_log("INFO", &msg);
         self.set_config_status(msg, false);
         Ok(())
@@ -1025,6 +1036,17 @@ impl ConfigApp {
         }
     }
 
+    pub(crate) fn set_ui_language(&mut self, lang: xbemod_common::UiLanguage) {
+        self.config.general.language = lang;
+        xbemod_common::set_current_language(lang);
+        if let Some(profile) = &mut self.profile {
+            profile.config.general.language = lang;
+            if let Err(e) = profile.save() {
+                tracing::warn!("Failed to save UI language to profile: {}", e);
+            }
+        }
+    }
+
     pub(crate) fn default_prefs_dir(profiles_dir: &std::path::Path, profile_name: &str) -> PathBuf {
         let name = if profile_name.trim().is_empty() {
             "xbemod"
@@ -1054,21 +1076,21 @@ impl ConfigApp {
         let new_lock = match xbemod_common::try_acquire_profile_lock(&target_dir) {
             Ok(Some(lock)) => lock,
             Ok(None) => {
-                let msg = format!(
-                    "Profile '{}' sedang digunakan oleh instance lain! Pilih profile lain atau buat profile baru.",
-                    name
-                );
+                let msg = xbemod_common::tr_fmt("modals.profile_in_use_msg", &[("name", name)]);
                 self.add_log("WARN", &msg);
                 self.set_config_status(msg.clone(), true);
                 self.lock_alert_modal = Some(LockAlertModal {
-                    title: "Profile Sedang Dipakai".to_string(),
+                    title: xbemod_common::tr("modals.profile_in_use_title").to_string(),
                     message: msg,
                     show_open_emulator_btn: false,
                 });
                 return;
             }
             Err(e) => {
-                let msg = format!("Lock profile '{}': {}", name, e);
+                let msg = xbemod_common::tr_fmt(
+                    "modals.lock_error",
+                    &[("name", name), ("err", &e.to_string())],
+                );
                 self.add_log("ERROR", &msg);
                 self.set_config_status(msg, true);
                 return;
@@ -1097,6 +1119,8 @@ impl ConfigApp {
                 self.log_show_debug = p.config.general.debug_log;
                 apply_runtime_debug_flag(self.log_show_debug);
                 self.config = p.config.clone();
+                xbemod_common::set_current_language(self.config.general.language);
+                xbemod_common::set_current_language(self.config.general.language);
                 self.flush_window_state();
                 let next_sidebar_collapsed = crate::load_window_state_for_profile(&p.root)
                     .map(|ws| ws.sidebar_collapsed);
@@ -1108,13 +1132,16 @@ impl ConfigApp {
                 }
                 self.window_state_dirty = false;
                 self.sync_emulator_visibility();
-                let msg = format!("Loaded profile '{}'.", name);
+                let msg = xbemod_common::tr_fmt("modals.loaded_log", &[("name", name)]);
                 self.add_log("INFO", &msg);
                 self.set_config_status(msg, false);
             }
             Err(e) => {
                 drop(new_lock);
-                let msg = format!("Load profile '{}': {}", name, e);
+                let msg = xbemod_common::tr_fmt(
+                    "modals.load_error",
+                    &[("name", name), ("err", &e.to_string())],
+                );
                 self.add_log("ERROR", &msg);
                 self.set_config_status(msg, true);
             }
@@ -1275,7 +1302,7 @@ impl eframe::App for ConfigApp {
                         if ui
                             .add(btn)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Expand sidebar (xbeMod)")
+                            .on_hover_text(xbemod_common::tr("sidebar.expand_hint"))
                             .clicked()
                         {
                             self.sidebar_collapsed = false;
@@ -1314,7 +1341,7 @@ impl eframe::App for ConfigApp {
                             if ui
                                 .add(btn)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Collapse sidebar")
+                                .on_hover_text(xbemod_common::tr("sidebar.collapse_hint"))
                                 .clicked()
                             {
                                 self.sidebar_collapsed = true;
@@ -1379,7 +1406,7 @@ impl eframe::App for ConfigApp {
                                 }
                                 if !self.sidebar_collapsed {
                                     ui.label(
-                                        RichText::new(sec)
+                                        RichText::new(xbemod_common::tr(sec))
                                             .size(10.5)
                                             .strong()
                                             .color(TEXT_MUTED),
@@ -1393,7 +1420,10 @@ impl eframe::App for ConfigApp {
                                 }
                                 let excl = t.accounts.iter().filter(|a| a.is_excluded).count();
                                 if excl > 0 {
-                                    Some(format!("{} full", excl))
+                                    Some(xbemod_common::tr_fmt(
+                                        "nav.accounts.full_badge",
+                                        &[("count", &excl.to_string())],
+                                    ))
                                 } else if t.accounts.len() > 1 {
                                     Some(format!("{}/{}", t.accounts.len(), t.accounts.len()))
                                 } else {
@@ -1409,18 +1439,20 @@ impl eframe::App for ConfigApp {
                             } else {
                                 None
                             };
+                            let nav_title = xbemod_common::tr(item.title);
                             let mut resp = widgets::nav_button_ex(
                                 ui,
                                 item.icon,
-                                item.title,
+                                nav_title,
                                 badge.as_deref(),
                                 self.active_tab == i,
                                 self.sidebar_collapsed,
                             );
                             if self.sidebar_collapsed {
+                                let nav_sub = xbemod_common::tr(item.subtitle);
                                 let tip = match badge.as_deref() {
-                                    Some(b) => format!("{} ({}) — {}", item.title, b, item.subtitle),
-                                    None => format!("{} — {}", item.title, item.subtitle),
+                                    Some(b) => format!("{} ({}) — {}", nav_title, b, nav_sub),
+                                    None => format!("{} — {}", nav_title, nav_sub),
                                 };
                                 resp = resp.on_hover_text(tip);
                             }
@@ -1450,7 +1482,12 @@ impl eframe::App for ConfigApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Logs ({})", icons::TERMINAL, count))
+                                RichText::new(format!(
+                                    "{}  {} ({})",
+                                    icons::TERMINAL,
+                                    xbemod_common::tr("footer.logs_btn"),
+                                    count
+                                ))
                                     .size(11.5)
                                     .color(TEXT_SECONDARY),
                             )
@@ -1477,7 +1514,11 @@ impl eframe::App for ConfigApp {
                             .truncate(),
                         );
                     } else {
-                        ui.label(RichText::new("No log entries yet.").size(12.0).color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("footer.no_logs"))
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
                     }
                 });
             });
@@ -1495,8 +1536,17 @@ impl eframe::App for ConfigApp {
                     ui.label(RichText::new(nav.icon).size(22.0).color(ACCENT_HOVER));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new(nav.title).size(20.0).strong().color(TEXT_PRIMARY));
-                        ui.label(RichText::new(nav.subtitle).size(12.0).color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new(xbemod_common::tr(nav.title))
+                                .size(20.0)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new(xbemod_common::tr(nav.subtitle))
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
                     });
                 });
                 ui.add_space(12.0);
@@ -1515,8 +1565,8 @@ impl eframe::App for ConfigApp {
                     10 => self.card_with_icon(
                         ui,
                         icons::MONITOR,
-                        "MuMu Emulator Controls",
-                        Some("Recommended display: 1080x760 @ 160 dpi"),
+                        xbemod_common::tr("emulator.card.title"),
+                        Some(xbemod_common::tr("emulator.card.subtitle")),
                         |s, ui| {
                             s.emulator_tab(ui);
                         },
@@ -1544,12 +1594,12 @@ impl eframe::App for ConfigApp {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         if modal.show_open_emulator_btn
-                            && ui.button("Buka Tab Emulator").clicked()
+                            && ui.button(xbemod_common::tr("modals.open_emulator_tab")).clicked()
                         {
                             go_emu = true;
                             close = true;
                         }
-                        if ui.button("Mengerti").clicked() {
+                        if ui.button(xbemod_common::tr("modals.understood")).clicked() {
                             close = true;
                         }
                     });
@@ -1614,46 +1664,46 @@ impl ConfigApp {
             if self.stopping {
                 ui.add_enabled(
                     false,
-                    egui::Button::new(format!("{}  Stopping...", icons::STOP)),
+                    egui::Button::new(format!("{}  {}", icons::STOP, xbemod_common::tr("header.stopping"))),
                 );
             } else {
-                if widgets::cta_button(ui, icons::STOP, "Stop Bot", DANGER_SOLID).clicked() {
+                if widgets::cta_button(ui, icons::STOP, xbemod_common::tr("header.stop_bot"), DANGER_SOLID).clicked() {
                     self.stop_bot();
                 }
                 let pause_clicked = if self.paused {
-                    widgets::cta_button(ui, icons::PLAY, "Resume", SUCCESS_SOLID).clicked()
+                    widgets::cta_button(ui, icons::PLAY, xbemod_common::tr("header.resume"), SUCCESS_SOLID).clicked()
                 } else {
-                    ui.button(format!("{}  Pause", icons::PAUSE)).clicked()
+                    ui.button(format!("{}  {}", icons::PAUSE, xbemod_common::tr("header.pause"))).clicked()
                 };
                 if pause_clicked {
                     self.toggle_pause_bot();
                 }
             }
         } else if self.vision_pending {
-            if widgets::cta_button(ui, icons::STOP, "Stop Vision", DANGER_SOLID).clicked() {
+            if widgets::cta_button(ui, icons::STOP, xbemod_common::tr("header.stop_vision"), DANGER_SOLID).clicked() {
                 self.stop_vision_test();
             }
-        } else if widgets::cta_button(ui, icons::PLAY, "Start Bot", SUCCESS_SOLID).clicked() {
+        } else if widgets::cta_button(ui, icons::PLAY, xbemod_common::tr("header.start_bot"), SUCCESS_SOLID).clicked() {
             self.start_bot();
         }
 
         let vis_label = if self.emu_hidden {
-            format!("{}  Show Emu", icons::EYE)
+            format!("{}  {}", icons::EYE, xbemod_common::tr("header.show_emu"))
         } else {
-            format!("{}  Hide Emu", icons::EYE_SLASH)
+            format!("{}  {}", icons::EYE_SLASH, xbemod_common::tr("header.hide_emu"))
         };
         if ui
             .button(vis_label)
-            .on_hover_text("Toggle MuMu window visibility")
+            .on_hover_text(xbemod_common::tr("header.toggle_emu_hint"))
             .clicked()
         {
             self.toggle_emulator_visibility();
         }
 
         let min_tip = if self.tray.is_some() {
-            "Minimize to tray"
+            xbemod_common::tr("header.minimize_tray")
         } else {
-            "Minimize window"
+            xbemod_common::tr("header.minimize_window")
         };
         if ui
             .button(RichText::new(icons::MINUS).color(TEXT_SECONDARY))
@@ -1675,9 +1725,13 @@ impl ConfigApp {
             .filter(|&b| b)
             .count();
         let dbg_label = if active_cnt > 0 {
-            format!("{}  Debug ({})", icons::BUG, active_cnt)
+            format!(
+                "{}  {}",
+                icons::BUG,
+                xbemod_common::tr_fmt("header.debug_count", &[("count", &active_cnt.to_string())])
+            )
         } else {
-            format!("{}  Debug", icons::BUG)
+            format!("{}  {}", icons::BUG, xbemod_common::tr("header.debug"))
         };
         ui.scope(|ui| {
             if active_cnt > 0 {
@@ -1693,7 +1747,7 @@ impl ConfigApp {
                 self.render_debug_popover_menu(ui);
             })
             .response
-            .on_hover_text("Granular debug toggles (Image / Pixel / OCR / Click) — aktif real-time di live bot & Vision Tester");
+            .on_hover_text(xbemod_common::tr("header.debug_hint"));
         });
     }
 
@@ -1711,13 +1765,26 @@ impl ConfigApp {
 
     fn clear_logs_subdir(&mut self, sub: &str, label: &str) {
         let dir = xbemod_common::logs_path(sub);
+        let dir_str = dir.display().to_string();
         if dir.exists() {
             match std::fs::remove_dir_all(&dir) {
-                Ok(()) => self.add_log("INFO", &format!("{}: {} dibersihkan.", label, dir.display())),
-                Err(e) => self.add_log("WARN", &format!("{}: gagal hapus {}: {}", label, dir.display(), e)),
+                Ok(()) => self.add_log(
+                    "INFO",
+                    &xbemod_common::tr_fmt("modals.debug_cleared", &[("label", label), ("dir", &dir_str)]),
+                ),
+                Err(e) => self.add_log(
+                    "WARN",
+                    &xbemod_common::tr_fmt(
+                        "modals.debug_clear_err",
+                        &[("label", label), ("dir", &dir_str), ("err", &e.to_string())],
+                    ),
+                ),
             }
         } else {
-            self.add_log("INFO", &format!("{}: {} sudah kosong.", label, dir.display()));
+            self.add_log(
+                "INFO",
+                &xbemod_common::tr_fmt("modals.debug_already_empty", &[("label", label), ("dir", &dir_str)]),
+            );
         }
     }
 
@@ -1729,7 +1796,7 @@ impl ConfigApp {
         let clk_on = dbg.is_click();
 
         ui.label(
-            RichText::new("Live & Vision Debug Toggles")
+            RichText::new(xbemod_common::tr("header.debug_menu_title"))
                 .size(12.0)
                 .strong()
                 .color(TEXT_PRIMARY),
@@ -1751,33 +1818,61 @@ impl ConfigApp {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if widgets::subtab_pill(ui, "", "All", img_on && px_on && ocr_on && clk_on).clicked() {
+            if widgets::subtab_pill(
+                ui,
+                "",
+                xbemod_common::tr("header.debug_all"),
+                img_on && px_on && ocr_on && clk_on,
+            )
+            .clicked()
+            {
                 dbg.set_all(true);
             }
-            if widgets::subtab_pill(ui, "", "Off", !dbg.any()).clicked() {
+            if widgets::subtab_pill(ui, "", xbemod_common::tr("header.debug_off"), !dbg.any()).clicked() {
                 dbg.set_all(false);
             }
         });
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new("OCR:").size(11.5).color(TEXT_MUTED));
-            if ui.button(format!("{} Open", icons::FOLDER_OPEN)).clicked() {
+            if ui
+                .button(format!("{} {}", icons::FOLDER_OPEN, xbemod_common::tr("common.open")))
+                .clicked()
+            {
                 self.open_logs_subdir(Some("ocr_debug"));
             }
-            if ui.button(RichText::new(format!("{} Clear", icons::TRASH)).color(DANGER)).clicked() {
-                self.clear_logs_subdir("ocr_debug", "OCR Debug");
+            if ui
+                .button(
+                    RichText::new(format!("{} {}", icons::TRASH, xbemod_common::tr("common.clear")))
+                        .color(DANGER),
+                )
+                .clicked()
+            {
+                self.clear_logs_subdir("ocr_debug", xbemod_common::tr("modals.ocr_debug_label"));
             }
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("Image:").size(11.5).color(TEXT_MUTED));
-            if ui.button(format!("{} Open", icons::FOLDER_OPEN)).clicked() {
+            if ui
+                .button(format!("{} {}", icons::FOLDER_OPEN, xbemod_common::tr("common.open")))
+                .clicked()
+            {
                 self.open_logs_subdir(Some("image_debug"));
             }
-            if ui.button(RichText::new(format!("{} Clear", icons::TRASH)).color(DANGER)).clicked() {
-                self.clear_logs_subdir("image_debug", "Image Debug");
+            if ui
+                .button(
+                    RichText::new(format!("{} {}", icons::TRASH, xbemod_common::tr("common.clear")))
+                        .color(DANGER),
+                )
+                .clicked()
+            {
+                self.clear_logs_subdir("image_debug", xbemod_common::tr("modals.image_debug_label"));
             }
         });
-        if ui.button(format!("{}  Open Logs/", icons::FOLDER_OPEN)).clicked() {
+        if ui
+            .button(format!("{}  {}", icons::FOLDER_OPEN, xbemod_common::tr("header.open_logs_dir")))
+            .clicked()
+        {
             self.open_logs_subdir(None);
         }
     }
@@ -1785,7 +1880,11 @@ impl ConfigApp {
     fn render_header_instance_control(&mut self, ui: &mut egui::Ui) {
         let locked = self.running || self.emu.pending;
         ui.add_enabled_ui(!locked, |ui| {
-            ui.label(RichText::new("Instance").size(12.5).color(TEXT_MUTED));
+            ui.label(
+                RichText::new(xbemod_common::tr("header.instance"))
+                    .size(12.5)
+                    .color(TEXT_MUTED),
+            );
             let inst_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.emu.instance).desired_width(48.0),
             );
@@ -1798,7 +1897,11 @@ impl ConfigApp {
     fn render_header_profile_controls(&mut self, ui: &mut egui::Ui, include_instance: bool) {
         let locked = self.running || self.emu.pending;
         ui.add_enabled_ui(!locked, |ui| {
-            ui.label(RichText::new("Profile").size(12.5).color(TEXT_MUTED));
+            ui.label(
+                RichText::new(xbemod_common::tr("header.profile"))
+                    .size(12.5)
+                    .color(TEXT_MUTED),
+            );
             let names = self.profile_names();
             let current = self
                 .profile
@@ -1808,7 +1911,7 @@ impl ConfigApp {
             let mut selected = current.clone();
             egui::ComboBox::from_id_source("profile_sel")
                 .selected_text(if current.is_empty() {
-                    "<select>".into()
+                    xbemod_common::tr("header.select_profile").into()
                 } else {
                     current.clone()
                 })
@@ -1818,7 +1921,7 @@ impl ConfigApp {
                         let in_use = !is_cur
                             && xbemod_common::is_profile_locked(&self.profiles_dir.join(n));
                         let label = if in_use {
-                            format!("{} (dipakai instance lain)", n)
+                            xbemod_common::tr_fmt("header.in_use_suffix", &[("name", n)])
                         } else {
                             n.clone()
                         };
@@ -1834,7 +1937,7 @@ impl ConfigApp {
             ui.menu_button(icons::PLUS, |ui| {
                 ui.set_min_width(220.0);
                 ui.label(
-                    RichText::new("Create New Profile")
+                    RichText::new(xbemod_common::tr("header.create_profile_title"))
                         .size(12.0)
                         .strong()
                         .color(TEXT_PRIMARY),
@@ -1843,11 +1946,11 @@ impl ConfigApp {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.new_profile_name)
                             .desired_width(140.0)
-                            .hint_text("Profile name"),
+                            .hint_text(xbemod_common::tr("header.profile_name_hint")),
                     );
                     let enter =
                         resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui.button("Create").clicked() || enter {
+                    if ui.button(xbemod_common::tr("header.create_btn")).clicked() || enter {
                         let name = self.new_profile_name.clone();
                         match self.create_profile(&name) {
                             Ok(()) => {
@@ -1855,7 +1958,10 @@ impl ConfigApp {
                                 ui.close_menu();
                             }
                             Err(e) => {
-                                let msg = format!("Create error: {}", e);
+                                let msg = xbemod_common::tr_fmt(
+                                    "modals.create_error",
+                                    &[("err", &e.to_string())],
+                                );
                                 self.add_log("ERROR", &msg);
                                 self.set_config_status(msg, true);
                             }
@@ -1864,11 +1970,11 @@ impl ConfigApp {
                 });
             })
             .response
-            .on_hover_text("Create new profile");
+            .on_hover_text(xbemod_common::tr("header.create_profile_hint"));
 
-            if widgets::cta_button(ui, icons::FLOPPY_DISK, "Save", ACCENT).clicked() {
+            if widgets::cta_button(ui, icons::FLOPPY_DISK, xbemod_common::tr("header.save_btn"), ACCENT).clicked() {
                 if let Err(e) = self.save_current_profile() {
-                    let msg = format!("Save error: {}", e);
+                    let msg = xbemod_common::tr_fmt("modals.save_error", &[("err", &e.to_string())]);
                     self.add_log("ERROR", &msg);
                     self.set_config_status(msg, true);
                 }
@@ -1877,7 +1983,11 @@ impl ConfigApp {
             if ui
                 .add_enabled(
                     !current.is_empty(),
-                    egui::Button::new(format!("{}  Reload", icons::ARROWS_CLOCKWISE)),
+                    egui::Button::new(format!(
+                        "{}  {}",
+                        icons::ARROWS_CLOCKWISE,
+                        xbemod_common::tr("header.reload_btn")
+                    )),
                 )
                 .clicked()
             {
@@ -1886,7 +1996,11 @@ impl ConfigApp {
 
             if include_instance {
                 ui.separator();
-                ui.label(RichText::new("Instance").size(12.5).color(TEXT_MUTED));
+                ui.label(
+                    RichText::new(xbemod_common::tr("header.instance"))
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                );
                 let inst_resp = ui.add(
                     egui::TextEdit::singleline(&mut self.emu.instance).desired_width(48.0),
                 );
@@ -1903,9 +2017,9 @@ impl ConfigApp {
         } else if self.running && (self.stopping || self.paused) {
             let txt = if self.config_status.is_empty() {
                 if self.stopping {
-                    "Bot is Stopping...".to_string()
+                    xbemod_common::tr("header.status_stopping").to_string()
                 } else {
-                    "Bot is Paused".to_string()
+                    xbemod_common::tr("header.status_paused").to_string()
                 }
             } else {
                 self.config_status.clone()
@@ -1913,7 +2027,7 @@ impl ConfigApp {
             (txt, WARNING)
         } else if self.running {
             let txt = if self.config_status.is_empty() {
-                "Bot is Running".to_string()
+                xbemod_common::tr("header.status_running").to_string()
             } else {
                 self.config_status.clone()
             };
@@ -1921,7 +2035,7 @@ impl ConfigApp {
         } else if !self.config_status.is_empty() {
             (self.config_status.clone(), SUCCESS)
         } else {
-            ("Idle".to_string(), TEXT_MUTED)
+            (xbemod_common::tr("header.status_idle").to_string(), TEXT_MUTED)
         };
         ui.allocate_ui_with_layout(
             egui::vec2(max_w, row_h),
@@ -2044,7 +2158,7 @@ impl ConfigApp {
             .map(|p| p.name.clone())
             .unwrap_or_default();
         let profile_display = if profile_name.is_empty() {
-            "None".to_string()
+            xbemod_common::tr("common.none").to_string()
         } else {
             profile_name.clone()
         };
@@ -2096,17 +2210,24 @@ impl ConfigApp {
         let account_kpi = if let Some((Some(slot), idx, total, _, _)) = &telemetry {
             format!("{} ({}/{})", self.config.general.account_label(*slot), idx + 1, total)
         } else if self.config.general.switch_accounts.len() > 1 {
-            format!("{} slots ready", self.config.general.switch_accounts.len())
+            xbemod_common::tr_fmt(
+                "dashboard.slots_ready",
+                &[("count", &self.config.general.switch_accounts.len().to_string())],
+            )
         } else {
-            "Single account".to_string()
+            xbemod_common::tr("dashboard.single_account").to_string()
         };
 
         let step_kpi = if running && paused {
-            "Paused".to_string()
+            xbemod_common::tr("common.paused").to_string()
         } else if let Some((_, _, _, _, ref step)) = telemetry {
-            if step.is_empty() { "Running".to_string() } else { step.clone() }
+            if step.is_empty() {
+                xbemod_common::tr("common.running").to_string()
+            } else {
+                step.clone()
+            }
         } else {
-            "Idle".to_string()
+            xbemod_common::tr("common.idle").to_string()
         };
 
         let adb_endpoint = telemetry
@@ -2127,7 +2248,7 @@ impl ConfigApp {
                     Some(self.idle_adb_serial.clone())
                 }
             })
-            .unwrap_or_else(|| "<connect on start>".to_string());
+            .unwrap_or_else(|| xbemod_common::tr("dashboard.connect_on_start").to_string());
 
         let capture_desc = if bg_mode.eq_ignore_ascii_case("SharedFolder") {
             let custom = self
@@ -2136,19 +2257,19 @@ impl ConfigApp {
                 .shared_folder_path
                 .as_ref()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "auto".to_string());
-            format!("MuMu Shared Folder ({})", custom)
+                .unwrap_or_else(|| xbemod_common::tr("common.auto").to_string());
+            xbemod_common::tr_fmt("dashboard.capture_shared", &[("path", &custom)])
         } else {
-            "ADB Memory Stream".to_string()
+            xbemod_common::tr("dashboard.capture_adb").to_string()
         };
 
         let touch_desc = match input_mode {
-            xbemod_common::InputMode::Minitouch => "Minitouch (Socket Daemon)",
-            xbemod_common::InputMode::LegacyAdb => "Legacy ADB (input tap/swipe)",
+            xbemod_common::InputMode::Minitouch => xbemod_common::tr("dashboard.touch_minitouch"),
+            xbemod_common::InputMode::LegacyAdb => xbemod_common::tr("dashboard.touch_legacy_adb"),
         };
 
         let rotation_desc = if self.config.general.switch_accounts.len() <= 1 {
-            "Disabled".to_string()
+            xbemod_common::tr("common.disabled").to_string()
         } else {
             let list: Vec<String> = self
                 .config
@@ -2159,26 +2280,27 @@ impl ConfigApp {
                 .collect();
             let start_flag = match self.config.general.start_account {
                 Some(acc) => self.config.general.account_label(acc),
-                None => "current".to_string(),
+                None => xbemod_common::tr("dashboard.current_slot").to_string(),
             };
+            let start_note = xbemod_common::tr_fmt("dashboard.rotation_start", &[("target", &start_flag)]);
             if list.len() > 4 {
                 let mid = (list.len() + 1) / 2;
                 let row1 = list[..mid].join(" -> ");
                 let row2 = list[mid..].join(" -> ");
-                format!("{} ->\n{}  (start: {})", row1, row2, start_flag)
+                format!("{} ->\n{}  ({})", row1, row2, start_note)
             } else {
-                format!("{}\n(start: {})", list.join(" -> "), start_flag)
+                format!("{}\n({})", list.join(" -> "), start_note)
             }
         };
 
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             // Top KPI strip (4 -> 2 -> 1)
             let state_label = if running && paused {
-                "Paused"
+                xbemod_common::tr("common.paused")
             } else if running {
-                "Running"
+                xbemod_common::tr("common.running")
             } else {
-                "Idle"
+                xbemod_common::tr("common.idle")
             };
             let state_accent = if running && paused {
                 WARNING
@@ -2194,25 +2316,25 @@ impl ConfigApp {
                 &[
                     widgets::KpiItem {
                         icon: icons::USER,
-                        label: "Profile & Instance",
+                        label: xbemod_common::tr("dashboard.kpi_profile_instance"),
                         value: format!("{} (#{})", profile_display, inst),
                         accent: ACCENT_HOVER,
                     },
                     widgets::KpiItem {
                         icon: icons::ARROWS_CLOCKWISE,
-                        label: "Account Rotation",
+                        label: xbemod_common::tr("dashboard.kpi_account_rotation"),
                         value: account_kpi.clone(),
                         accent: INFO,
                     },
                     widgets::KpiItem {
                         icon: icons::CLOCK,
-                        label: "Current Step",
+                        label: xbemod_common::tr("dashboard.kpi_current_step"),
                         value: step_kpi.clone(),
                         accent: WARNING,
                     },
                     widgets::KpiItem {
                         icon: icons::ROBOT,
-                        label: "Bot State",
+                        label: xbemod_common::tr("dashboard.kpi_bot_state"),
                         value: state_label.to_string(),
                         accent: state_accent,
                     },
@@ -2230,7 +2352,7 @@ impl ConfigApp {
             let current_account_txt = if let Some(slot) = self.last_active_account {
                 self.config.general.account_label(slot)
             } else if self.last_run_was_single_account {
-                "Single".to_string()
+                xbemod_common::tr("common.single").to_string()
             } else {
                 "-".to_string()
             };
@@ -2246,37 +2368,37 @@ impl ConfigApp {
                 &[
                     widgets::KpiItem {
                         icon: icons::USER,
-                        label: "Current Account",
+                        label: xbemod_common::tr("dashboard.kpi_current_account"),
                         value: current_account_txt,
                         accent: INFO,
                     },
                     widgets::KpiItem {
                         icon: icons::HAMMER,
-                        label: "Builders Free",
+                        label: xbemod_common::tr("dashboard.kpi_builders_free"),
                         value: builders_txt,
                         accent: TEXT_PRIMARY,
                     },
                     widgets::KpiItem {
                         icon: icons::COINS,
-                        label: "Gold",
+                        label: xbemod_common::tr("dashboard.kpi_gold"),
                         value: fmt_res(vr.as_ref().map(|r| r.gold)),
                         accent: WARNING,
                     },
                     widgets::KpiItem {
                         icon: icons::COINS,
-                        label: "Elixir",
+                        label: xbemod_common::tr("dashboard.kpi_elixir"),
                         value: fmt_res(vr.as_ref().map(|r| r.elixir)),
                         accent: ACCENT_HOVER,
                     },
                     widgets::KpiItem {
                         icon: icons::COINS,
-                        label: "Dark Elixir",
+                        label: xbemod_common::tr("dashboard.kpi_dark_elixir"),
                         value: fmt_res(vr.as_ref().map(|r| r.dark)),
                         accent: INFO,
                     },
                     widgets::KpiItem {
                         icon: icons::SPARKLE,
-                        label: "Gems",
+                        label: xbemod_common::tr("dashboard.kpi_gems"),
                         value: fmt_res(vr.as_ref().map(|r| r.gems)),
                         accent: SUCCESS,
                     },
@@ -2294,8 +2416,8 @@ impl ConfigApp {
                     s.card_with_icon(
                         ui,
                         icons::CPU,
-                        "Transport & Runtime",
-                        Some("Active paths & rotation"),
+                        xbemod_common::tr("dashboard.card_transport_title"),
+                        Some(xbemod_common::tr("dashboard.card_transport_sub")),
                         |s, ui| {
                             let status = s.emu.status.clone();
                             let upgrade_on = s.config.upgrade.enabled;
@@ -2322,32 +2444,43 @@ impl ConfigApp {
                             let th_desc = if th > 0 {
                                 let max_w = xbemod_core::village::townhall::max_wall_for_th(th);
                                 if max_w > 0 {
-                                    format!("TH{} (max wall Lv.{})", th, max_w)
+                                    xbemod_common::tr_fmt(
+                                        "dashboard.th_with_wall",
+                                        &[("th", &th.to_string()), ("max_wall", &max_w.to_string())],
+                                    )
                                 } else {
-                                    format!("TH{}", th)
+                                    xbemod_common::tr_fmt("dashboard.th_only", &[("th", &th.to_string())])
                                 }
                             } else {
-                                "Auto-detect (belum terbaca)".to_string()
+                                xbemod_common::tr("dashboard.th_auto_detect").to_string()
                             };
                             egui::Grid::new("dash_transport_grid")
                                 .num_columns(2)
                                 .spacing([18.0, 6.0])
                                 .show(ui, |ui| {
-                                    widgets::kv_row(ui, "Emulator", &format!("{} #{}", emulator, inst));
-                                    widgets::kv_row(ui, "ADB Endpoint", &adb_endpoint);
-                                    widgets::kv_row(ui, "Capture Path", &capture_desc);
-                                    widgets::kv_row(ui, "Touch / Click", touch_desc);
-                                    widgets::kv_row(ui, "Multi-Account", &rotation_desc);
-                                    widgets::kv_row(ui, "Town Hall", &th_desc);
+                                    widgets::kv_row(ui, xbemod_common::tr("dashboard.row_emulator"), &format!("{} #{}", emulator, inst));
+                                    widgets::kv_row(ui, xbemod_common::tr("dashboard.row_adb_endpoint"), &adb_endpoint);
+                                    widgets::kv_row(ui, xbemod_common::tr("dashboard.row_capture_path"), &capture_desc);
+                                    widgets::kv_row(ui, xbemod_common::tr("dashboard.row_touch_click"), touch_desc);
+                                    widgets::kv_row(ui, xbemod_common::tr("dashboard.row_multi_account"), &rotation_desc);
+                                    widgets::kv_row(ui, xbemod_common::tr("dashboard.row_town_hall"), &th_desc);
                                     widgets::kv_row(
                                         ui,
-                                        "Auto-Upgrade",
-                                        if upgrade_on { "Enabled" } else { "Disabled" },
+                                        xbemod_common::tr("dashboard.row_auto_upgrade"),
+                                        if upgrade_on {
+                                            xbemod_common::tr("common.enabled")
+                                        } else {
+                                            xbemod_common::tr("common.disabled")
+                                        },
                                     );
                                     widgets::kv_row(
                                         ui,
-                                        "Status",
-                                        if status.is_empty() { "Ready" } else { &status },
+                                        xbemod_common::tr("dashboard.row_status"),
+                                        if status.is_empty() {
+                                            xbemod_common::tr("common.ready")
+                                        } else {
+                                            &status
+                                        },
                                     );
                                 });
                         },
@@ -2357,8 +2490,8 @@ impl ConfigApp {
                     s.card_with_icon(
                         ui,
                         icons::MONITOR,
-                        "Live Emulator Preview",
-                        Some("Passive 5s throttled"),
+                        xbemod_common::tr("dashboard.card_preview_title"),
+                        Some(xbemod_common::tr("dashboard.card_preview_sub")),
                         |s, ui| {
                             let avail_w = ui.available_width().min(360.0);
                             let preview_h = avail_w * (225.0 / 320.0);
@@ -2380,11 +2513,9 @@ impl ConfigApp {
                                             ),
                                             |ui| {
                                                 ui.label(
-                                                    RichText::new(
-                                                        "No preview yet.\nStart bot or click Snapshot.",
-                                                    )
-                                                    .size(12.0)
-                                                    .color(TEXT_MUTED),
+                                                    RichText::new(xbemod_common::tr("dashboard.preview_empty"))
+                                                        .size(12.0)
+                                                        .color(TEXT_MUTED),
                                                 );
                                             },
                                         );
@@ -2396,37 +2527,41 @@ impl ConfigApp {
                                 if ui
                                     .add_enabled(
                                         !s.running,
-                                        egui::Button::new(format!("{}  Snapshot", icons::SCAN)),
+                                        egui::Button::new(format!(
+                                            "{}  {}",
+                                            icons::SCAN,
+                                            xbemod_common::tr("dashboard.btn_snapshot")
+                                        )),
                                     )
-                                    .on_hover_text("Capture one preview frame while idle")
+                                    .on_hover_text(xbemod_common::tr("dashboard.btn_snapshot_hint"))
                                     .clicked()
                                 {
                                     s.refresh_idle_preview();
                                 }
 
                                 let vis_label = if s.emu_hidden {
-                                    format!("{}  Show Emu", icons::EYE)
+                                    format!("{}  {}", icons::EYE, xbemod_common::tr("header.show_emu"))
                                 } else {
-                                    format!("{}  Hide Emu", icons::EYE_SLASH)
+                                    format!("{}  {}", icons::EYE_SLASH, xbemod_common::tr("header.hide_emu"))
                                 };
                                 if ui.button(vis_label).clicked() {
                                     s.toggle_emulator_visibility();
                                 }
 
                                 if ui
-                                    .button(format!("{}  Emulator", icons::WRENCH))
+                                    .button(format!("{}  {}", icons::WRENCH, xbemod_common::tr("dashboard.btn_emulator")))
                                     .clicked()
                                 {
                                     s.active_tab = NAV_EMULATOR;
                                 }
                                 if ui
-                                    .button(format!("{}  Logs", icons::TERMINAL_WINDOW))
+                                    .button(format!("{}  {}", icons::TERMINAL_WINDOW, xbemod_common::tr("dashboard.btn_logs")))
                                     .clicked()
                                 {
                                     s.active_tab = NAV_LOGS;
                                 }
                                 if ui
-                                    .button(format!("{}  Report", icons::COINS))
+                                    .button(format!("{}  {}", icons::COINS, xbemod_common::tr("dashboard.btn_report")))
                                     .clicked()
                                 {
                                     s.active_tab = NAV_ATTACK_REPORT;
@@ -2461,13 +2596,19 @@ impl ConfigApp {
             .unwrap_or(0);
         let diff = now.saturating_sub(ts);
         if diff < 15 {
-            "just now".to_string()
+            xbemod_common::tr("common.just_now").to_string()
         } else if diff < 60 {
-            format!("{}s ago", diff)
+            xbemod_common::tr_fmt("common.secs_ago", &[("s", &diff.to_string())])
         } else if diff < 3600 {
-            format!("{}m ago", diff / 60)
+            xbemod_common::tr_fmt("common.mins_ago", &[("m", &(diff / 60).to_string())])
         } else {
-            format!("{}h {}m ago", diff / 3600, (diff % 3600) / 60)
+            xbemod_common::tr_fmt(
+                "common.hours_mins_ago",
+                &[
+                    ("h", &(diff / 3600).to_string()),
+                    ("m", &((diff % 3600) / 60).to_string()),
+                ],
+            )
         }
     }
 
@@ -2567,22 +2708,31 @@ impl ConfigApp {
                 draw_kpi(
                     &mut cols[0],
                     icons::USER,
-                    "Rotation",
-                    &format!("{} active / {} excl", active_count, excluded_count),
-                    &format!("{} configured slot(s)", total_accounts),
+                    xbemod_common::tr("accounts.kpi_rotation"),
+                    &xbemod_common::tr_fmt(
+                        "accounts.kpi_rotation_val",
+                        &[
+                            ("active", &active_count.to_string()),
+                            ("excluded", &excluded_count.to_string()),
+                        ],
+                    ),
+                    &xbemod_common::tr_fmt(
+                        "accounts.kpi_rotation_sub",
+                        &[("total", &total_accounts.to_string())],
+                    ),
                     if excluded_count > 0 { WARNING } else { SUCCESS },
                 );
                 draw_kpi(
                     &mut cols[1],
                     icons::COINS,
-                    "Total Gain",
+                    xbemod_common::tr("accounts.kpi_gain"),
                     &format!(
                         "{} / {} / {}",
                         Self::fmt_compact_res(sum_gain_g),
                         Self::fmt_compact_res(sum_gain_e),
                         Self::fmt_compact_res(sum_gain_d)
                     ),
-                    "Gold / Elixir / Dark",
+                    xbemod_common::tr("accounts.kpi_gain_sub"),
                     SUCCESS,
                 );
             });
@@ -2591,22 +2741,25 @@ impl ConfigApp {
                 draw_kpi(
                     &mut cols[0],
                     icons::HAMMER,
-                    "Total Spent",
+                    xbemod_common::tr("accounts.kpi_spent"),
                     &format!(
                         "{} / {} / {}",
                         Self::fmt_compact_res(sum_spent_g),
                         Self::fmt_compact_res(sum_spent_e),
                         Self::fmt_compact_res(sum_spent_d)
                     ),
-                    &format!("{} upgrade(s)", sum_upg),
+                    &xbemod_common::tr_fmt("accounts.kpi_spent_sub", &[("count", &sum_upg.to_string())]),
                     ACCENT,
                 );
                 draw_kpi(
                     &mut cols[1],
                     icons::HEART,
-                    "Total Donated",
-                    &format!("{} items", sum_donated),
-                    "Troops / Spells / Sieges",
+                    xbemod_common::tr("accounts.kpi_donated"),
+                    &xbemod_common::tr_fmt(
+                        "accounts.kpi_donated_val",
+                        &[("count", &sum_donated.to_string())],
+                    ),
+                    xbemod_common::tr("accounts.kpi_donated_sub"),
                     TEXT_PRIMARY,
                 );
             });
@@ -2615,23 +2768,35 @@ impl ConfigApp {
                 draw_kpi(
                     &mut cols[0],
                     icons::SWORD,
-                    "Capital Raid",
-                    &format!("{} battle(s)", sum_cap_battles),
-                    &format!(
-                        "{} acct | {} miners / {} frost",
-                        cap_reported_accounts, sum_cap_miners, sum_cap_frosts
+                    xbemod_common::tr("accounts.kpi_cap_raid"),
+                    &xbemod_common::tr_fmt(
+                        "accounts.kpi_cap_raid_val",
+                        &[("count", &sum_cap_battles.to_string())],
+                    ),
+                    &xbemod_common::tr_fmt(
+                        "accounts.kpi_cap_raid_sub",
+                        &[
+                            ("accts", &cap_reported_accounts.to_string()),
+                            ("miners", &sum_cap_miners.to_string()),
+                            ("frost", &sum_cap_frosts.to_string()),
+                        ],
                     ),
                     if sum_cap_battles > 0 { SUCCESS } else { TEXT_PRIMARY },
                 );
                 draw_kpi(
                     &mut cols[1],
                     icons::COINS,
-                    "Capital Gold / Medal",
-                    &format!("+{} CC Gold", Self::fmt_compact_res(sum_cap_gold_gain)),
-                    &format!(
-                        "{} gold bal | {} medal",
-                        Self::fmt_compact_res(sum_cap_gold_bal),
-                        Self::fmt_compact_res(sum_cap_medal_bal)
+                    xbemod_common::tr("accounts.kpi_cap_gold"),
+                    &xbemod_common::tr_fmt(
+                        "accounts.kpi_cap_gold_val",
+                        &[("gain", &Self::fmt_compact_res(sum_cap_gold_gain))],
+                    ),
+                    &xbemod_common::tr_fmt(
+                        "accounts.kpi_cap_gold_sub",
+                        &[
+                            ("gold", &Self::fmt_compact_res(sum_cap_gold_bal)),
+                            ("medal", &Self::fmt_compact_res(sum_cap_medal_bal)),
+                        ],
                     ),
                     if sum_cap_gold_gain > 0 { ACCENT } else { TEXT_PRIMARY },
                 );
@@ -2642,8 +2807,8 @@ impl ConfigApp {
             self.card_with_icon(
                 ui,
                 icons::USER,
-                "Per-Account Live Status",
-                Some("Last known resources, builders, switch state, gain, upgrade spent & donate stats"),
+                xbemod_common::tr("accounts.card_live_title"),
+                Some(xbemod_common::tr("accounts.card_live_sub")),
                 |s, ui| {
                     let tbl_max_w = ui.available_width();
                     ui.set_max_width(tbl_max_w);
@@ -2658,17 +2823,17 @@ impl ConfigApp {
                                 .spacing([12.0, 6.0])
                                 .show(ui, |ui| {
                                     for h in [
-                                        "Account",
-                                        "TH",
-                                        "Status",
-                                        "Gold",
-                                        "Elixir",
-                                        "Dark",
-                                        "Gems",
-                                        "Builders",
-                                        "Gain (G/E/D)",
-                                        "Spent (G/E/D)",
-                                        "Donated / Seen",
+                                        xbemod_common::tr("accounts.col_account"),
+                                        xbemod_common::tr("accounts.col_th"),
+                                        xbemod_common::tr("accounts.col_status"),
+                                        xbemod_common::tr("accounts.col_gold"),
+                                        xbemod_common::tr("accounts.col_elixir"),
+                                        xbemod_common::tr("accounts.col_dark"),
+                                        xbemod_common::tr("accounts.col_gems"),
+                                        xbemod_common::tr("accounts.col_builders"),
+                                        xbemod_common::tr("accounts.col_gain"),
+                                        xbemod_common::tr("accounts.col_spent"),
+                                        xbemod_common::tr("accounts.col_donated_seen"),
                                     ] {
                                         ui.label(RichText::new(h).size(11.5).strong().color(TEXT_MUTED));
                                     }
@@ -2700,29 +2865,29 @@ impl ConfigApp {
                                             let reason = row
                                                 .exclude_reason
                                                 .as_deref()
-                                                .unwrap_or("Storage Full");
+                                                .unwrap_or_else(|| xbemod_common::tr("accounts.status_excluded_default"));
                                             (
-                                                "Excluded (Full)",
+                                                xbemod_common::tr("accounts.status_excluded"),
                                                 DANGER,
-                                                format!("Dikeluarkan dari multi-switch: {}", reason),
+                                                xbemod_common::tr_fmt("accounts.status_excluded_tip", &[("reason", reason)]),
                                             )
                                         } else if is_current {
                                             (
-                                                "Current",
+                                                xbemod_common::tr("accounts.status_current"),
                                                 SUCCESS,
-                                                "Sedang aktif dijalankan bot".to_string(),
+                                                xbemod_common::tr("accounts.status_current_tip").to_string(),
                                             )
                                         } else if s.running {
                                             (
-                                                "Active",
+                                                xbemod_common::tr("accounts.status_active"),
                                                 ACCENT,
-                                                "Masuk antrean rotasi switch".to_string(),
+                                                xbemod_common::tr("accounts.status_active_tip").to_string(),
                                             )
                                         } else {
                                             (
-                                                "Idle",
+                                                xbemod_common::tr("accounts.status_idle"),
                                                 TEXT_MUTED,
-                                                "Status snapshot sesi terakhir".to_string(),
+                                                xbemod_common::tr("accounts.status_idle_tip").to_string(),
                                             )
                                         };
                                         let font_id = egui::FontId::proportional(11.0);
@@ -2779,9 +2944,15 @@ impl ConfigApp {
                                             "-".to_string()
                                         };
                                         ui.label(RichText::new(gain_txt).color(if row.attacks > 0 { SUCCESS } else { TEXT_MUTED }))
-                                            .on_hover_text(format!(
-                                                "{} attack(s), {} win(s) | G={} E={} D={}",
-                                                row.attacks, row.wins, row.gain_gold, row.gain_elixir, row.gain_dark
+                                            .on_hover_text(xbemod_common::tr_fmt(
+                                                "accounts.tip_gain",
+                                                &[
+                                                    ("attacks", &row.attacks.to_string()),
+                                                    ("wins", &row.wins.to_string()),
+                                                    ("gold", &row.gain_gold.to_string()),
+                                                    ("elixir", &row.gain_elixir.to_string()),
+                                                    ("dark", &row.gain_dark.to_string()),
+                                                ],
                                             ));
 
                                         // Spent (G/E/D)
@@ -2796,9 +2967,14 @@ impl ConfigApp {
                                             "-".to_string()
                                         };
                                         ui.label(RichText::new(spent_txt).color(if row.upgrades_started > 0 { ACCENT } else { TEXT_MUTED }))
-                                            .on_hover_text(format!(
-                                                "{} upgrade(s) | G={} E={} D={}",
-                                                row.upgrades_started, row.spent_gold, row.spent_elixir, row.spent_dark
+                                            .on_hover_text(xbemod_common::tr_fmt(
+                                                "accounts.tip_spent",
+                                                &[
+                                                    ("upgrades", &row.upgrades_started.to_string()),
+                                                    ("gold", &row.spent_gold.to_string()),
+                                                    ("elixir", &row.spent_elixir.to_string()),
+                                                    ("dark", &row.spent_dark.to_string()),
+                                                ],
                                             ));
 
                                         // Donated / Last Seen
@@ -2807,9 +2983,12 @@ impl ConfigApp {
                                             RichText::new(format!("{} | {}", row.donated_items, ago))
                                                 .color(TEXT_SECONDARY),
                                         )
-                                        .on_hover_text(format!(
-                                            "Donated {} items | Updated: {}",
-                                            row.donated_items, ago
+                                        .on_hover_text(xbemod_common::tr_fmt(
+                                            "accounts.tip_donated",
+                                            &[
+                                                ("items", &row.donated_items.to_string()),
+                                                ("ago", &ago),
+                                            ],
                                         ));
 
                                         ui.end_row();
@@ -2824,8 +3003,8 @@ impl ConfigApp {
             self.card_with_icon(
                 ui,
                 icons::SWORD,
-                "Clan Capital Raid Status",
-                Some("Per-account Raid Weekend battles, remaining attacks, CC Gold gain, medals, trophies & deployed units"),
+                xbemod_common::tr("accounts.card_capital_title"),
+                Some(xbemod_common::tr("accounts.card_capital_sub")),
                 |s, ui| {
                     let tbl_max_w = ui.available_width();
                     ui.set_max_width(tbl_max_w);
@@ -2840,17 +3019,17 @@ impl ConfigApp {
                                 .spacing([12.0, 6.0])
                                 .show(ui, |ui| {
                                     for h in [
-                                        "Account",
-                                        "TH",
-                                        "Status",
-                                        "Battles",
-                                        "Remain",
-                                        "CC Gold",
-                                        "CC Gain",
-                                        "Medals",
-                                        "Trophies",
-                                        "Miners / Frost",
-                                        "Last Raid",
+                                        xbemod_common::tr("accounts.col_account"),
+                                        xbemod_common::tr("accounts.col_th"),
+                                        xbemod_common::tr("accounts.col_status"),
+                                        xbemod_common::tr("accounts.col_battles"),
+                                        xbemod_common::tr("accounts.col_remain"),
+                                        xbemod_common::tr("accounts.col_cc_gold"),
+                                        xbemod_common::tr("accounts.col_cc_gain"),
+                                        xbemod_common::tr("accounts.col_medals"),
+                                        xbemod_common::tr("accounts.col_trophies"),
+                                        xbemod_common::tr("accounts.col_miners_frost"),
+                                        xbemod_common::tr("accounts.col_last_raid"),
                                     ] {
                                         ui.label(RichText::new(h).size(11.5).strong().color(TEXT_MUTED));
                                     }
@@ -2876,15 +3055,15 @@ impl ConfigApp {
                                         ui.label(RichText::new(th_str).color(TEXT_SECONDARY));
 
                                         let (st_txt, st_col, st_tip) = match cap.last_status.as_deref() {
-                                            Some("Raiding") => ("Raiding", SUCCESS, "Sedang menyerang Clan Capital".to_string()),
-                                            Some("Done") => ("Done", SUCCESS, "Semua serangan Raid Weekend habis (0 remain)".to_string()),
-                                            Some("OK") => ("OK", ACCENT, "Kunjungan Raid terakhir berhasil".to_string()),
-                                            Some("NeedsStart") => ("NeedsStart", WARNING, "Tombol Start Raid terdeteksi — belum di-start Leader/Co-leader".to_string()),
-                                            Some("NoMiner") => ("NoMiner", DANGER, "super_miner.png tidak tersedia — auto-disabled".to_string()),
-                                            Some("NotReady") => ("NotReady", TEXT_MUTED, "Di luar Raid Weekend / raid_map.png tidak tersedia".to_string()),
-                                            Some("SwitchFail") => ("SwitchFail", WARNING, "Gagal switch ke Clan Capital Map".to_string()),
-                                            Some(other) => (other, TEXT_SECONDARY, format!("Status: {}", other)),
-                                            None => ("-", TEXT_MUTED, "Belum ada data Raid Capital sesi ini".to_string()),
+                                            Some("Raiding") => ("Raiding", SUCCESS, xbemod_common::tr("accounts.cap_raiding_tip").to_string()),
+                                            Some("Done") => ("Done", SUCCESS, xbemod_common::tr("accounts.cap_done_tip").to_string()),
+                                            Some("OK") => ("OK", ACCENT, xbemod_common::tr("accounts.cap_ok_tip").to_string()),
+                                            Some("NeedsStart") => ("NeedsStart", WARNING, xbemod_common::tr("accounts.cap_needs_start_tip").to_string()),
+                                            Some("NoMiner") => ("NoMiner", DANGER, xbemod_common::tr("accounts.cap_no_miner_tip").to_string()),
+                                            Some("NotReady") => ("NotReady", TEXT_MUTED, xbemod_common::tr("accounts.cap_not_ready_tip").to_string()),
+                                            Some("SwitchFail") => ("SwitchFail", WARNING, xbemod_common::tr("accounts.cap_switch_fail_tip").to_string()),
+                                            Some(other) => (other, TEXT_SECONDARY, xbemod_common::tr_fmt("accounts.cap_other_tip", &[("status", other)])),
+                                            None => ("-", TEXT_MUTED, xbemod_common::tr("accounts.cap_none_tip").to_string()),
                                         };
                                         let font_id = egui::FontId::proportional(11.0);
                                         let galley = ui.painter().layout_no_wrap(st_txt.to_string(), font_id, st_col);
@@ -2941,7 +3120,10 @@ impl ConfigApp {
                                             "-".to_string()
                                         };
                                         ui.label(RichText::new(gain_str).color(if cap.cc_gold_gain > 0 { SUCCESS } else { TEXT_MUTED }))
-                                            .on_hover_text(format!("Session CC Gold Gain: {}", cap.cc_gold_gain));
+                                            .on_hover_text(xbemod_common::tr_fmt(
+                                                "accounts.tip_cc_gain",
+                                                &[("val", &cap.cc_gold_gain.to_string())],
+                                            ));
 
                                         // Medals
                                         let md_str = cap
@@ -2950,7 +3132,10 @@ impl ConfigApp {
                                             .unwrap_or_else(|| "-".to_string());
                                         let md_lbl = ui.label(RichText::new(md_str).color(if cap.cc_medal.is_some() { TEXT_PRIMARY } else { TEXT_MUTED }));
                                         if let Some(v) = cap.cc_medal {
-                                            md_lbl.on_hover_text(format!("Raid Medals: {}", v));
+                                            md_lbl.on_hover_text(xbemod_common::tr_fmt(
+                                                "accounts.tip_cc_medals",
+                                                &[("val", &v.to_string())],
+                                            ));
                                         }
 
                                         // Trophies
@@ -2960,7 +3145,10 @@ impl ConfigApp {
                                             .unwrap_or_else(|| "-".to_string());
                                         let tr_lbl = ui.label(RichText::new(tr_str).color(if cap.cc_trophy.is_some() { TEXT_PRIMARY } else { TEXT_MUTED }));
                                         if let Some(v) = cap.cc_trophy {
-                                            tr_lbl.on_hover_text(format!("Clan Capital Trophies: {}", v));
+                                            tr_lbl.on_hover_text(xbemod_common::tr_fmt(
+                                                "accounts.tip_cc_trophies",
+                                                &[("val", &v.to_string())],
+                                            ));
                                         }
 
                                         // Miners / Frost
@@ -3009,7 +3197,7 @@ impl ConfigApp {
                 &[
                     widgets::KpiItem {
                         icon: icons::COINS,
-                        label: "Gold Looted",
+                        label: xbemod_common::tr("attack_report.kpi_gold"),
                         value: format!(
                             "+{} ({}/h)",
                             xbemod_core::attack::report::format_res_short(rep.total_gold),
@@ -3019,7 +3207,7 @@ impl ConfigApp {
                     },
                     widgets::KpiItem {
                         icon: icons::COINS,
-                        label: "Elixir Looted",
+                        label: xbemod_common::tr("attack_report.kpi_elixir"),
                         value: format!(
                             "+{} ({}/h)",
                             xbemod_core::attack::report::format_res_short(rep.total_elixir),
@@ -3029,7 +3217,7 @@ impl ConfigApp {
                     },
                     widgets::KpiItem {
                         icon: icons::COINS,
-                        label: "Dark Elixir Looted",
+                        label: xbemod_common::tr("attack_report.kpi_dark"),
                         value: format!(
                             "+{} ({}/h)",
                             xbemod_core::attack::report::format_res_short(rep.total_dark),
@@ -3039,14 +3227,16 @@ impl ConfigApp {
                     },
                     widgets::KpiItem {
                         icon: icons::SWORD,
-                        label: "Raids & Efficiency",
-                        value: format!(
-                            "{} atk ({}W/{}L) | {:.1}* {:.0}%",
-                            rep.total_attacks,
-                            rep.total_wins,
-                            losses,
-                            rep.avg_stars(),
-                            rep.avg_pct()
+                        label: xbemod_common::tr("attack_report.kpi_raids"),
+                        value: xbemod_common::tr_fmt(
+                            "attack_report.kpi_raids_val",
+                            &[
+                                ("atk", &rep.total_attacks.to_string()),
+                                ("wins", &rep.total_wins.to_string()),
+                                ("losses", &losses.to_string()),
+                                ("stars", &format!("{:.1}", rep.avg_stars())),
+                                ("pct", &format!("{:.0}", rep.avg_pct())),
+                            ],
                         ),
                         accent: SUCCESS,
                     },
@@ -3058,17 +3248,17 @@ impl ConfigApp {
             self.card_with_icon(
             ui,
             icons::COINS,
-            "Attack Log & Session Breakdown",
-            Some("Auto-saved to Logs/attack_report.txt & Logs/attack_log.csv"),
+            xbemod_common::tr("attack_report.card_title"),
+            Some(xbemod_common::tr("attack_report.card_sub")),
             |s, ui| {
                 if rep.total_attacks == 0 {
                     let msg = if s.running {
-                        format!(
-                            "Sesi berjalan ({}) - menunggu serangan pertama...",
-                            xbemod_core::attack::report::format_duration_hms(elapsed)
+                        xbemod_common::tr_fmt(
+                            "attack_report.empty_running",
+                            &[("elapsed", &xbemod_core::attack::report::format_duration_hms(elapsed))],
                         )
                     } else {
-                        "Belum ada serangan pada sesi ini. Start bot untuk mulai mencatat Attack Report.".to_string()
+                        xbemod_common::tr("attack_report.empty_idle").to_string()
                     };
                     ui.label(RichText::new(msg).size(12.5).color(TEXT_MUTED));
                     return;
@@ -3077,13 +3267,15 @@ impl ConfigApp {
                 let (ag, ae, ad) = rep.avg_loot();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new(format!(
-                            "Session: {}  |  Total Search: {}  |  Avg/Raid: +{}G / +{}E / {}D",
-                            xbemod_core::attack::report::format_duration_hms(elapsed),
-                            rep.total_searches,
-                            xbemod_core::attack::report::format_res_k(ag),
-                            xbemod_core::attack::report::format_res_k(ae),
-                            ad,
+                        RichText::new(xbemod_common::tr_fmt(
+                            "attack_report.summary_line",
+                            &[
+                                ("elapsed", &xbemod_core::attack::report::format_duration_hms(elapsed)),
+                                ("searches", &rep.total_searches.to_string()),
+                                ("gold", &xbemod_core::attack::report::format_res_k(ag)),
+                                ("elixir", &xbemod_core::attack::report::format_res_k(ae)),
+                                ("dark", &ad.to_string()),
+                            ],
                         ))
                         .size(12.0)
                         .color(TEXT_SECONDARY),
@@ -3091,11 +3283,13 @@ impl ConfigApp {
                     if rep.total_bonus_gold > 0 || rep.total_bonus_elixir > 0 || rep.total_bonus_dark > 0 {
                         ui.separator();
                         ui.label(
-                            RichText::new(format!(
-                                "Win Bonus: +{}G / +{}E / +{}D",
-                                xbemod_core::attack::report::format_res_short(rep.total_bonus_gold),
-                                xbemod_core::attack::report::format_res_short(rep.total_bonus_elixir),
-                                xbemod_core::attack::report::format_res_short(rep.total_bonus_dark),
+                            RichText::new(xbemod_common::tr_fmt(
+                                "attack_report.win_bonus",
+                                &[
+                                    ("gold", &xbemod_core::attack::report::format_res_short(rep.total_bonus_gold)),
+                                    ("elixir", &xbemod_core::attack::report::format_res_short(rep.total_bonus_elixir)),
+                                    ("dark", &xbemod_core::attack::report::format_res_short(rep.total_bonus_dark)),
+                                ],
                             ))
                             .size(12.0)
                             .color(SUCCESS),
@@ -3105,8 +3299,15 @@ impl ConfigApp {
 
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Filter Akun:").size(12.0).color(TEXT_MUTED));
-                    if ui.selectable_label(s.attack_report_filter_account.is_none(), "All").clicked() {
+                    ui.label(
+                        RichText::new(xbemod_common::tr("attack_report.filter_account"))
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                    if ui
+                        .selectable_label(s.attack_report_filter_account.is_none(), xbemod_common::tr("common.all"))
+                        .clicked()
+                    {
                         s.attack_report_filter_account = None;
                     }
                     for (ac, st) in &rep.per_account {
@@ -3122,7 +3323,7 @@ impl ConfigApp {
                             s.attack_report_filter_account = Some(*ac);
                         }
                     }
-                    if !s.running && ui.button("Clear View").clicked() {
+                    if !s.running && ui.button(xbemod_common::tr("attack_report.clear_view")).clicked() {
                         s.last_attack_report = None;
                         s.last_session_elapsed_secs = 0;
                         s.attack_report_filter_account = None;
@@ -3154,8 +3355,8 @@ impl ConfigApp {
                                     let ac = e.account.map(|a| a.to_string()).unwrap_or_else(|| "-".to_string());
                                     let pct = e.destruction_pct.map(|p| format!("{}%", p)).unwrap_or_else(|| "-".to_string());
                                     let (res_txt, res_col) = match e.won {
-                                        Some(true) => ("WIN", SUCCESS),
-                                        Some(false) => ("LOSE", DANGER),
+                                        Some(true) => (xbemod_common::tr("attack_report.res_win"), SUCCESS),
+                                        Some(false) => (xbemod_common::tr("attack_report.res_lose"), DANGER),
                                         None => ("-", TEXT_MUTED),
                                     };
                                     let bg = if e.bonus_loot.ok { xbemod_core::attack::report::format_res_k(e.bonus_loot.gold) } else { "-".to_string() };
@@ -3191,44 +3392,44 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SLIDERS,
-            "Village Routines & Intervals",
-            Some("Automatic village chores and periodic loop timers"),
+            xbemod_common::tr("village.routines_title"),
+            Some(xbemod_common::tr("village.routines_sub")),
             |s, ui| {
                 ui.add_enabled_ui(!s.running, |ui| {
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.village.collect_enabled,
-                        "Collect Resources (Gold / Elixir / Dark Elixir)",
+                        xbemod_common::tr("village.collect_resources"),
                     );
                     ui.add_space(4.0);
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.village.collect_gembox,
-                        "Collect Gembox (auto-remove Gem Box)",
+                        xbemod_common::tr("village.collect_gembox"),
                     );
                     ui.add_space(4.0);
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.village.achievements,
-                        "Claim Achievements (auto-detect badge + clear friend notif)",
+                        xbemod_common::tr("village.claim_achievements"),
                     );
                     ui.add_space(4.0);
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.village.free_magic_items,
-                        "Use Free Magic Items (auto-use + Discord alert if manual)",
+                        xbemod_common::tr("village.free_magic_items"),
                     );
                     ui.add_space(4.0);
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.village.clan_capital_gold,
-                        "Collect Clan Capital Forge Gold (auto-collapse news + capacity OCR)",
+                        xbemod_common::tr("village.clan_capital_forge"),
                     );
                     ui.add_space(4.0);
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.village.clear_obstacles,
-                        "Clear Normal Obstacles (Trees / Bushes / Trunks, Shovel-safe)",
+                        xbemod_common::tr("village.clear_obstacles"),
                     );
                     ui.add_space(3.0);
                     ui.horizontal(|ui| {
@@ -3237,13 +3438,13 @@ impl ConfigApp {
                             widgets::toggle_switch(
                                 ui,
                                 &mut s.config.village.clear_obstacles_event,
-                                "Clear Event Obstacles (seasonal obstacles, Shovel-safe)",
+                                xbemod_common::tr("village.clear_obstacles_event"),
                             );
                             ui.add_space(3.0);
                             widgets::toggle_switch(
                                 ui,
                                 &mut s.config.village.clear_obstacles_stone,
-                                "Clear Stone Obstacles (rocks — default off to keep rare stones)",
+                                xbemod_common::tr("village.clear_obstacles_stone"),
                             );
                         });
                     });
@@ -3251,7 +3452,7 @@ impl ConfigApp {
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.village.daily_bonus,
-                        "Claim Daily / Season Challenges (auto-claim + Chest + Reward OCR)",
+                        xbemod_common::tr("village.daily_bonus"),
                     );
                     ui.add_space(3.0);
                     ui.horizontal(|ui| {
@@ -3260,15 +3461,13 @@ impl ConfigApp {
                             widgets::toggle_switch(
                                 ui,
                                 &mut s.config.village.daily_bonus_sell_when_full,
-                                "Sell when Storage Full (tetap ping Discord + screenshot di kedua mode)",
+                                xbemod_common::tr("village.daily_bonus_sell"),
                             );
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new(
-                                    "Reward Priority Order (kosong = default pintar: Books > Runes > Shovel > Potions > Loot)",
-                                )
-                                .size(12.0)
-                                .color(TEXT_SECONDARY),
+                                RichText::new(xbemod_common::tr("village.reward_priority_label"))
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
                             );
                             const DAILY_REWARD_SUGGESTIONS: &[&str] = &[
                                 "Book of Everything",
@@ -3305,7 +3504,7 @@ impl ConfigApp {
                                 "daily_bonus_reward_priority",
                                 &mut s.config.village.daily_bonus_reward_priority,
                                 &mut s.list_drafts,
-                                "Reward name (e.g. Builder Potion)",
+                                xbemod_common::tr("village.reward_name_hint"),
                                 DAILY_REWARD_SUGGESTIONS,
                             );
                         });
@@ -3316,7 +3515,7 @@ impl ConfigApp {
                         .num_columns(2)
                         .spacing([14.0, 8.0])
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Cycle Interval").color(TEXT_SECONDARY));
+                            ui.label(RichText::new(xbemod_common::tr("village.cycle_interval")).color(TEXT_SECONDARY));
                             ui.add(
                                 egui::DragValue::new(&mut s.config.village.cycle_interval_secs)
                                     .range(5..=600)
@@ -3324,7 +3523,7 @@ impl ConfigApp {
                             );
                             ui.end_row();
 
-                            ui.label(RichText::new("Collect Interval").color(TEXT_SECONDARY));
+                            ui.label(RichText::new(xbemod_common::tr("village.collect_interval")).color(TEXT_SECONDARY));
                             ui.add(
                                 egui::DragValue::new(&mut s.config.village.collect_interval_secs)
                                     .range(30..=3600)
@@ -3332,7 +3531,7 @@ impl ConfigApp {
                             );
                             ui.end_row();
 
-                            ui.label(RichText::new("Upgrade Check Interval").color(TEXT_SECONDARY));
+                            ui.label(RichText::new(xbemod_common::tr("village.upgrade_check_interval")).color(TEXT_SECONDARY));
                             ui.add(
                                 egui::DragValue::new(&mut s.config.village.upgrade_interval_secs)
                                     .range(30..=3600)
@@ -3346,13 +3545,13 @@ impl ConfigApp {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Upcoming Village Tasks")
+                            RichText::new(xbemod_common::tr("village.upcoming_title"))
                                 .size(12.5)
                                 .strong()
                                 .color(TEXT_SECONDARY),
                         );
                         ui.label(
-                            RichText::new("(Belum berfungsi / Coming soon)")
+                            RichText::new(xbemod_common::tr("village.upcoming_sub"))
                                 .small()
                                 .color(TEXT_MUTED),
                         );
@@ -3364,13 +3563,13 @@ impl ConfigApp {
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.village.clan_capital_contribute,
-                            "Contribute Clan Capital Gold",
+                            xbemod_common::tr("village.contribute_cc_gold"),
                         );
                         ui.add_space(3.0);
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.village.clan_games,
-                            "Clan Games Automation",
+                            xbemod_common::tr("village.clan_games"),
                         );
                     });
                 });
@@ -3381,19 +3580,19 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SWORD,
-            "Clan Capital Raid",
-            Some("Switch via Airship, safety guard Start Raid, Super Miner + Frost tracking, auto-disable & Discord alert if Super Miner unavailable"),
+            xbemod_common::tr("village.capital_title"),
+            Some(xbemod_common::tr("village.capital_sub")),
             |s, ui| {
                 ui.add_enabled_ui(!s.running, |ui| {
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.village.capital_attack_enabled,
-                        "Attack Capital (Super Miner + Frost)",
+                        xbemod_common::tr("village.capital_attack"),
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Check interval:")
+                            RichText::new(xbemod_common::tr("village.check_interval"))
                                 .size(12.0)
                                 .color(TEXT_SECONDARY),
                         );
@@ -3406,7 +3605,7 @@ impl ConfigApp {
                             s.config.village.capital_attack_interval_secs = 60;
                         }
                         ui.label(
-                            RichText::new("(min 60s; cooldown per account)")
+                            RichText::new(xbemod_common::tr("village.capital_interval_hint"))
                                 .small()
                                 .color(TEXT_MUTED),
                         );
@@ -3419,14 +3618,14 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::COMPASS,
-            "Builder Base",
-            Some("Switch via Boat, collect resources/Gems/Elixir Cart, Clock Tower, and Master Builder / Star Lab upgrade"),
+            xbemod_common::tr("village.bb_title"),
+            Some(xbemod_common::tr("village.bb_sub")),
             |s, ui| {
                 ui.add_enabled_ui(!s.running, |ui| {
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.village.builder_base_enabled,
-                        "Enable Builder Base Routine (switch via Boat -> BB -> return to Main Village)",
+                        xbemod_common::tr("village.bb_enable"),
                     );
                     ui.add_space(6.0);
 
@@ -3434,19 +3633,19 @@ impl ConfigApp {
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.village.builder_base_collect,
-                            "Collect Builder Gold / Elixir / Gems & Elixir Cart (gentong dekat perahu)",
+                            xbemod_common::tr("village.bb_collect"),
                         );
                         ui.add_space(4.0);
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.village.builder_base_upgrade,
-                            "Auto-Upgrade Builder Base (Master Builder & Star Laboratory)",
+                            xbemod_common::tr("village.bb_upgrade"),
                         );
                         ui.add_space(4.0);
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.village.wallbb_enabled,
-                            "Upgrade Wall Builder Base",
+                            xbemod_common::tr("village.bb_wall_upgrade"),
                         );
                         ui.add_enabled_ui(s.config.village.wallbb_enabled, |ui| {
                             ui.indent("bb_wall_opts", |ui| {
@@ -3454,10 +3653,10 @@ impl ConfigApp {
                                     widgets::toggle_switch(
                                         ui,
                                         &mut s.config.village.wallbb_use_gold,
-                                        "Use Builder Gold",
+                                        xbemod_common::tr("village.bb_use_gold"),
                                     );
                                     ui.add_space(8.0);
-                                    ui.label("Min Gold:");
+                                    ui.label(xbemod_common::tr("village.bb_min_gold"));
                                     ui.add(
                                         egui::DragValue::new(&mut s.config.village.wallbb_min_gold)
                                             .speed(50_000.0)
@@ -3468,10 +3667,10 @@ impl ConfigApp {
                                     widgets::toggle_switch(
                                         ui,
                                         &mut s.config.village.wallbb_use_elixir,
-                                        "Use Builder Elixir",
+                                        xbemod_common::tr("village.bb_use_elixir"),
                                     );
                                     ui.add_space(8.0);
-                                    ui.label("Min Elixir:");
+                                    ui.label(xbemod_common::tr("village.bb_min_elixir"));
                                     ui.add(
                                         egui::DragValue::new(&mut s.config.village.wallbb_min_elixir)
                                             .speed(50_000.0)
@@ -3479,11 +3678,9 @@ impl ConfigApp {
                                     );
                                 });
                                 ui.label(
-                                    egui::RichText::new(
-                                        "Wall level rendah yang belum mendukung Elixir otomatis fallback ke Gold / skip ke tier atas.",
-                                    )
-                                    .small()
-                                    .color(TEXT_MUTED),
+                                    egui::RichText::new(xbemod_common::tr("village.bb_wall_hint"))
+                                        .small()
+                                        .color(TEXT_MUTED),
                                 );
                             });
                         });
@@ -3491,13 +3688,13 @@ impl ConfigApp {
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.scheduler.clock_tower,
-                            "Clock Tower Boost (auto-tap jika tersedia)",
+                            xbemod_common::tr("village.bb_clock_tower"),
                         );
                         ui.add_space(4.0);
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.village.builder_base_attack,
-                            "Builder Base Attack (2-Star + Surrender)",
+                            xbemod_common::tr("village.bb_attack"),
                         );
                         ui.add_space(4.0);
                         ui.add_enabled_ui(s.config.village.builder_base_attack, |ui| {
@@ -3505,7 +3702,7 @@ impl ConfigApp {
                                 widgets::toggle_switch(
                                     ui,
                                     &mut s.config.village.builder_base_attack_only_star_bonus,
-                                    "Only attack if Star Bonus is available",
+                                    xbemod_common::tr("village.bb_attack_star_bonus"),
                                 );
                             });
                         });
@@ -3516,7 +3713,7 @@ impl ConfigApp {
                             .spacing([14.0, 8.0])
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("BB Visit Interval (single-account)")
+                                    RichText::new(xbemod_common::tr("village.bb_visit_interval"))
                                         .color(TEXT_SECONDARY),
                                 );
                                 ui.horizontal(|ui| {
@@ -3528,7 +3725,7 @@ impl ConfigApp {
                                         .suffix(" s"),
                                     );
                                     ui.label(
-                                        RichText::new("(Multi-account: otomatis 1x per cycle)")
+                                        RichText::new(xbemod_common::tr("village.bb_visit_multi_hint"))
                                             .size(11.5)
                                             .color(TEXT_MUTED),
                                     );
@@ -3536,7 +3733,8 @@ impl ConfigApp {
                                 ui.end_row();
 
                                 ui.label(
-                                    RichText::new("Clock Tower Interval").color(TEXT_SECONDARY),
+                                    RichText::new(xbemod_common::tr("village.bb_clock_interval"))
+                                        .color(TEXT_SECONDARY),
                                 );
                                 ui.add(
                                     egui::DragValue::new(
@@ -5707,15 +5905,19 @@ impl ConfigApp {
             .inner_margin(Margin::symmetric(14.0, 10.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Level:").size(12.5).color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("logs.level"))
+                            .size(12.5)
+                            .color(TEXT_MUTED),
+                    );
                     let all_on = self.log_show_info && self.log_show_warn && self.log_show_error;
                     let none_on = !self.log_show_info && !self.log_show_warn && !self.log_show_error;
-                    if widgets::subtab_pill(ui, "", "All", all_on).clicked() {
+                    if widgets::subtab_pill(ui, "", xbemod_common::tr("common.all"), all_on).clicked() {
                         self.log_show_info = true;
                         self.log_show_warn = true;
                         self.log_show_error = true;
                     }
-                    if widgets::subtab_pill(ui, "", "None", none_on).clicked() {
+                    if widgets::subtab_pill(ui, "", xbemod_common::tr("common.none"), none_on).clicked() {
                         self.log_show_info = false;
                         self.log_show_warn = false;
                         self.log_show_error = false;
@@ -5730,10 +5932,17 @@ impl ConfigApp {
                         self.log_show_error = !self.log_show_error;
                     }
                     ui.separator();
-                    if widgets::subtab_pill(ui, "", "Wrap", self.log_wrap).clicked() {
+                    if widgets::subtab_pill(ui, "", xbemod_common::tr("logs.wrap"), self.log_wrap).clicked() {
                         self.log_wrap = !self.log_wrap;
                     }
-                    if widgets::subtab_pill(ui, "", "Auto-scroll", self.log_auto_scroll).clicked() {
+                    if widgets::subtab_pill(
+                        ui,
+                        "",
+                        xbemod_common::tr("logs.auto_scroll"),
+                        self.log_auto_scroll,
+                    )
+                    .clicked()
+                    {
                         self.log_auto_scroll = !self.log_auto_scroll;
                         if self.log_auto_scroll {
                             self.last_log_seq = u64::MAX;
@@ -5744,17 +5953,27 @@ impl ConfigApp {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.log_filter)
                             .desired_width(180.0)
-                            .hint_text("Search logs..."),
+                            .hint_text(xbemod_common::tr("logs.search_hint")),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .button(RichText::new(format!("{}  Clear", icons::TRASH)).color(DANGER))
+                            .button(
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icons::TRASH,
+                                    xbemod_common::tr("common.clear")
+                                ))
+                                .color(DANGER),
+                            )
                             .clicked()
                         {
                             self.log_buffer.lock().unwrap().clear();
                             self.last_log_max_offset = 0.0;
                         }
-                        if ui.button(format!("{}  Copy All", icons::COPY)).clicked() {
+                        if ui
+                            .button(format!("{}  {}", icons::COPY, xbemod_common::tr("logs.copy_all")))
+                            .clicked()
+                        {
                             let text = self.filtered_log_lines().join("\n");
                             ui.ctx().output_mut(|o| o.copied_text = text);
                         }
@@ -5877,7 +6096,7 @@ impl ConfigApp {
                         }
                         if shown == 0 {
                             ui.label(
-                                RichText::new("No matching log entries.")
+                                RichText::new(xbemod_common::tr("logs.empty"))
                                     .italics()
                                     .color(TEXT_MUTED),
                             );
@@ -5971,7 +6190,7 @@ impl ConfigApp {
             if !custom.is_empty() && std::path::Path::new(custom).exists() {
                 PathBuf::from(custom)
             } else {
-                let msg = "ADB executable tidak ditemukan - cek General -> Install Dir / ADB Path.".to_string();
+                let msg = xbemod_common::tr("settings.adb.no_adb").to_string();
                 self.add_log("ERROR", &msg);
                 self.adb_shell_status = msg;
                 return;
@@ -6043,24 +6262,30 @@ impl ConfigApp {
         #[cfg(not(windows))]
         let spawn_res: std::io::Result<std::process::Child> = Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "Open ADB Shell hanya didukung di Windows",
+            xbemod_common::tr("settings.adb.windows_only"),
         ));
 
         match spawn_res {
             Ok(_) => {
                 let msg = if serial.is_empty() {
-                    format!(
-                        "ADB console dibuka (serial belum terdeteksi - menjalankan adb devices di port {}).",
-                        port
+                    xbemod_common::tr_fmt(
+                        "settings.adb.console_no_serial",
+                        &[("port", &port.to_string())],
                     )
                 } else {
-                    format!("ADB shell dibuka untuk {} (port {}).", serial, port)
+                    xbemod_common::tr_fmt(
+                        "settings.adb.shell_opened",
+                        &[("serial", &serial), ("port", &port.to_string())],
+                    )
                 };
                 self.add_log("INFO", &msg);
                 self.adb_shell_status = msg;
             }
             Err(e) => {
-                let msg = format!("Gagal membuka ADB shell: {}", e);
+                let msg = xbemod_common::tr_fmt(
+                    "settings.adb.shell_open_err",
+                    &[("err", &e.to_string())],
+                );
                 self.add_log("ERROR", &msg);
                 self.adb_shell_status = msg;
             }
@@ -6070,13 +6295,16 @@ impl ConfigApp {
     pub(crate) fn open_prefs_folder(&mut self) {
         let dir_str = self.prefs_dir_input.trim();
         if dir_str.is_empty() {
-            self.prefs_status = "Path folder shared_prefs masih kosong.".to_string();
+            self.prefs_status = xbemod_common::tr("status.prefs_empty").to_string();
             self.prefs_status_err = true;
             return;
         }
         let path = PathBuf::from(dir_str);
         if let Err(e) = std::fs::create_dir_all(&path) {
-            self.prefs_status = format!("Gagal buat folder: {}", e);
+            self.prefs_status = xbemod_common::tr_fmt(
+                "status.prefs_mkdir_err",
+                &[("err", &e.to_string())],
+            );
             self.prefs_status_err = true;
             return;
         }
@@ -6092,17 +6320,17 @@ impl ConfigApp {
         }
         let dir_str = self.prefs_dir_input.trim().to_string();
         if dir_str.is_empty() {
-            self.prefs_status = "Path folder shared_prefs tidak boleh kosong.".to_string();
+            self.prefs_status = xbemod_common::tr("status.prefs_empty").to_string();
             self.prefs_status_err = true;
             return;
         }
         let Some(paths) = self.emu_paths() else {
-            self.prefs_status = "MuMu / ADB path tidak terdeteksi — cek Settings -> General.".to_string();
+            self.prefs_status = xbemod_common::tr("status.prefs_no_emu").to_string();
             self.prefs_status_err = true;
             return;
         };
         let Some(idx) = self.emu_index() else {
-            self.prefs_status = "Instance index MuMu tidak valid.".to_string();
+            self.prefs_status = xbemod_common::tr("status.prefs_invalid_idx").to_string();
             self.prefs_status_err = true;
             return;
         };
@@ -6115,9 +6343,9 @@ impl ConfigApp {
         self.prefs_pending = true;
         self.prefs_status_err = false;
         self.prefs_status = if is_push {
-            format!("Pushing shared_prefs ke instance #{}...", idx)
+            xbemod_common::tr_fmt("status.prefs_pushing", &[("idx", &idx.to_string())])
         } else {
-            format!("Pulling shared_prefs dari instance #{}...", idx)
+            xbemod_common::tr_fmt("status.prefs_pulling", &[("idx", &idx.to_string())])
         };
 
         std::thread::spawn(move || {
@@ -6132,10 +6360,7 @@ impl ConfigApp {
                 let serial = xbemod_emulator::detect::get_adb_serial(&paths, idx)
                     .await
                     .ok_or_else(|| {
-                        format!(
-                            "Instance MuMu #{} belum running atau ADB serial tidak terbaca.",
-                            idx
-                        )
+                        xbemod_common::tr_fmt("status.prefs_no_serial", &[("idx", &idx.to_string())])
                     })?;
                 if is_push {
                     let count = xbemod_emulator::push_shared_prefs(
@@ -6147,12 +6372,19 @@ impl ConfigApp {
                     )
                     .await
                     .map_err(|e| e.to_string())?;
-                    Ok(format!(
-                        "Berhasil push {} file XML ke instance #{} ({}){}.",
-                        count,
-                        idx,
-                        serial,
-                        if relaunch { " & launch game" } else { "" }
+                    let suffix = if relaunch {
+                        xbemod_common::tr("status.prefs_push_relaunch")
+                    } else {
+                        ""
+                    };
+                    Ok(xbemod_common::tr_fmt(
+                        "status.prefs_push_ok",
+                        &[
+                            ("count", &count.to_string()),
+                            ("idx", &idx.to_string()),
+                            ("serial", &serial),
+                            ("suffix", suffix),
+                        ],
                     ))
                 } else {
                     let count = xbemod_emulator::pull_shared_prefs(
@@ -6163,12 +6395,14 @@ impl ConfigApp {
                     )
                     .await
                     .map_err(|e| e.to_string())?;
-                    Ok(format!(
-                        "Berhasil pull {} file XML dari instance #{} ({}) ke {}",
-                        count,
-                        idx,
-                        serial,
-                        dir.display()
+                    Ok(xbemod_common::tr_fmt(
+                        "status.prefs_pull_ok",
+                        &[
+                            ("count", &count.to_string()),
+                            ("idx", &idx.to_string()),
+                            ("serial", &serial),
+                            ("dir", &dir.display().to_string()),
+                        ],
                     ))
                 }
             });
@@ -6199,11 +6433,11 @@ impl ConfigApp {
 
     fn toggle_emulator_visibility(&mut self) {
         let Some(paths) = self.emu_paths() else {
-            self.emu.status = "Cannot detect MuMu paths.".to_string();
+            self.emu.status = xbemod_common::tr("status.emu_no_paths").to_string();
             return;
         };
         let Some(idx) = self.emu_index() else {
-            self.emu.status = "Invalid instance index.".to_string();
+            self.emu.status = xbemod_common::tr("status.emu_invalid_idx").to_string();
             return;
         };
         let target_visible = self.emu_hidden;
@@ -6214,15 +6448,15 @@ impl ConfigApp {
             Ok(()) => {
                 self.emu_hidden = !target_visible;
                 let msg = if self.emu_hidden {
-                    format!("Instance {} window hidden.", idx)
+                    xbemod_common::tr_fmt("status.emu_hidden", &[("idx", &idx.to_string())])
                 } else {
-                    format!("Instance {} window shown.", idx)
+                    xbemod_common::tr_fmt("status.emu_shown", &[("idx", &idx.to_string())])
                 };
                 self.add_log("INFO", &msg);
                 self.emu.status = msg;
             }
             Err(e) => {
-                let msg = format!("Window visibility error: {}", e);
+                let msg = xbemod_common::tr_fmt("status.emu_vis_err", &[("err", &e.to_string())]);
                 self.add_log("ERROR", &msg);
                 self.emu.status = msg;
             }
@@ -6250,20 +6484,23 @@ impl ConfigApp {
                         self.idle_adb_serial = serial;
                         self.idle_preview_rgba = Some((w, h, rgba));
                         self.preview_dirty = true;
-                        self.emu.status = "Preview snapshot updated.".to_string();
+                        self.emu.status = xbemod_common::tr("status.preview_updated").to_string();
                     }
                     Ok((_, None)) => {
-                        self.emu.status = "Snapshot captured but preview was empty.".to_string();
+                        self.emu.status = xbemod_common::tr("status.preview_empty").to_string();
                     }
                     Err(e) => {
                         self.cached_vision_session = None;
-                        self.emu.status = format!("Snapshot error: {} (pastikan MuMu ready)", e);
+                        self.emu.status = xbemod_common::tr_fmt(
+                            "status.preview_err_ready",
+                            &[("err", &e.to_string())],
+                        );
                     }
                 }
             }
             Err(e) => {
                 self.cached_vision_session = None;
-                self.emu.status = format!("Snapshot error: {}", e);
+                self.emu.status = xbemod_common::tr_fmt("status.preview_err", &[("err", &e.to_string())]);
             }
         }
     }
@@ -6515,7 +6752,7 @@ impl ConfigApp {
         let profile = match self.build_runtime_profile() {
             Ok(p) => p,
             Err(e) => {
-                let msg = format!("Cannot start bot: {}", e);
+                let msg = xbemod_common::tr_fmt("status.cannot_start_bot", &[("err", &e.to_string())]);
                 self.add_log("ERROR", &msg);
                 self.set_config_status(msg, true);
                 return;
@@ -6529,21 +6766,24 @@ impl ConfigApp {
         ) {
             Ok(Some(lock)) => lock,
             Ok(None) => {
-                let msg = format!(
-                    "Emulator {} instance {} sedang dijalankan oleh instance/profile lain! Ganti Instance di tab Emulator terlebih dahulu.",
-                    sess_cfg.emulator, sess_cfg.instance
+                let msg = xbemod_common::tr_fmt(
+                    "status.emulator_in_use_msg",
+                    &[
+                        ("emulator", &sess_cfg.emulator),
+                        ("instance", &sess_cfg.instance),
+                    ],
                 );
                 self.add_log("ERROR", &msg);
                 self.set_config_status(msg.clone(), true);
                 self.lock_alert_modal = Some(LockAlertModal {
-                    title: "Emulator Sedang Dipakai".to_string(),
+                    title: xbemod_common::tr("status.emulator_in_use_title").to_string(),
                     message: msg,
                     show_open_emulator_btn: true,
                 });
                 return;
             }
             Err(e) => {
-                let msg = format!("Gagal mengunci emulator lock: {}", e);
+                let msg = xbemod_common::tr_fmt("status.emulator_lock_err", &[("err", &e.to_string())]);
                 self.add_log("ERROR", &msg);
                 self.set_config_status(msg, true);
                 return;
@@ -6564,8 +6804,9 @@ impl ConfigApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.emu.rx = Some(rx);
         self.emu.pending = true;
-        self.emu.status = "Starting bot...".to_string();
-        self.set_config_status("Starting bot...", false);
+        let starting_msg = xbemod_common::tr("status.starting_bot");
+        self.emu.status = starting_msg.to_string();
+        self.set_config_status(starting_msg, false);
         self.running = true;
         self.stopping = false;
 
@@ -6644,8 +6885,8 @@ impl ConfigApp {
         }
         self.stopping = true;
         self.paused = false;
-        self.emu.status = "Stopping bot...".to_string();
-        self.set_config_status("Bot is Stopping...", false);
+        self.emu.status = xbemod_common::tr("status.stopping_bot").to_string();
+        self.set_config_status(xbemod_common::tr("header.status_stopping"), false);
         self.add_log("INFO", "Stop requested (waiting for active step to exit)...");
     }
 
@@ -6658,7 +6899,7 @@ impl ConfigApp {
 
     fn emu_detect(&mut self, paths: &MuMuPaths) {
         let Some(idx) = self.emu_index() else {
-            self.emu.status = "Invalid instance index.".to_string();
+            self.emu.status = xbemod_common::tr("status.emu_invalid_idx").to_string();
             return;
         };
         match self.rt.block_on(detect_settings(paths, idx)) {
@@ -6676,14 +6917,17 @@ impl ConfigApp {
                 } else {
                     None
                 };
-                self.emu.status = format!(
-                    "Detected settings for instance {} (state {:?}).",
-                    idx, s.state
+                self.emu.status = xbemod_common::tr_fmt(
+                    "status.emu_detected",
+                    &[
+                        ("idx", &idx.to_string()),
+                        ("state", &format!("{:?}", s.state)),
+                    ],
                 );
                 self.emu.detected = Some(s);
             }
             Err(e) => {
-                self.emu.status = format!("Detect error: {}", e);
+                self.emu.status = xbemod_common::tr_fmt("status.emu_detect_err", &[("err", &e.to_string())]);
             }
         }
     }
@@ -6701,13 +6945,13 @@ impl ConfigApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.notify_test_pending = true;
         self.notify_test_err = false;
-        self.notify_test_status = "Mengirim pesan test...".to_string();
+        self.notify_test_status = xbemod_common::tr("settings.notify.sending_test").to_string();
         self.notify_test_rx = Some(rx);
         std::thread::Builder::new()
             .name("discord-test".to_string())
             .spawn(move || {
                 let res = xbemod_core::notify::send_test_discord(&cfg, &ctx)
-                    .map(|_| "Test Discord terkirim!".to_string())
+                    .map(|_| xbemod_common::tr("settings.notify.test_sent").to_string())
                     .map_err(|e| format!("{e}"));
                 let _ = tx.send(res);
             })
@@ -6809,7 +7053,9 @@ impl ConfigApp {
                         self.emu.status = step.to_string();
                         if self.running {
                             if step == "Bot running." {
-                                self.set_config_status("Bot is Running", false);
+                                let running_lbl = xbemod_common::tr("header.status_running");
+                                self.emu.status = running_lbl.to_string();
+                                self.set_config_status(running_lbl, false);
                                 self.sync_emulator_visibility();
                             } else {
                                 self.set_config_status(step, false);
@@ -6889,16 +7135,21 @@ impl ConfigApp {
                             self.bot_telemetry = None;
                             self.preview_seq = 0;
                         }
+                        let display_msg = if msg == "Bot stopped." {
+                            xbemod_common::tr("status.bot_stopped").to_string()
+                        } else {
+                            msg.clone()
+                        };
                         if msg.starts_with("Error") {
                             self.add_log("ERROR", &msg);
                             self.set_config_status(msg.clone(), true);
                         } else {
                             self.add_log("INFO", &msg);
                             if msg == "Bot stopped." {
-                                self.set_config_status("Bot stopped.", false);
+                                self.set_config_status(display_msg.clone(), false);
                             }
                         }
-                        self.emu.status = msg;
+                        self.emu.status = display_msg;
                         self.emu.pending = false;
                         keep = false;
                         break;
@@ -6934,7 +7185,7 @@ impl ConfigApp {
                     self.bot_control = None;
                     self.bot_telemetry = None;
                     self.preview_seq = 0;
-                    self.emu.status = "Background task ended unexpectedly.".to_string();
+                    self.emu.status = xbemod_common::tr("status.bg_ended").to_string();
                     self.emu.pending = false;
                     keep = false;
                     break;
@@ -6949,16 +7200,15 @@ impl ConfigApp {
     pub(crate) fn emulator_tab(&mut self, ui: &mut egui::Ui) {
         let Some(paths) = self.emu_paths() else {
             ui.label(
-                RichText::new(
-                    "Cannot detect MuMu paths - check General -> Install Dir / ADB Path.",
-                )
-                .color(WARNING),
+                RichText::new(xbemod_common::tr("emulator.no_paths")).color(WARNING),
             );
             return;
         };
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Instance:").color(TEXT_SECONDARY));
+            ui.label(
+                RichText::new(xbemod_common::tr("emulator.instance")).color(TEXT_SECONDARY),
+            );
             let resp = ui.add_enabled(
                 !self.running,
                 egui::TextEdit::singleline(&mut self.emu.instance).desired_width(70.0),
@@ -6967,7 +7217,11 @@ impl ConfigApp {
                 self.sync_instance_to_config();
             }
             if ui
-                .button(format!("{}  Detect / Refresh", icons::ARROWS_CLOCKWISE))
+                .button(format!(
+                    "{}  {}",
+                    icons::ARROWS_CLOCKWISE,
+                    xbemod_common::tr("emulator.detect_refresh")
+                ))
                 .clicked()
             {
                 self.emu_detect(&paths);
@@ -6988,10 +7242,18 @@ impl ConfigApp {
                         .show(ui, |ui| {
                             widgets::kv_row(
                                 ui,
-                                "Name",
-                                if s.name.is_empty() { "<unknown>" } else { &s.name },
+                                xbemod_common::tr("emulator.row_name"),
+                                if s.name.is_empty() {
+                                    xbemod_common::tr("emulator.unknown")
+                                } else {
+                                    &s.name
+                                },
                             );
-                            ui.label(RichText::new("State").size(12.5).color(TEXT_MUTED));
+                            ui.label(
+                                RichText::new(xbemod_common::tr("emulator.row_state"))
+                                    .size(12.5)
+                                    .color(TEXT_MUTED),
+                            );
                             let st_color = match s.state {
                                 xbemod_emulator::EmulatorState::Running => SUCCESS,
                                 xbemod_emulator::EmulatorState::Stopped => TEXT_MUTED,
@@ -6999,39 +7261,53 @@ impl ConfigApp {
                             };
                             widgets::status_badge(ui, &format!("{:?}", s.state), st_color);
                             ui.end_row();
-                            widgets::kv_row(ui, "Version", &s.version);
+                            widgets::kv_row(ui, xbemod_common::tr("emulator.row_version"), &s.version);
                             widgets::kv_row(
                                 ui,
-                                "Renderer",
+                                xbemod_common::tr("emulator.row_renderer"),
                                 &format!("{:?} ({})", s.renderer, s.renderer.as_str()),
                             );
                             widgets::kv_row(
                                 ui,
-                                "Resolution",
-                                &format!(
-                                    "{}x{} @ {} dpi (mode: {})",
-                                    s.resolution_width,
-                                    s.resolution_height,
-                                    s.resolution_dpi,
-                                    s.resolution_mode
+                                xbemod_common::tr("emulator.row_resolution"),
+                                &xbemod_common::tr_fmt(
+                                    "emulator.res_fmt",
+                                    &[
+                                        ("w", &s.resolution_width.to_string()),
+                                        ("h", &s.resolution_height.to_string()),
+                                        ("dpi", &s.resolution_dpi.to_string()),
+                                        ("mode", &s.resolution_mode.to_string()),
+                                    ],
                                 ),
                             );
                             let win_text = match self.emu.window {
-                                Some((x, y, w, h)) => format!("pos ({},{}) size {}x{}", x, y, w, h),
-                                None => "<not available>".to_string(),
+                                Some((x, y, w, h)) => xbemod_common::tr_fmt(
+                                    "emulator.win_fmt",
+                                    &[
+                                        ("x", &x.to_string()),
+                                        ("y", &y.to_string()),
+                                        ("w", &w.to_string()),
+                                        ("h", &h.to_string()),
+                                    ],
+                                ),
+                                None => xbemod_common::tr("emulator.not_available").to_string(),
                             };
-                            widgets::kv_row(ui, "Window", &win_text);
+                            widgets::kv_row(ui, xbemod_common::tr("emulator.row_window"), &win_text);
                             let shared_text = s
                                 .shared_folder
                                 .as_ref()
                                 .map(|p| p.display().to_string())
-                                .unwrap_or_else(|| "<none>".into());
-                            widgets::kv_row(ui, "Shared Folder", &shared_text);
+                                .unwrap_or_else(|| xbemod_common::tr("emulator.none_angle").into());
                             widgets::kv_row(
                                 ui,
-                                "ADB Serial",
+                                xbemod_common::tr("emulator.row_shared_folder"),
+                                &shared_text,
+                            );
+                            widgets::kv_row(
+                                ui,
+                                xbemod_common::tr("emulator.row_adb_serial"),
                                 if s.adb_serial.is_empty() {
-                                    "<not running>"
+                                    xbemod_common::tr("emulator.not_running")
                                 } else {
                                     &s.adb_serial
                                 },
@@ -7049,25 +7325,44 @@ impl ConfigApp {
             .num_columns(2)
             .spacing([16.0, 10.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("Resolution").color(TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(xbemod_common::tr("emulator.lbl_resolution"))
+                        .color(TEXT_SECONDARY),
+                );
                 ui.horizontal(|ui| {
                     ui.add(egui::DragValue::new(&mut self.emu.res_w).prefix("W: "));
                     ui.add(egui::DragValue::new(&mut self.emu.res_h).prefix("H: "));
                     ui.add(egui::DragValue::new(&mut self.emu.res_dpi).prefix("DPI: "));
-                    if ui.button(format!("{}  Apply", icons::CHECK)).clicked() {
+                    if ui
+                        .button(format!("{}  {}", icons::CHECK, xbemod_common::tr("emulator.apply")))
+                        .clicked()
+                    {
                         if let Some(idx) = self.emu_index() {
                             let (w, h, d) = (self.emu.res_w, self.emu.res_h, self.emu.res_dpi);
                             self.emu.status =
                                 match self.rt.block_on(set_resolution(&paths, idx, w, h, d)) {
-                                    Ok(()) => format!("Resolution set to {}x{} @ {} dpi.", w, h, d),
-                                    Err(e) => format!("Error: {}", e),
+                                    Ok(()) => xbemod_common::tr_fmt(
+                                        "emulator.status_res_set",
+                                        &[
+                                            ("w", &w.to_string()),
+                                            ("h", &h.to_string()),
+                                            ("dpi", &d.to_string()),
+                                        ],
+                                    ),
+                                    Err(e) => xbemod_common::tr_fmt(
+                                        "emulator.status_err",
+                                        &[("err", &e.to_string())],
+                                    ),
                                 };
                         }
                     }
                 });
                 ui.end_row();
 
-                ui.label(RichText::new("Renderer").color(TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(xbemod_common::tr("emulator.lbl_renderer"))
+                        .color(TEXT_SECONDARY),
+                );
                 ui.horizontal(|ui| {
                     egui::ComboBox::new("emu_renderer", "")
                         .selected_text(&self.emu.renderer)
@@ -7083,7 +7378,10 @@ impl ConfigApp {
                                 "DirectX (dx)",
                             );
                         });
-                    if ui.button(format!("{}  Apply", icons::CHECK)).clicked() {
+                    if ui
+                        .button(format!("{}  {}", icons::CHECK, xbemod_common::tr("emulator.apply")))
+                        .clicked()
+                    {
                         if let Some(idx) = self.emu_index() {
                             let mode = if self.emu.renderer == "dx" {
                                 RendererMode::Dx
@@ -7092,61 +7390,93 @@ impl ConfigApp {
                             };
                             self.emu.status = match self.rt.block_on(set_renderer(&paths, idx, mode))
                             {
-                                Ok(()) => format!("Renderer set to {}.", mode.as_str()),
-                                Err(e) => format!("Error: {}", e),
+                                Ok(()) => xbemod_common::tr_fmt(
+                                    "emulator.status_renderer_set",
+                                    &[("mode", mode.as_str())],
+                                ),
+                                Err(e) => xbemod_common::tr_fmt(
+                                    "emulator.status_err",
+                                    &[("err", &e.to_string())],
+                                ),
                             };
                         }
                     }
                 });
                 ui.end_row();
 
-                ui.label(RichText::new("Density").color(TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(xbemod_common::tr("emulator.lbl_density")).color(TEXT_SECONDARY),
+                );
                 ui.horizontal(|ui| {
                     ui.add(egui::DragValue::new(&mut self.emu.density).prefix("DPI: "));
-                    if ui.button(format!("{}  Apply", icons::CHECK)).clicked() {
+                    if ui
+                        .button(format!("{}  {}", icons::CHECK, xbemod_common::tr("emulator.apply")))
+                        .clicked()
+                    {
                         if let Some(idx) = self.emu_index() {
                             let d = self.emu.density;
                             self.emu.status = match self
                                 .rt
                                 .block_on(xbemod_emulator::set_density(&paths, idx, d))
                             {
-                                Ok(()) => format!("Density set to {} dpi.", d),
-                                Err(e) => format!("Error: {}", e),
+                                Ok(()) => xbemod_common::tr_fmt(
+                                    "emulator.status_density_set",
+                                    &[("dpi", &d.to_string())],
+                                ),
+                                Err(e) => xbemod_common::tr_fmt(
+                                    "emulator.status_err",
+                                    &[("err", &e.to_string())],
+                                ),
                             };
                         }
                     }
                 });
                 ui.end_row();
 
-                ui.label(RichText::new("Instance Name").color(TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(xbemod_common::tr("emulator.lbl_instance_name"))
+                        .color(TEXT_SECONDARY),
+                );
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.emu.new_name)
                             .desired_width(180.0)
-                            .hint_text("New instance name"),
+                            .hint_text(xbemod_common::tr("emulator.new_name_hint")),
                     );
-                    if ui.button("Rename").clicked() {
+                    if ui.button(xbemod_common::tr("emulator.rename")).clicked() {
                         if let Some(idx) = self.emu_index() {
                             let name = self.emu.new_name.clone();
                             self.emu.status = match self
                                 .rt
                                 .block_on(xbemod_emulator::rename_instance(&paths, idx, &name))
                             {
-                                Ok(()) => format!("Renamed to '{}'.", name),
-                                Err(e) => format!("Error: {}", e),
+                                Ok(()) => xbemod_common::tr_fmt(
+                                    "emulator.status_renamed",
+                                    &[("name", &name)],
+                                ),
+                                Err(e) => xbemod_common::tr_fmt(
+                                    "emulator.status_err",
+                                    &[("err", &e.to_string())],
+                                ),
                             };
                         }
                     }
                 });
                 ui.end_row();
 
-                ui.label(RichText::new("Window Rect").color(TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(xbemod_common::tr("emulator.lbl_window_rect"))
+                        .color(TEXT_SECONDARY),
+                );
                 ui.horizontal(|ui| {
                     ui.add(egui::DragValue::new(&mut self.emu.win_x).prefix("X: "));
                     ui.add(egui::DragValue::new(&mut self.emu.win_y).prefix("Y: "));
                     ui.add(egui::DragValue::new(&mut self.emu.win_w).prefix("W: "));
                     ui.add(egui::DragValue::new(&mut self.emu.win_h).prefix("H: "));
-                    if ui.button(format!("{}  Apply", icons::CHECK)).clicked() {
+                    if ui
+                        .button(format!("{}  {}", icons::CHECK, xbemod_common::tr("emulator.apply")))
+                        .clicked()
+                    {
                         if let Some(idx) = self.emu_index() {
                             let (x, y, w, h) = (
                                 self.emu.win_x,
@@ -7156,11 +7486,19 @@ impl ConfigApp {
                             );
                             self.emu.status =
                                 match self.rt.block_on(set_window(&paths, idx, x, y, w, h)) {
-                                    Ok(()) => format!(
-                                        "Window set to pos ({},{}) size {}x{}.",
-                                        x, y, w, h
+                                    Ok(()) => xbemod_common::tr_fmt(
+                                        "emulator.status_window_set",
+                                        &[
+                                            ("x", &x.to_string()),
+                                            ("y", &y.to_string()),
+                                            ("w", &w.to_string()),
+                                            ("h", &h.to_string()),
+                                        ],
                                     ),
-                                    Err(e) => format!("Error: {}", e),
+                                    Err(e) => xbemod_common::tr_fmt(
+                                        "emulator.status_err",
+                                        &[("err", &e.to_string())],
+                                    ),
                                 };
                         }
                     }
@@ -7172,7 +7510,7 @@ impl ConfigApp {
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!self.running, |ui| {
-            if widgets::cta_button(ui, icons::PLAY, "Launch", SUCCESS_SOLID).clicked() {
+            if widgets::cta_button(ui, icons::PLAY, xbemod_common::tr("emulator.btn_launch"), SUCCESS_SOLID).clicked() {
                 if let Some(idx) = self.emu_index() {
                     let auto = self.config.general.auto_launch;
                     let paths2 = paths.clone();
@@ -7181,38 +7519,57 @@ impl ConfigApp {
                         let rt = match tokio::runtime::Runtime::new() {
                             Ok(rt) => rt,
                             Err(e) => {
-                                let _ = tx.send(format!("Error: runtime: {}", e));
+                                let _ = tx.send(xbemod_common::tr_fmt(
+                                    "emulator.status_runtime_err",
+                                    &[("err", &e.to_string())],
+                                ));
                                 return;
                             }
                         };
                         let msg = match rt.block_on(launch_mumu(&paths2, idx, auto)) {
-                            Ok(info) => {
-                                format!("Instance {} launched ({}).", info.index, info.serial)
-                            }
-                            Err(e) => format!("Error: {}", e),
+                            Ok(info) => xbemod_common::tr_fmt(
+                                "emulator.status_launched",
+                                &[
+                                    ("idx", &info.index.to_string()),
+                                    ("serial", &info.serial),
+                                ],
+                            ),
+                            Err(e) => xbemod_common::tr_fmt(
+                                "emulator.status_err",
+                                &[("err", &e.to_string())],
+                            ),
                         };
                         let _ = tx.send(msg);
                     });
                     self.emu.rx = Some(rx);
                     self.emu.pending = true;
-                    self.emu.status =
-                        "Launching instance (this can take a while)...".to_string();
+                    self.emu.status = xbemod_common::tr("emulator.status_launching").to_string();
                 }
             }
-            if widgets::cta_button(ui, icons::STOP, "Stop", DANGER_SOLID).clicked() {
+            if widgets::cta_button(ui, icons::STOP, xbemod_common::tr("emulator.btn_stop"), DANGER_SOLID).clicked() {
                 if let Some(idx) = self.emu_index() {
                     self.emu.status = match self.rt.block_on(stop_instance(&paths, idx)) {
                         Ok(()) => {
                             self.emu_hidden = false;
-                            format!("Instance {} stopped.", idx)
+                            xbemod_common::tr_fmt(
+                                "emulator.status_stopped",
+                                &[("idx", &idx.to_string())],
+                            )
                         }
-                        Err(e) => format!("Error: {}", e),
+                        Err(e) => xbemod_common::tr_fmt(
+                            "emulator.status_err",
+                            &[("err", &e.to_string())],
+                        ),
                     };
                 }
             }
             });
             if ui
-                .button(format!("{}  Read Window", icons::MONITOR))
+                .button(format!(
+                    "{}  {}",
+                    icons::MONITOR,
+                    xbemod_common::tr("emulator.btn_read_window")
+                ))
                 .clicked()
             {
                 if let Some(idx) = self.emu_index() {
@@ -7224,7 +7581,11 @@ impl ConfigApp {
                 }
             }
             if ui
-                .button(format!("{}  Hide Window", icons::EYE_SLASH))
+                .button(format!(
+                    "{}  {}",
+                    icons::EYE_SLASH,
+                    xbemod_common::tr("emulator.btn_hide_window")
+                ))
                 .clicked()
             {
                 if let Some(idx) = self.emu_index() {
@@ -7234,14 +7595,24 @@ impl ConfigApp {
                     {
                         Ok(()) => {
                             self.emu_hidden = true;
-                            format!("Instance {} hidden.", idx)
+                            xbemod_common::tr_fmt(
+                                "emulator.status_hidden",
+                                &[("idx", &idx.to_string())],
+                            )
                         }
-                        Err(e) => format!("Error: {}", e),
+                        Err(e) => xbemod_common::tr_fmt(
+                            "emulator.status_err",
+                            &[("err", &e.to_string())],
+                        ),
                     };
                 }
             }
             if ui
-                .button(format!("{}  Show Window", icons::EYE))
+                .button(format!(
+                    "{}  {}",
+                    icons::EYE,
+                    xbemod_common::tr("emulator.btn_show_window")
+                ))
                 .clicked()
             {
                 if let Some(idx) = self.emu_index() {
@@ -7251,9 +7622,15 @@ impl ConfigApp {
                     {
                         Ok(()) => {
                             self.emu_hidden = false;
-                            format!("Instance {} shown.", idx)
+                            xbemod_common::tr_fmt(
+                                "emulator.status_shown",
+                                &[("idx", &idx.to_string())],
+                            )
                         }
-                        Err(e) => format!("Error: {}", e),
+                        Err(e) => xbemod_common::tr_fmt(
+                            "emulator.status_err",
+                            &[("err", &e.to_string())],
+                        ),
                     };
                 }
             }
@@ -7283,6 +7660,7 @@ mod tests {
             .as_ref()
             .map(|p| p.config.clone())
             .unwrap_or_default();
+        xbemod_common::set_current_language(config.general.language);
         let mut emu = EmulatorTabState::default();
         if let Some(p) = &profile {
             emu.instance = p.config.general.instance.clone();
@@ -7468,28 +7846,35 @@ impl ConfigApp {
                 self,
                 400.0,
                 |s, ui| {
+                    let studio_sub = xbemod_common::tr_fmt(
+                        "about.studio_sub",
+                        &[("version", env!("CARGO_PKG_VERSION"))],
+                    );
                     s.card_with_icon(
                         ui,
                         icons::ROBOT,
-                        "xbeMod Automation Studio",
-                        Some(concat!("Version ", env!("CARGO_PKG_VERSION"), "  |  License: GPL-3.0-or-later")),
+                        xbemod_common::tr("about.studio_title"),
+                        Some(studio_sub.as_str()),
                         |_s, ui| {
                             ui.label(
-                                RichText::new(
-                                    "Fast Rust-based Clash of Clans automation for MuMu Player 12 & BlueStacks 5 (1080x760 @ 160 dpi), built with minitouch injection, ADB memory stream capture, 2D-NMS RegionCache template matching, and symbol OCR."
-                                )
-                                .size(12.5)
-                                .color(TEXT_SECONDARY),
+                                RichText::new(xbemod_common::tr("about.studio_desc"))
+                                    .size(12.5)
+                                    .color(TEXT_SECONDARY),
                             );
                             ui.add_space(10.0);
-                            ui.label(RichText::new("What Works Now").size(13.5).strong().color(SUCCESS));
+                            ui.label(
+                                RichText::new(xbemod_common::tr("about.what_works"))
+                                    .size(13.5)
+                                    .strong()
+                                    .color(SUCCESS),
+                            );
                             ui.add_space(4.0);
                             for (title, desc) in [
-                                ("SmartFarm, CSV & Spells", "Collector/Storage/TH quadrant scoring, tank-first waves, tactical heroes, pre-troop EQ/AD zap, mid-battle Freeze/Rage/Heal/Jump/Poison, 46-49% rescue zap, CSV scripts, and full EBO + ReturnHome loot/bonus OCR."),
-                                ("Auto-Upgrade & Wall Runners", "Buildings, Heroes, Laboratory, Blacksmith (Ore-aware), Pet House, Builder Potion, Builder Apprentice, Goblin Builder guard, plus dedicated 2-pass Wall Upgrade (Main Village & Builder Base) with multi-wall batching and per-account min-cost cache."),
-                                ("Village, Builder Base & Clan Capital", "Auto zoom-out & center across 95 sceneries (94 calibrated), collector harvest, Gembox, Clear Obstacles (Shovel-safe), Daily/Season Challenges, Achievements, Free Magic Items, BB collect/Clock Tower/Master Builder/Star Lab/BB Walls/2-star attack, plus Clan Capital Raid (Super Miner + Frost) & Forge Gold."),
-                                ("Clan & Multi-Account", "Clan Chat Request & Donate, 1-16 Supercell ID rotation with per-account TH persistence & runtime stats, OS multi-instance locks, per-profile Logs/ & window_state.json, and auto-rename MuMu/BS5 instances."),
-                                ("Reliability, GUI & Discord", "Live preview, Attack Report, Accounts Status, Vision Tester, system tray, ADB/minitouch anti-hang timeouts + auto-restart recovery, and Discord webhook alerts."),
+                                (xbemod_common::tr("about.feat1_title"), xbemod_common::tr("about.feat1_desc")),
+                                (xbemod_common::tr("about.feat2_title"), xbemod_common::tr("about.feat2_desc")),
+                                (xbemod_common::tr("about.feat3_title"), xbemod_common::tr("about.feat3_desc")),
+                                (xbemod_common::tr("about.feat4_title"), xbemod_common::tr("about.feat4_desc")),
+                                (xbemod_common::tr("about.feat5_title"), xbemod_common::tr("about.feat5_desc")),
                             ] {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(icons::CHECK_CIRCLE).size(13.0).color(SUCCESS));
@@ -7504,13 +7889,13 @@ impl ConfigApp {
                     s.card_with_icon(
                         ui,
                         icons::ROCKET_LAUNCH,
-                        "Coming Next (Roadmap)",
-                        Some("Planned improvements for upcoming updates"),
+                        xbemod_common::tr("about.roadmap_title"),
+                        Some(xbemod_common::tr("about.roadmap_sub")),
                         |_s, ui| {
                             for item in [
-                                "Village chores: Clan Capital Gold Contribute and Clan Games.",
-                                "Dead Base detection, Book of Heroes automation, Saved Army training, and Request troop editor.",
-                                "Broader SmartFarm/Spells templates (Scattershot, Spell Tower, mid-TH levels) and remaining scenery calibration (AQ).",
+                                xbemod_common::tr("about.road1"),
+                                xbemod_common::tr("about.road2"),
+                                xbemod_common::tr("about.road3"),
                             ] {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new("•").size(13.0).strong().color(ACCENT_HOVER));
@@ -7525,20 +7910,18 @@ impl ConfigApp {
                     s.card_with_icon(
                         ui,
                         icons::HEART,
-                        "Support & Donate",
-                        Some("If xbeMod helps your grind, your support keeps updates coming!"),
+                        xbemod_common::tr("about.support_title"),
+                        Some(xbemod_common::tr("about.support_sub")),
                         |_s, ui| {
                             ui.label(
-                                RichText::new(
-                                    "xbeMod is free and open-source. Donations are completely optional and hugely appreciated."
-                                )
-                                .size(12.5)
-                                .color(TEXT_SECONDARY),
+                                RichText::new(xbemod_common::tr("about.support_desc"))
+                                    .size(12.5)
+                                    .color(TEXT_SECONDARY),
                             );
                             ui.add_space(10.0);
                             ui.horizontal_wrapped(|ui| {
                                 let pay_btn = egui::Button::new(
-                                    RichText::new(format!("{}  Donate via PayPal (International)", icons::GLOBE))
+                                    RichText::new(format!("{}  {}", icons::GLOBE, xbemod_common::tr("about.paypal_btn")))
                                         .size(13.0)
                                         .strong()
                                         .color(egui::Color32::WHITE),
@@ -7549,14 +7932,14 @@ impl ConfigApp {
                                 if ui.add(pay_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     ui.ctx().open_url(egui::OpenUrl::new_tab(PAYPAL_URL));
                                 }
-                                if ui.button(format!("{} Copy", icons::COPY)).clicked() {
+                                if ui.button(format!("{} {}", icons::COPY, xbemod_common::tr("common.copy"))).clicked() {
                                     ui.ctx().copy_text(PAYPAL_URL.to_string());
                                 }
                             });
                             ui.add_space(6.0);
                             ui.horizontal_wrapped(|ui| {
                                 let saw_btn = egui::Button::new(
-                                    RichText::new(format!("{}  Dukung via Saweria (Indonesia)", icons::COFFEE))
+                                    RichText::new(format!("{}  {}", icons::COFFEE, xbemod_common::tr("about.saweria_btn")))
                                         .size(13.0)
                                         .strong()
                                         .color(egui::Color32::WHITE),
@@ -7567,7 +7950,7 @@ impl ConfigApp {
                                 if ui.add(saw_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     ui.ctx().open_url(egui::OpenUrl::new_tab(SAWERIA_URL));
                                 }
-                                if ui.button(format!("{} Copy", icons::COPY)).clicked() {
+                                if ui.button(format!("{} {}", icons::COPY, xbemod_common::tr("common.copy"))).clicked() {
                                     ui.ctx().copy_text(SAWERIA_URL.to_string());
                                 }
                             });
@@ -7575,10 +7958,10 @@ impl ConfigApp {
                             ui.separator();
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
-                                if ui.button(format!("{}  GitHub Repository", icons::GLOBE)).clicked() {
+                                if ui.button(format!("{}  {}", icons::GLOBE, xbemod_common::tr("about.github_repo"))).clicked() {
                                     ui.ctx().open_url(egui::OpenUrl::new_tab(GITHUB_REPO_URL));
                                 }
-                                if ui.button(format!("{}  Report Issue / Changelog", icons::WARNING)).clicked() {
+                                if ui.button(format!("{}  {}", icons::WARNING, xbemod_common::tr("about.report_issue"))).clicked() {
                                     ui.ctx().open_url(egui::OpenUrl::new_tab(GITHUB_ISSUES_URL));
                                 }
                             });
@@ -7588,14 +7971,14 @@ impl ConfigApp {
                     s.card_with_icon(
                         ui,
                         icons::WARNING,
-                        "Known Issues & Quick Fixes",
-                        Some("Check GitHub README/Issues for the latest workarounds"),
+                        xbemod_common::tr("about.issues_title"),
+                        Some(xbemod_common::tr("about.issues_sub")),
                         |_s, ui| {
                             for (issue, fix) in [
-                                ("Display mismatch", "Emulator must run at 1080x760 @ 160 dpi (use the Emulator tab)."),
-                                ("Minitouch / touch stall", "Minitouch is auto-configured for MuMu 12 & BlueStacks 5 (recommended). If gestures stall, run Doctor/restart the emulator instance (LegacyAdb swipes have momentum drift)."),
-                                ("Missing building templates", "Some mid-level mines/storages/defenses are still being added; enable Debug Images to inspect Logs/attack_crops/."),
-                                ("Live bug reports", "Enable Debug Log, reproduce via Vision Tester, and attach Logs/xbemod.log on GitHub Issues."),
+                                (xbemod_common::tr("about.issue1_title"), xbemod_common::tr("about.issue1_desc")),
+                                (xbemod_common::tr("about.issue2_title"), xbemod_common::tr("about.issue2_desc")),
+                                (xbemod_common::tr("about.issue3_title"), xbemod_common::tr("about.issue3_desc")),
+                                (xbemod_common::tr("about.issue4_title"), xbemod_common::tr("about.issue4_desc")),
                             ] {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(issue).size(12.5).strong().color(WARNING));

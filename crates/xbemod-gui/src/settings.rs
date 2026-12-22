@@ -9,26 +9,26 @@ use crate::theme::{DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::widgets;
 
 const KNOWN_LAB_UNITS: &[(&str, &[&str])] = &[
-    ("Elixir Troops", &[
+    ("settings.upgrades.cat_elixir_troops", &[
         "Barbarian", "Archer", "Giant", "Goblin", "Wall Breaker", "Balloon",
         "Wizard", "Healer", "Dragon", "P.E.K.K.A", "Baby Dragon", "Miner",
         "Electro Dragon", "Yeti", "Dragon Rider", "Electro Titan", "Root Rider",
         "Thrower",
     ]),
-    ("Dark Troops", &[
+    ("settings.upgrades.cat_dark_troops", &[
         "Minion", "Hog Rider", "Valkyrie", "Golem", "Witch", "Lava Hound",
         "Bowler", "Ice Golem", "Headhunter", "Apprentice Warden", "Druid", "Furnace",
     ]),
-    ("Elixir Spells", &[
+    ("settings.upgrades.cat_elixir_spells", &[
         "Lightning Spell", "Healing Spell", "Rage Spell", "Jump Spell",
         "Freeze Spell", "Clone Spell", "Invisibility Spell", "Recall Spell",
         "Revive Spell",
     ]),
-    ("Dark Spells", &[
+    ("settings.upgrades.cat_dark_spells", &[
         "Poison Spell", "Earthquake Spell", "Haste Spell", "Skeleton Spell",
         "Bat Spell", "Overgrowth Spell", "Ice Block Spell", "Angry Spell",
     ]),
-    ("Siege Machines", &[
+    ("settings.upgrades.cat_siege_machines", &[
         "Wall Wrecker", "Battle Blimp", "Stone Slammer", "Siege Barracks",
         "Log Launcher", "Flame Flinger", "Battle Drill", "Troop Launcher",
     ]),
@@ -71,7 +71,7 @@ const KNOWN_PETS: &[&str] = &[
 ];
 
 const KNOWN_UPGRADE_BUILDINGS: &[(&str, &[&str])] = &[
-    ("Town Hall & Core", &[
+    ("settings.upgrades.cat_th_core", &[
         "Town Hall",
         "Clan Castle",
         "Laboratory",
@@ -85,7 +85,7 @@ const KNOWN_UPGRADE_BUILDINGS: &[(&str, &[&str])] = &[
         "Pet House",
         "Hero Hall",
     ]),
-    ("Resources & Storage", &[
+    ("settings.upgrades.cat_resources_storage", &[
         "Gold Mine",
         "Elixir Collector",
         "Dark Elixir Drill",
@@ -93,7 +93,7 @@ const KNOWN_UPGRADE_BUILDINGS: &[(&str, &[&str])] = &[
         "Elixir Storage",
         "Dark Elixir Storage",
     ]),
-    ("Defenses", &[
+    ("settings.upgrades.cat_defenses", &[
         "Cannon",
         "Archer Tower",
         "Mortar",
@@ -116,7 +116,7 @@ const KNOWN_UPGRADE_BUILDINGS: &[(&str, &[&str])] = &[
         "Revenge Tower",
         "Super Wizard Tower",
     ]),
-    ("Traps", &[
+    ("settings.upgrades.cat_traps", &[
         "Bomb",
         "Spring Trap",
         "Giant Bomb",
@@ -132,9 +132,13 @@ impl ConfigApp {
     fn lock_notice_if_running(&self, ui: &mut egui::Ui) {
         if self.running {
             ui.horizontal(|ui| {
-                crate::widgets::status_badge(ui, "LOCKED", crate::theme::WARNING);
+                crate::widgets::status_badge(
+                    ui,
+                    xbemod_common::tr("settings.upgrades.locked_badge"),
+                    crate::theme::WARNING,
+                );
                 ui.label(
-                    RichText::new("Bot is running — stop the bot to edit configuration.")
+                    RichText::new(xbemod_common::tr("settings.upgrades.locked_notice"))
                         .size(12.0)
                         .color(TEXT_MUTED),
                 );
@@ -171,13 +175,13 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SLIDERS,
-            "Auto-Upgrade & Mode",
-            Some("Core auto-upgrade, heroes, ignored buildings & resource filter"),
+            xbemod_common::tr("settings.upgrades.core_title"),
+            Some(xbemod_common::tr("settings.upgrades.core_sub")),
             |s, ui| {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.enabled,
-                    "Enable Auto-Upgrade",
+                    xbemod_common::tr("settings.upgrades.enable_auto_upgrade"),
                 );
                 ui.add_space(8.0);
 
@@ -185,11 +189,14 @@ impl ConfigApp {
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Upgrade Mode").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.upgrades.upgrade_mode"))
+                                .color(TEXT_SECONDARY),
+                        );
                         let mode_label = if s.config.upgrade.chk_rush_th {
-                            "Rush TH (Offense & Heroes)"
+                            xbemod_common::tr("settings.upgrades.mode_rush_th")
                         } else {
-                            "Priority (Balanced)"
+                            xbemod_common::tr("settings.upgrades.mode_priority")
                         };
                         egui::ComboBox::new("upgrade_mode", "")
                             .selected_text(mode_label)
@@ -197,44 +204,50 @@ impl ConfigApp {
                                 ui.selectable_value(
                                     &mut s.config.upgrade.chk_rush_th,
                                     false,
-                                    "Priority (Balanced)",
+                                    xbemod_common::tr("settings.upgrades.mode_priority"),
                                 );
                                 ui.selectable_value(
                                     &mut s.config.upgrade.chk_rush_th,
                                     true,
-                                    "Rush TH (Offense & Heroes)",
+                                    xbemod_common::tr("settings.upgrades.mode_rush_th"),
                                 );
                             });
                         ui.end_row();
 
-                        ui.label(RichText::new("TH Level").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.upgrades.th_level"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(&mut s.config.upgrade.town_hall_level)
                                     .range(0..=18)
                                     .prefix("TH "),
                             )
-                            .on_hover_text("Terisi otomatis saat start via template TH_5..18 (nilai manual jadi fallback jika template belum ada).");
+                            .on_hover_text(xbemod_common::tr("settings.upgrades.th_level_hint"));
                             ui.label(
-                                RichText::new("(Auto-detect / fallback)")
+                                RichText::new(xbemod_common::tr("settings.upgrades.th_auto_fallback"))
                                     .small()
                                     .color(TEXT_MUTED),
                             );
                         });
                         ui.end_row();
 
-                        ui.label(RichText::new("Stay at TH").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.upgrades.stay_at_th"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(&mut s.config.upgrade.stay_at_th_level)
                                     .range(0..=18)
                                     .prefix("Max TH "),
                             )
-                            .on_hover_text("Skip upgrade Town Hall jika TH Level >= nilai ini (0 = bebas).");
+                            .on_hover_text(xbemod_common::tr("settings.upgrades.stay_at_th_hint"));
                             let cap_txt = if s.config.upgrade.stay_at_th_level == 0 {
-                                "(0 = bebas up TH)"
+                                xbemod_common::tr("settings.upgrades.stay_at_th_free")
                             } else {
-                                "(Skip TH jika >= batas)"
+                                xbemod_common::tr("settings.upgrades.stay_at_th_cap")
                             };
                             ui.label(RichText::new(cap_txt).small().color(TEXT_MUTED));
                         });
@@ -243,9 +256,9 @@ impl ConfigApp {
 
                 ui.add_space(4.0);
                 let mode_hint = if s.config.upgrade.chk_rush_th {
-                    "Mode Rush TH: Fokus Hero, Workshop, Blacksmith, Spell Factory, Barracks (skip bangunan Essential lain)."
+                    xbemod_common::tr("settings.upgrades.mode_rush_desc")
                 } else {
-                    "Mode Priority: Fokus Lab, Barracks, CC, Pet House, Storage, Army, TH, lalu bangunan Essential."
+                    xbemod_common::tr("settings.upgrades.mode_priority_desc")
                 };
                 ui.add(egui::Label::new(RichText::new(mode_hint).small().color(TEXT_MUTED)).wrap());
 
@@ -253,11 +266,11 @@ impl ConfigApp {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.hero_priority,
-                    "Hero Priority",
+                    xbemod_common::tr("settings.upgrades.hero_priority"),
                 );
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Dahulukan upgrade Hero di atas bangunan biasa.")
+                        RichText::new(xbemod_common::tr("settings.upgrades.hero_priority_desc"))
                             .small()
                             .color(TEXT_MUTED),
                     )
@@ -268,11 +281,11 @@ impl ConfigApp {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.upgrade_other_defenses,
-                    "Other Defenses",
+                    xbemod_common::tr("settings.upgrades.other_defenses"),
                 );
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Prioritaskan defense (Cannon, Archer Tower, Mortar, X-Bow, Inferno, dll) di atas bangunan biasa.")
+                        RichText::new(xbemod_common::tr("settings.upgrades.other_defenses_desc"))
                             .small()
                             .color(TEXT_MUTED),
                     )
@@ -283,11 +296,11 @@ impl ConfigApp {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.use_builder_potion,
-                    "Use Builder Potion",
+                    xbemod_common::tr("settings.upgrades.use_builder_potion"),
                 );
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Aktifkan Builder Potion jika 0 builder bebas & sisa waktu upgrade tercepat > 1 hari.")
+                        RichText::new(xbemod_common::tr("settings.upgrades.use_builder_potion_desc"))
                             .small()
                             .color(TEXT_MUTED),
                     )
@@ -298,8 +311,17 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Hero Books").size(12.5).strong().color(TEXT_SECONDARY));
-                    ui.label(RichText::new("(Belum bisa dipakai)").small().color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.upgrades.hero_books"))
+                            .size(12.5)
+                            .strong()
+                            .color(TEXT_SECONDARY),
+                    );
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.upgrades.not_usable_yet"))
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
                 });
                 ui.add_space(4.0);
                 ui.add_enabled_ui(false, |ui| {
@@ -307,13 +329,13 @@ impl ConfigApp {
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.upgrade.use_hero_books,
-                            "Use Hero Books",
+                            xbemod_common::tr("settings.upgrades.use_hero_books"),
                         );
                         ui.add_space(12.0);
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.hero_min_upgrade_days)
                                 .range(0..=30)
-                                .prefix("Min Days: "),
+                                .prefix(xbemod_common::tr("settings.upgrades.min_days_prefix")),
                         );
                     });
                 });
@@ -322,7 +344,7 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Ignored Upgrades (Exact CoC Building)")
+                    RichText::new(xbemod_common::tr("settings.upgrades.ignored_title"))
                         .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
@@ -338,7 +360,12 @@ impl ConfigApp {
                         .selected_text(picker.as_str())
                         .show_ui(ui, |ui| {
                             for (cat, items) in KNOWN_UPGRADE_BUILDINGS {
-                                ui.label(RichText::new(*cat).small().strong().color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(xbemod_common::tr(cat))
+                                        .small()
+                                        .strong()
+                                        .color(TEXT_MUTED),
+                                );
                                 for &b in *items {
                                     ui.selectable_value(picker, b.to_string(), b);
                                 }
@@ -352,14 +379,17 @@ impl ConfigApp {
                         .iter()
                         .any(|x| x.eq_ignore_ascii_case(picker));
                     if ui
-                        .add_enabled(!already, egui::Button::new(format!("{}  Add", icons::PLUS)))
+                        .add_enabled(
+                            !already,
+                            egui::Button::new(format!("{}  {}", icons::PLUS, xbemod_common::tr("common.add"))),
+                        )
                         .clicked()
                     {
                         s.config.upgrade.ignored_upgrades.push(picker.clone());
                     }
                     if ui
-                        .button("Defaults")
-                        .on_hover_text("Tambahkan default ignore (Collectors/Drill & semua Traps)")
+                        .button(xbemod_common::tr("settings.upgrades.defaults_btn"))
+                        .on_hover_text(xbemod_common::tr("settings.upgrades.defaults_hint"))
                         .clicked()
                     {
                         for &item in &xbemod_common::DEFAULT_IGNORED_UPGRADES {
@@ -376,7 +406,7 @@ impl ConfigApp {
                     }
                     if !s.config.upgrade.ignored_upgrades.is_empty()
                         && ui
-                            .button(RichText::new("Clear").color(DANGER))
+                            .button(RichText::new(xbemod_common::tr("common.clear")).color(DANGER))
                             .clicked()
                     {
                         s.config.upgrade.ignored_upgrades.clear();
@@ -385,7 +415,11 @@ impl ConfigApp {
 
                 ui.add_space(6.0);
                 if s.config.upgrade.ignored_upgrades.is_empty() {
-                    ui.label(RichText::new("No buildings ignored.").italics().color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.upgrades.no_ignored"))
+                            .italics()
+                            .color(TEXT_MUTED),
+                    );
                 } else {
                     let mut remove_idx: Option<usize> = None;
                     for (i, item) in s.config.upgrade.ignored_upgrades.iter().enumerate() {
@@ -400,7 +434,7 @@ impl ConfigApp {
                                 ui.label(RichText::new(item).color(TEXT_PRIMARY));
                                 if ui
                                     .button(RichText::new(icons::TRASH).color(DANGER))
-                                    .on_hover_text("Remove")
+                                    .on_hover_text(xbemod_common::tr("common.remove"))
                                     .clicked()
                                 {
                                     remove_idx = Some(i);
@@ -417,7 +451,7 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Heroes (Disable untuk skip)")
+                    RichText::new(xbemod_common::tr("settings.upgrades.heroes_section"))
                         .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
@@ -443,22 +477,30 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Ignore Resource")
+                    RichText::new(xbemod_common::tr("settings.upgrades.ignore_resource"))
                         .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
                 );
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    widgets::toggle_switch(ui, &mut s.config.upgrade.ignore_gold, "Ignore Gold");
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.upgrade.ignore_gold,
+                        xbemod_common::tr("settings.upgrades.ignore_gold"),
+                    );
                     ui.add_space(12.0);
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.upgrade.ignore_elixir,
-                        "Ignore Elixir",
+                        xbemod_common::tr("settings.upgrades.ignore_elixir"),
                     );
                     ui.add_space(12.0);
-                    widgets::toggle_switch(ui, &mut s.config.upgrade.ignore_dark, "Ignore Dark");
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.upgrade.ignore_dark,
+                        xbemod_common::tr("settings.upgrades.ignore_dark"),
+                    );
                 });
             },
         );
@@ -468,22 +510,28 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SHIELD,
-            "Builder Reserves & Min Resources",
-            Some("Hero builder reserve & regular building resource floor"),
+            xbemod_common::tr("settings.upgrades.reserves_title"),
+            Some(xbemod_common::tr("settings.upgrades.reserves_sub")),
             |s, ui| {
                 egui::Grid::new("upgrade_reserves_grid")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Hero Reserved").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.upgrades.hero_reserved"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.hero_reserved_builder)
                                 .range(0..=6)
-                                .suffix(" builder"),
+                                .suffix(xbemod_common::tr("settings.upgrades.builder_suffix")),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Min Gold").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.upgrades.min_gold"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.smart_min_gold)
                                 .range(0..=50_000_000)
@@ -491,7 +539,10 @@ impl ConfigApp {
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Min Elixir").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.upgrades.min_elixir"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.smart_min_elixir)
                                 .range(0..=50_000_000)
@@ -503,11 +554,9 @@ impl ConfigApp {
                 ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Min Gold/Elixir berlaku untuk bangunan biasa (bypass: Town Hall, Heroes, Barracks, Laboratory).",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr("settings.upgrades.reserves_desc"))
+                            .small()
+                            .color(TEXT_MUTED),
                     )
                     .wrap(),
                 );
@@ -519,13 +568,13 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SHIELD,
-            "Wall Upgrade",
-            Some("Wall auto-upgrade & builder reserve rules"),
+            xbemod_common::tr("settings.upgrades.walls_title"),
+            Some(xbemod_common::tr("settings.upgrades.walls_sub")),
             |s, ui| {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.walls.enabled,
-                    "Auto-upgrade Walls",
+                    xbemod_common::tr("settings.upgrades.walls_enable"),
                 );
                 ui.add_space(6.0);
                 egui::Grid::new("upgrade_walls_resources_grid")
@@ -535,10 +584,13 @@ impl ConfigApp {
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.upgrade.walls.use_gold,
-                            "Use Gold",
+                            xbemod_common::tr("settings.upgrades.use_gold"),
                         );
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Min Gold").color(TEXT_SECONDARY));
+                            ui.label(
+                                RichText::new(xbemod_common::tr("settings.upgrades.min_gold"))
+                                    .color(TEXT_SECONDARY),
+                            );
                             ui.add(
                                 egui::DragValue::new(&mut s.config.upgrade.walls.min_gold)
                                     .range(0..=50_000_000)
@@ -550,10 +602,13 @@ impl ConfigApp {
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.upgrade.walls.use_elixir,
-                            "Use Elixir",
+                            xbemod_common::tr("settings.upgrades.use_elixir"),
                         );
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Min Elixir").color(TEXT_SECONDARY));
+                            ui.label(
+                                RichText::new(xbemod_common::tr("settings.upgrades.min_elixir"))
+                                    .color(TEXT_SECONDARY),
+                            );
                             ui.add(
                                 egui::DragValue::new(&mut s.config.upgrade.walls.min_elixir)
                                     .range(0..=50_000_000)
@@ -566,13 +621,13 @@ impl ConfigApp {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.upgrade_wall_save_builder,
-                    "Save 1 Builder for Walls",
+                    xbemod_common::tr("settings.upgrades.save_wall_builder"),
                 );
                 ui.add_space(4.0);
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.use_wall_reserve_builder,
-                    "Use Wall Reserve Builder",
+                    xbemod_common::tr("settings.upgrades.use_wall_reserve"),
                 );
                 ui.add_space(6.0);
                 let th_src = s.config.upgrade.town_hall_level;
@@ -585,12 +640,15 @@ impl ConfigApp {
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.walls.max_level)
                                 .range(0..=20)
-                                .prefix("Max Level: "),
+                                .prefix(xbemod_common::tr("settings.upgrades.max_level_prefix")),
                         );
                         let hint = if th_src > 0 {
-                            format!("(Auto dari TH{})", th_src)
+                            xbemod_common::tr_fmt(
+                                "settings.upgrades.walls_auto_th",
+                                &[("th", &th_src.to_string())],
+                            )
                         } else {
-                            "(Auto saat own-TH terdeteksi)".to_string()
+                            xbemod_common::tr("settings.upgrades.walls_auto_detect").to_string()
                         };
                         ui.label(RichText::new(hint).small().color(TEXT_MUTED));
                     });
@@ -615,7 +673,24 @@ impl ConfigApp {
                 .selected_text(picker.as_str())
                 .show_ui(ui, |ui| {
                     for (cat, items) in groups {
-                        ui.label(RichText::new(*cat).small().strong().color(TEXT_MUTED));
+                        let cat_label = if cat.starts_with("settings.") {
+                            xbemod_common::tr_lang(xbemod_common::current_language(), match *cat {
+                                "settings.upgrades.cat_elixir_troops" => "settings.upgrades.cat_elixir_troops",
+                                "settings.upgrades.cat_dark_troops" => "settings.upgrades.cat_dark_troops",
+                                "settings.upgrades.cat_elixir_spells" => "settings.upgrades.cat_elixir_spells",
+                                "settings.upgrades.cat_dark_spells" => "settings.upgrades.cat_dark_spells",
+                                "settings.upgrades.cat_siege_machines" => "settings.upgrades.cat_siege_machines",
+                                "settings.upgrades.cat_th_core" => "settings.upgrades.cat_th_core",
+                                "settings.upgrades.cat_resources_storage" => "settings.upgrades.cat_resources_storage",
+                                "settings.upgrades.cat_defenses" => "settings.upgrades.cat_defenses",
+                                "settings.upgrades.cat_traps" => "settings.upgrades.cat_traps",
+                                "settings.upgrades.cat_hero_pets" => "settings.upgrades.cat_hero_pets",
+                                _ => "settings.upgrades.cat_hero_pets",
+                            })
+                        } else {
+                            *cat
+                        };
+                        ui.label(RichText::new(cat_label).small().strong().color(TEXT_MUTED));
                         for &item in *items {
                             ui.selectable_value(picker, item.to_string(), item);
                         }
@@ -624,12 +699,19 @@ impl ConfigApp {
                 });
             let exists = list.iter().any(|x| x.eq_ignore_ascii_case(picker));
             if ui
-                .add_enabled(!exists, egui::Button::new(format!("{}  Add", icons::PLUS)))
+                .add_enabled(
+                    !exists,
+                    egui::Button::new(format!("{}  {}", icons::PLUS, xbemod_common::tr("common.add"))),
+                )
                 .clicked()
             {
                 list.push(picker.clone());
             }
-            if !list.is_empty() && ui.button(RichText::new("Clear").color(DANGER)).clicked() {
+            if !list.is_empty()
+                && ui
+                    .button(RichText::new(xbemod_common::tr("common.clear")).color(DANGER))
+                    .clicked()
+            {
                 list.clear();
             }
         });
@@ -639,32 +721,33 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::LIGHTNING,
-            "Laboratory (Army Upgrades)",
-            Some("Tab 2: Troops, Spells & Siege Machines (Anti-Goblin guard aktif)"),
+            xbemod_common::tr("settings.upgrades.lab_title"),
+            Some(xbemod_common::tr("settings.upgrades.lab_sub")),
             |s, ui| {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.lab.enabled,
-                    "Auto-upgrade Lab",
+                    xbemod_common::tr("settings.upgrades.lab_enable"),
                 );
                 ui.add_space(4.0);
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.lab.upgrade_any,
-                    "Fallback: Upgrade Suggested / Any",
+                    xbemod_common::tr("settings.upgrades.lab_upgrade_any"),
                 );
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Urutan: (1) Priority List di bawah -> (2) Suggested upgrades -> Other upgrades (jika fallback aktif).",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr("settings.upgrades.lab_desc"))
+                            .small()
+                            .color(TEXT_MUTED),
                     )
                     .wrap(),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("Lab Priority Order").color(TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(xbemod_common::tr("settings.upgrades.lab_priority_label"))
+                        .color(TEXT_SECONDARY),
+                );
                 Self::grouped_priority_picker(
                     ui,
                     "lab_priority",
@@ -679,7 +762,7 @@ impl ConfigApp {
                     "lab_priority",
                     &mut s.config.upgrade.lab.priority,
                     &mut s.list_drafts,
-                    "Troop / Spell / Siege name",
+                    xbemod_common::tr("settings.upgrades.lab_input_hint"),
                     &[],
                 );
             },
@@ -690,40 +773,38 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::HAMMER,
-            "Blacksmith (Hero Equipment)",
-            Some("Tab 3: Hero Equipment & Ore reserve"),
+            xbemod_common::tr("settings.upgrades.bs_title"),
+            Some(xbemod_common::tr("settings.upgrades.bs_sub")),
             |s, ui| {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.blacksmith.enabled,
-                    "Auto-upgrade Equipment",
+                    xbemod_common::tr("settings.upgrades.bs_enable"),
                 );
                 ui.add_space(4.0);
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.blacksmith.prioritize_equipped,
-                    "Prioritize Equipped (Tier 2)",
+                    xbemod_common::tr("settings.upgrades.bs_prioritize_equipped"),
                 );
                 ui.add_space(4.0);
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.blacksmith.upgrade_any,
-                    "Fallback: Upgrade Any (Tier 3)",
+                    xbemod_common::tr("settings.upgrades.bs_upgrade_any"),
                 );
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Urutan prioritas: (1) Priority List -> (2) Equipped pada Hero (jika toggle aktif) -> (3) Unequipped/Any (jika fallback aktif).",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr("settings.upgrades.bs_desc"))
+                            .small()
+                            .color(TEXT_MUTED),
                     )
                     .wrap(),
                 );
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Keep Min Ore (Cadangan Pribadi)")
+                    RichText::new(xbemod_common::tr("settings.upgrades.bs_keep_ore"))
                         .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
@@ -733,7 +814,10 @@ impl ConfigApp {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Min Shiny Ore").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.upgrades.bs_min_shiny"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.blacksmith.min_shiny_ore)
                                 .range(0..=100_000)
@@ -741,7 +825,10 @@ impl ConfigApp {
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Min Glowy Ore").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.upgrades.bs_min_glowy"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.blacksmith.min_glowy_ore)
                                 .range(0..=20_000)
@@ -749,7 +836,10 @@ impl ConfigApp {
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Min Starry Ore").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.upgrades.bs_min_starry"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.upgrade.blacksmith.min_starry_ore)
                                 .range(0..=5_000)
@@ -759,7 +849,10 @@ impl ConfigApp {
                     });
 
                 ui.add_space(8.0);
-                ui.label(RichText::new("Equipment Priority Order").color(TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(xbemod_common::tr("settings.upgrades.bs_priority_label"))
+                        .color(TEXT_SECONDARY),
+                );
                 Self::grouped_priority_picker(
                     ui,
                     "blacksmith_priority",
@@ -774,7 +867,7 @@ impl ConfigApp {
                     "blacksmith_priority",
                     &mut s.config.upgrade.blacksmith.priority,
                     &mut s.list_drafts,
-                    "Equipment name",
+                    xbemod_common::tr("settings.upgrades.bs_input_hint"),
                     &[],
                 );
             },
@@ -785,39 +878,40 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SPARKLE,
-            "Pet House (Hero Pets)",
-            Some("Tab 4: Hero Pets (TH14+, Anti-Goblin guard aktif)"),
+            xbemod_common::tr("settings.upgrades.pets_title"),
+            Some(xbemod_common::tr("settings.upgrades.pets_sub")),
             |s, ui| {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.pet_house.enabled,
-                    "Auto-upgrade Pets",
+                    xbemod_common::tr("settings.upgrades.pets_enable"),
                 );
                 ui.add_space(4.0);
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.pet_house.prioritize_assigned,
-                    "Prioritize Assigned Pets (Tier 2)",
+                    xbemod_common::tr("settings.upgrades.pets_prioritize_assigned"),
                 );
                 ui.add_space(4.0);
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.upgrade.pet_house.upgrade_any,
-                    "Fallback: Upgrade Any (Tier 3)",
+                    xbemod_common::tr("settings.upgrades.pets_upgrade_any"),
                 );
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Urutan prioritas: (1) Priority List -> (2) Assigned Pets (jika toggle aktif) -> (3) Unassigned/Any (jika fallback aktif).",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr("settings.upgrades.pets_desc"))
+                            .small()
+                            .color(TEXT_MUTED),
                     )
                     .wrap(),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("Pet Priority Order").color(TEXT_SECONDARY));
-                let pet_groups = [("Hero Pets", KNOWN_PETS)];
+                ui.label(
+                    RichText::new(xbemod_common::tr("settings.upgrades.pets_priority_label"))
+                        .color(TEXT_SECONDARY),
+                );
+                let pet_groups = [("settings.upgrades.cat_hero_pets", KNOWN_PETS)];
                 Self::grouped_priority_picker(
                     ui,
                     "pet_priority",
@@ -832,7 +926,7 @@ impl ConfigApp {
                     "pet_priority",
                     &mut s.config.upgrade.pet_house.priority,
                     &mut s.list_drafts,
-                    "Pet name",
+                    xbemod_common::tr("settings.upgrades.pets_input_hint"),
                     &[],
                 );
             },
@@ -926,14 +1020,17 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SLIDERS,
-            "General",
-            Some("Profile & emulator identity"),
+            xbemod_common::tr("settings.general.title"),
+            Some(xbemod_common::tr("settings.general.subtitle")),
             |s, ui| {
                 egui::Grid::new("settings_general_grid")
                     .num_columns(2)
                     .spacing([14.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Active Profile").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.general.active_profile"))
+                                .color(TEXT_SECONDARY),
+                        );
                         let active_name = s
                             .profile
                             .as_ref()
@@ -943,7 +1040,10 @@ impl ConfigApp {
                         ui.label(RichText::new(&active_name).strong().color(TEXT_PRIMARY));
                         ui.end_row();
 
-                        ui.label(RichText::new("Emulator").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.general.emulator"))
+                                .color(TEXT_SECONDARY),
+                        );
                         let emu_label = if s.config.general.emulator.eq_ignore_ascii_case("MuMu") {
                             "MuMu"
                         } else if xbemod_emulator::is_bluestacks_emulator(&s.config.general.emulator) {
@@ -967,27 +1067,59 @@ impl ConfigApp {
                             });
                         ui.end_row();
 
-                        ui.label(RichText::new("Instance").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.general.instance"))
+                                .color(TEXT_SECONDARY),
+                        );
                         let resp = ui
                             .add(
                                 egui::TextEdit::singleline(&mut s.config.general.instance)
                                     .desired_width(96.0),
                             )
-                            .on_hover_text("MuMu index (0, 1, ...) or BlueStacks5 instance (Pie64, BS5-Pie64, 0, ...)");
+                            .on_hover_text(xbemod_common::tr("settings.general.instance_hint"));
                         if resp.changed() {
                             s.emu.instance = s.config.general.instance.clone();
                         }
                         ui.end_row();
 
-                        ui.label(RichText::new("Game Language").color(TEXT_SECONDARY));
                         ui.label(
-                            RichText::new("English (Required for OCR/vision)")
+                            RichText::new(xbemod_common::tr("settings.general.ui_language"))
+                                .color(TEXT_SECONDARY),
+                        );
+                        let mut selected_lang = s.config.general.language;
+                        egui::ComboBox::from_id_source("general_ui_language")
+                            .selected_text(selected_lang.native_name())
+                            .show_ui(ui, |ui| {
+                                for &lang in xbemod_common::UiLanguage::ALL {
+                                    ui.selectable_value(
+                                        &mut selected_lang,
+                                        lang,
+                                        lang.native_name(),
+                                    );
+                                }
+                            })
+                            .response
+                            .on_hover_text(xbemod_common::tr("settings.general.ui_language_hint"));
+                        if selected_lang != s.config.general.language {
+                            s.set_ui_language(selected_lang);
+                        }
+                        ui.end_row();
+
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.general.game_language"))
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.general.game_language_value"))
                                 .size(12.5)
                                 .color(TEXT_MUTED),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Package Name").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.general.package_name"))
+                                .color(TEXT_SECONDARY),
+                        );
                         let pkg_label = match s.config.general.package_name.as_str() {
                             "" | "com.supercell.clashofclans" => "Clash of Clans",
                             "cc.clashofmagic.s1" => "Clash of Magic S1",
@@ -1019,14 +1151,14 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::CPU,
-            "Capture & Touch Backend",
-            Some("Frame capture & input injection"),
+            xbemod_common::tr("settings.backend.title"),
+            Some(xbemod_common::tr("settings.backend.sub")),
             |s, ui| {
                 let capture_display = |mode: &str| -> &'static str {
                     if mode.eq_ignore_ascii_case("SharedFolder") {
-                        "Shared Folder (File)"
+                        xbemod_common::tr("settings.backend.cap_shared")
                     } else {
-                        "ADB Memory Stream (Default)"
+                        xbemod_common::tr("settings.backend.cap_adb")
                     }
                 };
 
@@ -1034,39 +1166,45 @@ impl ConfigApp {
                     .num_columns(2)
                     .spacing([14.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Capture Backend").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.backend.capture_backend"))
+                                .color(TEXT_SECONDARY),
+                        );
                         egui::ComboBox::new("background_mode", "")
                             .selected_text(capture_display(&s.config.general.background_mode))
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut s.config.general.background_mode,
                                     "Adb".to_string(),
-                                    "ADB Memory Stream (Default)",
+                                    xbemod_common::tr("settings.backend.cap_adb"),
                                 );
                                 ui.selectable_value(
                                     &mut s.config.general.background_mode,
                                     "SharedFolder".to_string(),
-                                    "Shared Folder (File)",
+                                    xbemod_common::tr("settings.backend.cap_shared"),
                                 );
                             });
                         ui.end_row();
 
-                        ui.label(RichText::new("Touch Backend").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.backend.touch_backend"))
+                                .color(TEXT_SECONDARY),
+                        );
                         egui::ComboBox::new("input_mode", "")
                             .selected_text(match s.config.general.input_mode {
-                                InputMode::Minitouch => "Minitouch (Daemon)",
-                                InputMode::LegacyAdb => "Legacy ADB (input tap/swipe)",
+                                InputMode::Minitouch => xbemod_common::tr("settings.backend.touch_minitouch"),
+                                InputMode::LegacyAdb => xbemod_common::tr("settings.backend.touch_legacy"),
                             })
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut s.config.general.input_mode,
                                     InputMode::Minitouch,
-                                    "Minitouch (Daemon)",
+                                    xbemod_common::tr("settings.backend.touch_minitouch"),
                                 );
                                 ui.selectable_value(
                                     &mut s.config.general.input_mode,
                                     InputMode::LegacyAdb,
-                                    "Legacy ADB (input tap/swipe)",
+                                    xbemod_common::tr("settings.backend.touch_legacy"),
                                 );
                             });
                         ui.end_row();
@@ -1079,9 +1217,9 @@ impl ConfigApp {
                     .background_mode
                     .eq_ignore_ascii_case("SharedFolder");
                 let cap_hint = if is_shared {
-                    "Emulator writes screenshot.png into the emulator shared folder for bot reading."
+                    xbemod_common::tr("settings.backend.hint_shared")
                 } else {
-                    "Streams frames directly into RAM via ADB (no disk writes, recommended)."
+                    xbemod_common::tr("settings.backend.hint_adb")
                 };
                 ui.label(RichText::new(cap_hint).size(11.5).color(TEXT_MUTED));
 
@@ -1089,9 +1227,9 @@ impl ConfigApp {
                 ui.add_enabled_ui(is_shared, |ui| {
                     widgets::optional_path_edit(
                         ui,
-                        "Shared Folder:",
+                        xbemod_common::tr("settings.backend.shared_folder_label"),
                         &mut s.config.general.shared_folder_path,
-                        "Auto-detect if empty",
+                        xbemod_common::tr("settings.backend.auto_detect_hint"),
                     );
                 });
             },
@@ -1102,27 +1240,33 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::FOLDER,
-            "Executable Path Overrides",
-            Some("Leave blank for auto-detection"),
+            xbemod_common::tr("settings.paths.title"),
+            Some(xbemod_common::tr("settings.paths.sub")),
             |s, ui| {
                 let w = (ui.available_width() - 100.0).clamp(100.0, 210.0);
                 egui::Grid::new("settings_paths_grid")
                     .num_columns(2)
                     .spacing([14.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Install Dir").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.paths.install_dir"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.general.install_dir)
                                 .desired_width(w)
-                                .hint_text("Auto-detect if empty"),
+                                .hint_text(xbemod_common::tr("settings.paths.auto_detect_hint")),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("ADB Path").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.paths.adb_path"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.general.adb_path)
                                 .desired_width(w)
-                                .hint_text("Auto-detect if empty"),
+                                .hint_text(xbemod_common::tr("settings.paths.auto_detect_hint")),
                         );
                         ui.end_row();
                     });
@@ -1134,25 +1278,24 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::ARROWS_CLOCKWISE,
-            "Multi-Account Rotation",
-            Some("Name your Supercell ID slots (1-16) & set rotation order"),
+            xbemod_common::tr("settings.accounts.title"),
+            Some(xbemod_common::tr("settings.accounts.sub")),
             |s, ui| {
                 ui.label(
-                    RichText::new(
-                        "1 Profile = 1 Emulator Instance. Add your Supercell ID slots in \
-                         rotation order and give each slot an optional nickname so you can \
-                         tell them apart easily.",
-                    )
-                    .size(12.0)
-                    .color(TEXT_MUTED),
+                    RichText::new(xbemod_common::tr("settings.accounts.desc"))
+                        .size(12.0)
+                        .color(TEXT_MUTED),
                 );
                 ui.add_space(8.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Start from").color(TEXT_SECONDARY));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.accounts.start_from"))
+                            .color(TEXT_SECONDARY),
+                    );
                     let selected_label = match s.config.general.start_account {
                         Some(acc) => s.config.general.account_label(acc),
-                        None => "Current (no initial switch)".to_string(),
+                        None => xbemod_common::tr("settings.accounts.start_current").to_string(),
                     };
                     let choices: Vec<u32> = if s.config.general.switch_accounts.is_empty() {
                         (1..=16).collect()
@@ -1165,7 +1308,7 @@ impl ConfigApp {
                             ui.selectable_value(
                                 &mut s.config.general.start_account,
                                 None,
-                                "Current (no initial switch)",
+                                xbemod_common::tr("settings.accounts.start_current"),
                             );
                             for acc in choices {
                                 let lbl = s.config.general.account_label(acc);
@@ -1180,12 +1323,11 @@ impl ConfigApp {
 
                 ui.add_space(4.0);
                 let note = match s.config.general.start_account {
-                    Some(acc) => format!(
-                        "Startup: switches to {} first before running routines.",
-                        s.config.general.account_label(acc)
+                    Some(acc) => xbemod_common::tr_fmt(
+                        "settings.accounts.startup_switch_to",
+                        &[("target", &s.config.general.account_label(acc))],
                     ),
-                    None => "Startup: begins on whichever account is currently open on screen."
-                        .to_string(),
+                    None => xbemod_common::tr("settings.accounts.startup_keep_current").to_string(),
                 };
                 ui.label(RichText::new(note).size(11.5).italics().color(TEXT_MUTED));
                 ui.add_space(10.0);
@@ -1197,9 +1339,13 @@ impl ConfigApp {
                     if ui
                         .add_enabled(
                             next_free_slot.is_some(),
-                            egui::Button::new(format!("{}  Add Account", icons::PLUS)),
+                            egui::Button::new(format!(
+                                "{}  {}",
+                                icons::PLUS,
+                                xbemod_common::tr("settings.accounts.add_account")
+                            )),
                         )
-                        .on_hover_text("Add next available Supercell ID slot to rotation")
+                        .on_hover_text(xbemod_common::tr("settings.accounts.add_account_hint"))
                         .clicked()
                     {
                         if let Some(slot) = next_free_slot {
@@ -1208,7 +1354,7 @@ impl ConfigApp {
                     }
 
                     if !s.config.general.switch_accounts.is_empty()
-                        && ui.button("Clear All").clicked()
+                        && ui.button(xbemod_common::tr("settings.accounts.clear_all")).clicked()
                     {
                         s.config.general.switch_accounts.clear();
                         s.config.general.start_account = None;
@@ -1218,13 +1364,10 @@ impl ConfigApp {
 
                 if s.config.general.switch_accounts.is_empty() {
                     ui.label(
-                        RichText::new(
-                            "No accounts in rotation yet. Click '+ Add Account' above and add \
-                             at least 2 accounts to enable multi-account switching.",
-                        )
-                        .size(12.0)
-                        .italics()
-                        .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr("settings.accounts.empty_hint"))
+                            .size(12.0)
+                            .italics()
+                            .color(TEXT_MUTED),
                     );
                 } else {
                     let count = s.config.general.switch_accounts.len();
@@ -1269,7 +1412,10 @@ impl ConfigApp {
                                 let mut chosen = slot;
                                 egui::ComboBox::from_id_source(("acc_slot", slot))
                                     .width(74.0)
-                                    .selected_text(format!("Slot #{}", slot))
+                                    .selected_text(xbemod_common::tr_fmt(
+                                        "settings.accounts.slot_label",
+                                        &[("slot", &slot.to_string())],
+                                    ))
                                     .show_ui(ui, |ui| {
                                         for cand in 1..=16 {
                                             let in_use_elsewhere = cand != slot
@@ -1278,7 +1424,10 @@ impl ConfigApp {
                                                 ui.selectable_value(
                                                     &mut chosen,
                                                     cand,
-                                                    format!("Slot #{}", cand),
+                                                    xbemod_common::tr_fmt(
+                                                        "settings.accounts.slot_label",
+                                                        &[("slot", &cand.to_string())],
+                                                    ),
                                                 );
                                             }
                                         }
@@ -1298,7 +1447,7 @@ impl ConfigApp {
                                                 )
                                                 .small(),
                                             )
-                                            .on_hover_text("Remove from rotation")
+                                            .on_hover_text(xbemod_common::tr("settings.accounts.remove_from_rotation"))
                                             .clicked()
                                         {
                                             remove_idx = Some(idx);
@@ -1306,7 +1455,7 @@ impl ConfigApp {
                                         ui.add_enabled_ui(idx + 1 < count, |ui| {
                                             if ui
                                                 .add_sized([24.0, 24.0], egui::Button::new("▼").small())
-                                                .on_hover_text("Move down")
+                                                .on_hover_text(xbemod_common::tr("common.move_down"))
                                                 .clicked()
                                             {
                                                 move_down = Some(idx);
@@ -1315,7 +1464,7 @@ impl ConfigApp {
                                         ui.add_enabled_ui(idx > 0, |ui| {
                                             if ui
                                                 .add_sized([24.0, 24.0], egui::Button::new("▲").small())
-                                                .on_hover_text("Move up")
+                                                .on_hover_text(xbemod_common::tr("common.move_up"))
                                                 .clicked()
                                             {
                                                 move_up = Some(idx);
@@ -1334,9 +1483,9 @@ impl ConfigApp {
                                             egui::TextEdit::singleline(&mut name_buf)
                                                 .id(name_id)
                                                 .desired_width(name_w)
-                                                .hint_text(format!(
-                                                    "Nickname (Slot {})",
-                                                    slot
+                                                .hint_text(xbemod_common::tr_fmt(
+                                                    "settings.accounts.nickname_hint",
+                                                    &[("slot", &slot.to_string())],
                                                 )),
                                         );
                                         if resp.changed() {
@@ -1379,18 +1528,21 @@ impl ConfigApp {
                 ui.add_space(8.0);
                 let list = &s.config.general.switch_accounts;
                 let summary = if list.is_empty() {
-                    "Rotation: Disabled".to_string()
+                    xbemod_common::tr("settings.accounts.summary_disabled").to_string()
                 } else if list.len() == 1 {
-                    format!(
-                        "Rotation: Disabled (only {} — add 1 more account)",
-                        s.config.general.account_label(list[0])
+                    xbemod_common::tr_fmt(
+                        "settings.accounts.summary_one",
+                        &[("label", &s.config.general.account_label(list[0]))],
                     )
                 } else {
                     let order: Vec<String> = list
                         .iter()
                         .map(|a| s.config.general.account_label(*a))
                         .collect();
-                    format!("Order: {}", order.join(" -> "))
+                    xbemod_common::tr_fmt(
+                        "settings.accounts.summary_order",
+                        &[("order", &order.join(" -> "))],
+                    )
                 };
                 ui.add(
                     egui::Label::new(RichText::new(summary).size(12.0).color(TEXT_SECONDARY))
@@ -1404,34 +1556,35 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SHIELD,
-            "Halt Attack (Storage Full)",
-            Some("Stop/skip when own resource bars are full"),
+            xbemod_common::tr("settings.halt.title"),
+            Some(xbemod_common::tr("settings.halt.sub")),
             |s, ui| {
                 use xbemod_common::{HaltAttackAction, HaltAttackWhen};
 
                 let when_label = |w: HaltAttackWhen| match w {
-                    HaltAttackWhen::Disabled => "Disabled (Never halt)",
-                    HaltAttackWhen::GoldFull => "Gold Full",
-                    HaltAttackWhen::ElixirFull => "Elixir Full",
-                    HaltAttackWhen::DarkFull => "Dark Elixir Full",
-                    HaltAttackWhen::GoldAndElixirFull => "Gold & Elixir Full",
-                    HaltAttackWhen::AllFull => "All Storage Full",
-                    HaltAttackWhen::AnyFull => "Any Storage Full",
+                    HaltAttackWhen::Disabled => xbemod_common::tr("settings.halt.when_disabled"),
+                    HaltAttackWhen::GoldFull => xbemod_common::tr("settings.halt.when_gold"),
+                    HaltAttackWhen::ElixirFull => xbemod_common::tr("settings.halt.when_elixir"),
+                    HaltAttackWhen::DarkFull => xbemod_common::tr("settings.halt.when_dark"),
+                    HaltAttackWhen::GoldAndElixirFull => xbemod_common::tr("settings.halt.when_gold_elixir"),
+                    HaltAttackWhen::AllFull => xbemod_common::tr("settings.halt.when_all"),
+                    HaltAttackWhen::AnyFull => xbemod_common::tr("settings.halt.when_any"),
                 };
                 let active = s.config.search.halt_attack_when != HaltAttackWhen::Disabled;
                 let action_label = |a: HaltAttackAction| match a {
-                    HaltAttackAction::SkipAttack => "Skip Attack (continue other tasks)",
-                    HaltAttackAction::ExcludeFromSwitch => {
-                        "Exclude Account from Switch (multi-account)"
-                    }
-                    HaltAttackAction::StopBot => "Stop Bot (single-account only)",
+                    HaltAttackAction::SkipAttack => xbemod_common::tr("settings.halt.act_skip"),
+                    HaltAttackAction::ExcludeFromSwitch => xbemod_common::tr("settings.halt.act_exclude"),
+                    HaltAttackAction::StopBot => xbemod_common::tr("settings.halt.act_stop"),
                 };
 
                 egui::Grid::new("halt_attack_grid")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Halt Attack If").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.halt.halt_if"))
+                                .color(TEXT_SECONDARY),
+                        );
                         egui::ComboBox::new("halt_attack_when", "")
                             .selected_text(when_label(s.config.search.halt_attack_when))
                             .show_ui(ui, |ui| {
@@ -1453,7 +1606,10 @@ impl ConfigApp {
                             });
                         ui.end_row();
 
-                        ui.label(RichText::new("When Full").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.halt.when_full"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add_enabled_ui(active, |ui| {
                             egui::ComboBox::new("halt_attack_action", "")
                                 .selected_text(action_label(s.config.search.halt_attack_action))
@@ -1479,17 +1635,15 @@ impl ConfigApp {
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.search.skip_collect_when_full,
-                        "Skip Collect Resources when storage is full",
+                        xbemod_common::tr("settings.halt.skip_collect"),
                     );
                 });
                 ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "If Auto-Upgrade is enabled, upgrades run first before halting. Calibrate via Vision Tester -> Test Main Storage.",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr("settings.halt.hint"))
+                            .small()
+                            .color(TEXT_MUTED),
                     )
                     .wrap(),
                 );
@@ -1501,26 +1655,34 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SWORD,
-            "Strategy & Army",
-            Some("Attack algorithm, SmartZap & saved army"),
+            xbemod_common::tr("settings.strategy.title"),
+            Some(xbemod_common::tr("settings.strategy.sub")),
             |s, ui| {
                 egui::Grid::new("attack_strategy_grid")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Strategy").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.strategy.strategy"))
+                                .color(TEXT_SECONDARY),
+                        );
+                        let strat_label = if s.config.attack.strategy == "CSV" {
+                            xbemod_common::tr("settings.strategy.csv_attack")
+                        } else {
+                            xbemod_common::tr("settings.strategy.smart_farm")
+                        };
                         egui::ComboBox::new("attack_strategy", "")
-                            .selected_text(&s.config.attack.strategy)
+                            .selected_text(strat_label)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut s.config.attack.strategy,
                                     "SmartFarm".to_string(),
-                                    "Smart Farm",
+                                    xbemod_common::tr("settings.strategy.smart_farm"),
                                 );
                                 ui.selectable_value(
                                     &mut s.config.attack.strategy,
                                     "CSV".to_string(),
-                                    "CSV Attack",
+                                    xbemod_common::tr("settings.strategy.csv_attack"),
                                 );
                             });
                         ui.end_row();
@@ -1529,9 +1691,9 @@ impl ConfigApp {
                 ui.add_space(6.0);
                 widgets::optional_string_edit(
                     ui,
-                    "CSV File:",
+                    xbemod_common::tr("settings.strategy.csv_file"),
                     &mut s.config.attack.csv_file,
-                    "Path to CSV script (strategy == CSV)",
+                    xbemod_common::tr("settings.strategy.csv_hint"),
                 );
 
                 ui.add_space(8.0);
@@ -1539,7 +1701,7 @@ impl ConfigApp {
                 ui.add_space(6.0);
 
                 ui.label(
-                    RichText::new("Hero Ability Delays (after drop)")
+                    RichText::new(xbemod_common::tr("settings.strategy.hero_delays"))
                         .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
@@ -1551,21 +1713,21 @@ impl ConfigApp {
                         .num_columns(4)
                         .spacing([10.0, 6.0])
                         .show(ui, |ui| {
-                            ui.label(RichText::new("King").color(TEXT_SECONDARY));
+                            ui.label(RichText::new(xbemod_common::tr("settings.strategy.king")).color(TEXT_SECONDARY));
                             ui.add(egui::DragValue::new(&mut hd.king).range(1..=60).suffix("s"));
-                            ui.label(RichText::new("Queen").color(TEXT_SECONDARY));
+                            ui.label(RichText::new(xbemod_common::tr("settings.strategy.queen")).color(TEXT_SECONDARY));
                             ui.add(egui::DragValue::new(&mut hd.queen).range(1..=60).suffix("s"));
                             ui.end_row();
 
-                            ui.label(RichText::new("Warden").color(TEXT_SECONDARY));
+                            ui.label(RichText::new(xbemod_common::tr("settings.strategy.warden")).color(TEXT_SECONDARY));
                             ui.add(egui::DragValue::new(&mut hd.warden).range(1..=60).suffix("s"));
-                            ui.label(RichText::new("Champion").color(TEXT_SECONDARY));
+                            ui.label(RichText::new(xbemod_common::tr("settings.strategy.champion")).color(TEXT_SECONDARY));
                             ui.add(egui::DragValue::new(&mut hd.champion).range(1..=60).suffix("s"));
                             ui.end_row();
 
-                            ui.label(RichText::new("Minion Prince").color(TEXT_SECONDARY));
+                            ui.label(RichText::new(xbemod_common::tr("settings.strategy.minion_prince")).color(TEXT_SECONDARY));
                             ui.add(egui::DragValue::new(&mut hd.minion_prince).range(1..=60).suffix("s"));
-                            ui.label(RichText::new("Dragon Duke").color(TEXT_SECONDARY));
+                            ui.label(RichText::new(xbemod_common::tr("settings.strategy.dragon_duke")).color(TEXT_SECONDARY));
                             ui.add(egui::DragValue::new(&mut hd.duke).range(1..=60).suffix("s"));
                             ui.end_row();
                         });
@@ -1578,15 +1740,13 @@ impl ConfigApp {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.attack.smart_zap,
-                    "SmartZap (46-49% Lightning rescue)",
+                    xbemod_common::tr("settings.strategy.smart_zap"),
                 );
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Zaps low-HP targets at 0 stars (46-49%) to push 50% 1-star win.",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr("settings.strategy.smart_zap_desc"))
+                            .small()
+                            .color(TEXT_MUTED),
                     )
                     .wrap(),
                 );
@@ -1597,12 +1757,16 @@ impl ConfigApp {
 
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Saved Army Training")
+                        RichText::new(xbemod_common::tr("settings.strategy.saved_army"))
                             .size(12.5)
                             .strong()
                             .color(TEXT_SECONDARY),
                     );
-                    ui.label(RichText::new("(Belum siap / Coming soon)").small().color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.strategy.coming_soon"))
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
                 });
                 ui.add_space(4.0);
                 ui.add_enabled_ui(false, |ui| {
@@ -1610,19 +1774,28 @@ impl ConfigApp {
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.attack.use_saved_army,
-                        "Use Saved Army",
+                        xbemod_common::tr("settings.strategy.use_saved_army"),
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Army Slot:").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.strategy.army_slot"))
+                                .color(TEXT_SECONDARY),
+                        );
                         egui::ComboBox::from_id_source("saved_army_slot")
-                            .selected_text(format!("Army {}", s.config.attack.saved_army_slot))
+                            .selected_text(xbemod_common::tr_fmt(
+                                "settings.strategy.army_slot_val",
+                                &[("slot", &s.config.attack.saved_army_slot.to_string())],
+                            ))
                             .show_ui(ui, |ui| {
                                 for slot in 1u8..=3 {
                                     ui.selectable_value(
                                         &mut s.config.attack.saved_army_slot,
                                         slot,
-                                        format!("Army {}", slot),
+                                        xbemod_common::tr_fmt(
+                                            "settings.strategy.army_slot_val",
+                                            &[("slot", &slot.to_string())],
+                                        ),
                                     );
                                 }
                             });
@@ -1636,19 +1809,29 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::MAGNIFYING_GLASS,
-            "Village Search & Filters",
-            Some("Search, loot/TH filters & dead base"),
+            xbemod_common::tr("settings.search.title"),
+            Some(xbemod_common::tr("settings.search.sub")),
             |s, ui| {
-                widgets::toggle_switch(ui, &mut s.config.search.enabled, "Search Enabled");
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.search.enabled,
+                    xbemod_common::tr("settings.search.enabled"),
+                );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Max searches:").color(TEXT_SECONDARY));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.search.max_searches"))
+                            .color(TEXT_SECONDARY),
+                    );
                     ui.add(
                         egui::DragValue::new(&mut s.config.search.max_searches)
                             .range(1..=500),
                     );
                     ui.add_space(12.0);
-                    ui.label(RichText::new("Attacks/cycle:").color(TEXT_SECONDARY));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.search.attacks_per_cycle"))
+                            .color(TEXT_SECONDARY),
+                    );
                     ui.add(
                         egui::DragValue::new(&mut s.config.search.attacks_per_cycle)
                             .range(1..=10)
@@ -1660,7 +1843,7 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Resource Filters")
+                    RichText::new(xbemod_common::tr("settings.search.resource_filters"))
                         .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
@@ -1671,29 +1854,41 @@ impl ConfigApp {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Min Gold").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.search.min_gold"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.search.filters.min_gold)
                                 .speed(1000.0),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Min Elixir").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.search.min_elixir"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.search.filters.min_elixir)
                                 .speed(1000.0),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Min Gold + Elixir").color(TEXT_SECONDARY))
-                            .on_hover_text("0 = nonaktif; cek (Gold + Elixir) >= nilai ini. Set Min Gold & Min Elixir = 0 jika ingin filter murni dari total G+E.");
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.search.min_gold_elixir"))
+                                .color(TEXT_SECONDARY),
+                        )
+                        .on_hover_text(xbemod_common::tr("settings.search.min_gold_elixir_hint"));
                         ui.add(
                             egui::DragValue::new(&mut s.config.search.filters.min_gold_plus_elixir)
                                 .speed(1000.0),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Min Dark Elixir").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.search.min_dark"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.search.filters.min_dark_elixir)
                                 .speed(50.0),
@@ -1706,12 +1901,16 @@ impl ConfigApp {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Dead Base Detection")
+                        RichText::new(xbemod_common::tr("settings.search.dead_base_title"))
                             .size(12.5)
                             .strong()
                             .color(TEXT_SECONDARY),
                     );
-                    ui.label(RichText::new("(Belum siap / Coming soon)").small().color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.strategy.coming_soon"))
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
                 });
                 ui.add_space(4.0);
                 ui.add_enabled_ui(false, |ui| {
@@ -1719,12 +1918,12 @@ impl ConfigApp {
                     widgets::toggle_switch(
                         ui,
                         &mut s.config.search.dead_base.enabled,
-                        "Dead Base Detection Enabled",
+                        xbemod_common::tr("settings.search.dead_base_enabled"),
                     );
                     ui.add_space(4.0);
                     ui.add(
                         egui::DragValue::new(&mut s.config.search.dead_base.elixir_threshold_k)
-                            .prefix("Elixir Threshold: ")
+                            .prefix(xbemod_common::tr("settings.search.elixir_threshold"))
                             .suffix("k"),
                     );
                 });
@@ -1736,44 +1935,56 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::CLOCK,
-            "End Battle Options (EBO)",
-            Some("Early exit rules during battle monitoring"),
+            xbemod_common::tr("settings.ebo.title"),
+            Some(xbemod_common::tr("settings.ebo.sub")),
             |s, ui| {
                 let eb = &mut s.config.attack.end_battle;
                 widgets::toggle_switch(
                     ui,
                     &mut eb.stop_when_loot_zero,
-                    "Stop when remaining enemy loot is 0/0/0",
+                    xbemod_common::tr("settings.ebo.stop_loot_zero"),
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     widgets::toggle_switch(
                         ui,
                         &mut eb.stop_on_no_loot_change,
-                        "Stop on no loot change",
+                        xbemod_common::tr("settings.ebo.stop_no_loot_change"),
                     );
                     ui.add_space(8.0);
                     ui.add_enabled(
                         eb.stop_on_no_loot_change,
                         egui::DragValue::new(&mut eb.no_loot_change_secs)
                             .range(3..=120)
-                            .prefix("Wait: ")
+                            .prefix(xbemod_common::tr("settings.ebo.wait_prefix"))
                             .suffix(" s"),
                     );
                 });
                 ui.add_space(4.0);
-                widgets::toggle_switch(ui, &mut eb.stop_on_one_star, "Stop at 1 Star");
+                widgets::toggle_switch(
+                    ui,
+                    &mut eb.stop_on_one_star,
+                    xbemod_common::tr("settings.ebo.stop_one_star"),
+                );
                 ui.add_space(4.0);
-                widgets::toggle_switch(ui, &mut eb.stop_on_two_stars, "Stop at 2 Stars");
+                widgets::toggle_switch(
+                    ui,
+                    &mut eb.stop_on_two_stars,
+                    xbemod_common::tr("settings.ebo.stop_two_stars"),
+                );
                 ui.add_space(4.0);
                 widgets::toggle_switch(
                     ui,
                     &mut eb.stop_when_storage_full,
-                    "Stop when own storage full",
+                    xbemod_common::tr("settings.ebo.stop_storage_full"),
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    widgets::toggle_switch(ui, &mut eb.stop_on_pct_above, "Stop on % >=");
+                    widgets::toggle_switch(
+                        ui,
+                        &mut eb.stop_on_pct_above,
+                        xbemod_common::tr("settings.ebo.stop_pct_above"),
+                    );
                     ui.add_space(8.0);
                     ui.add_enabled(
                         eb.stop_on_pct_above,
@@ -1787,26 +1998,24 @@ impl ConfigApp {
                     widgets::toggle_switch(
                         ui,
                         &mut eb.stop_on_pct_no_change,
-                        "Stop on no % change",
+                        xbemod_common::tr("settings.ebo.stop_no_pct_change"),
                     );
                     ui.add_space(8.0);
                     ui.add_enabled(
                         eb.stop_on_pct_no_change,
                         egui::DragValue::new(&mut eb.pct_no_change_secs)
                             .range(3..=120)
-                            .prefix("Wait: ")
+                            .prefix(xbemod_common::tr("settings.ebo.wait_prefix"))
                             .suffix(" s"),
                     );
                 });
                 ui.add_space(6.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "All EBO options (0/0/0 Loot, No Loot Change, 1/2 Stars, Damage %, and Own Storage Full) are calibrated for 1080x760.",
-                        )
-                        .size(11.5)
-                        .italics()
-                        .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr("settings.ebo.calibrated_note"))
+                            .size(11.5)
+                            .italics()
+                            .color(TEXT_MUTED),
                     )
                     .wrap(),
                 );
@@ -1818,19 +2027,22 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::SHIELD,
-            "Request Clan Castle",
-            Some("Automatic CC troop request"),
+            xbemod_common::tr("settings.donate.req_title"),
+            Some(xbemod_common::tr("settings.donate.req_sub")),
             |s, ui| {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.donate.request_enabled,
-                    "Enable Request CC",
+                    xbemod_common::tr("settings.donate.req_enable"),
                 );
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Interval:").color(TEXT_SECONDARY));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.donate.interval"))
+                            .color(TEXT_SECONDARY),
+                    );
                     ui.add(
                         egui::DragValue::new(&mut s.config.donate.request_interval_secs)
                             .range(30..=3600)
@@ -1841,11 +2053,9 @@ impl ConfigApp {
                 ui.add_enabled_ui(false, |ui| {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(
-                                "Request composition editor belum aktif; saat ini mengirim request CC aktif.",
-                            )
-                            .small()
-                            .color(TEXT_MUTED),
+                            RichText::new(xbemod_common::tr("settings.donate.req_note"))
+                                .small()
+                                .color(TEXT_MUTED),
                         )
                         .wrap(),
                     );
@@ -1855,7 +2065,7 @@ impl ConfigApp {
                         "donate_request",
                         &mut s.config.donate.request_troops,
                         &mut s.list_drafts,
-                        "Troop name",
+                        xbemod_common::tr("settings.donate.troop_hint"),
                         &["Balloon", "Dragon", "ElectroDragon", "Yeti"],
                     );
                 });
@@ -1867,17 +2077,20 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::USER,
-            "Donate Clan Castle",
-            Some("Quick donate when chat badge detected or alongside Request CC"),
+            xbemod_common::tr("settings.donate.don_title"),
+            Some(xbemod_common::tr("settings.donate.don_sub")),
             |s, ui| {
                 widgets::toggle_switch(
                     ui,
                     &mut s.config.donate.donate_enabled,
-                    "Enable Donate",
+                    xbemod_common::tr("settings.donate.don_enable"),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Min Elixir to Donate:").color(TEXT_SECONDARY));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.donate.min_elixir"))
+                            .color(TEXT_SECONDARY),
+                    );
                     ui.add_enabled(
                         s.config.donate.donate_enabled,
                         egui::DragValue::new(&mut s.config.donate.min_elixir_to_donate)
@@ -1885,17 +2098,19 @@ impl ConfigApp {
                             .speed(10_000.0),
                     );
                     if s.config.donate.min_elixir_to_donate == 0 {
-                        ui.label(RichText::new("(0 = no limit)").small().color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.donate.no_limit"))
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
                     }
                 });
                 ui.add_space(6.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Cek badge merah di MainScreen tanpa cooldown; jika ada badge, donate dulu baru request. Scroll chat otomatis pakai tombol scroll.",
-                        )
-                        .small()
-                        .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr("settings.donate.don_note"))
+                            .small()
+                            .color(TEXT_MUTED),
                     )
                     .wrap(),
                 );
@@ -1907,15 +2122,18 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::BELL,
-            "Discord Notifications (Optional)",
-            Some("Webhook alerts & AttackLoot screenshots"),
+            xbemod_common::tr("settings.notify.title"),
+            Some(xbemod_common::tr("settings.notify.sub")),
             |s, ui| {
                 let w = (ui.available_width() - 155.0).clamp(140.0, 340.0);
                 egui::Grid::new("settings_notify_grid")
                     .num_columns(2)
                     .spacing([18.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Discord Webhook").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.notify.webhook"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.notify.discord_webhook)
                                 .desired_width(w)
@@ -1923,15 +2141,21 @@ impl ConfigApp {
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Discord User ID").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.notify.user_id"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::TextEdit::singleline(&mut s.config.notify.discord_user_id)
                                 .desired_width(w.min(220.0))
-                                .hint_text("Opsional: 123456789012345678 (untuk ping @mention)"),
+                                .hint_text(xbemod_common::tr("settings.notify.user_id_hint")),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Loot Summary (min)").color(TEXT_SECONDARY));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.notify.loot_summary"))
+                                .color(TEXT_SECONDARY),
+                        );
                         ui.add(
                             egui::DragValue::new(&mut s.config.notify.loot_summary_interval_mins)
                                 .range(0..=1440)
@@ -1939,22 +2163,20 @@ impl ConfigApp {
                                 .suffix(" min"),
                         );
                         ui.end_row();
-
-
                     });
                 ui.add_space(6.0);
                 ui.checkbox(
                     &mut s.config.notify.discord_attach_screenshot,
-                    "Attach screenshot PNG pada AttackLoot & alert (BotError / UpdateRequired / ManualAction)",
+                    xbemod_common::tr("settings.notify.attach_ss"),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let can_test = !s.notify_test_pending
                         && !s.config.notify.discord_webhook.trim().is_empty();
                     let label = if s.notify_test_pending {
-                        "Testing..."
+                        xbemod_common::tr("settings.notify.testing")
                     } else {
-                        "Test Discord"
+                        xbemod_common::tr("settings.notify.test_discord")
                     };
                     if ui.add_enabled(can_test, egui::Button::new(label)).clicked() {
                         s.trigger_discord_test();
@@ -1972,91 +2194,107 @@ impl ConfigApp {
                 });
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new("Catatan: Loot Summary 0 min = hanya dikirim saat bot berhenti. Simpan config setelah edit.")
+                    RichText::new(xbemod_common::tr("settings.notify.note"))
                         .small()
                         .color(TEXT_MUTED),
                 );
             },
         );
 
-        self.card_with_icon(ui, icons::SPARKLE, "Notification Events", None, |s, ui| {
-            ui.label(
-                RichText::new("Kosongkan daftar untuk mengaktifkan semua event secara otomatis.")
-                    .small()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(4.0);
-            widgets::string_list_editor(
-                ui,
-                "notify_events",
-                &mut s.config.notify.events,
-                &mut s.list_drafts,
-                "Event name",
-                xbemod_core::notify::ALL_EVENT_NAMES,
-            );
-        });
+        self.card_with_icon(
+            ui,
+            icons::SPARKLE,
+            xbemod_common::tr("settings.notify.events_title"),
+            None,
+            |s, ui| {
+                ui.label(
+                    RichText::new(xbemod_common::tr("settings.notify.events_hint"))
+                        .small()
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(4.0);
+                widgets::string_list_editor(
+                    ui,
+                    "notify_events",
+                    &mut s.config.notify.events,
+                    &mut s.list_drafts,
+                    xbemod_common::tr("settings.notify.event_input_hint"),
+                    xbemod_core::notify::ALL_EVENT_NAMES,
+                );
+            },
+        );
     }
 
     fn settings_advanced(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::EYE,
-            "Vision & Confidence",
-            Some("Template matching threshold (Donate & Vision Tester)"),
+            xbemod_common::tr("settings.advanced.vision_title"),
+            Some(xbemod_common::tr("settings.advanced.vision_sub")),
             |s, ui| {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::DragValue::new(&mut s.config.advanced.template_confidence)
                             .range(0.0..=1.0)
                             .speed(0.01)
-                            .prefix("Template Confidence: "),
+                            .prefix(xbemod_common::tr("settings.advanced.template_conf")),
                     );
                 });
             },
         );
 
-        self.card_with_icon(ui, icons::WRENCH, "Runtime Flags", None, |s, ui| {
-            widgets::toggle_switch(
-                ui,
-                &mut s.config.general.auto_launch,
-                "Auto-launch emulator instance if not running",
-            );
-            ui.add_space(4.0);
-            widgets::toggle_switch(
-                ui,
-                &mut s.config.advanced.debug_images,
-                "Save debug screenshots (Profiles/<profile>/Logs/)"
-            );
-            ui.add_space(4.0);
-            widgets::toggle_switch(ui, &mut s.config.advanced.headless, "Hide emulator when bot start");
-            ui.add_space(4.0);
-            widgets::toggle_switch(
-                ui,
-                &mut s.config.advanced.multi_instance,
-                "Allow multi-instance",
-            );
-        });
+        self.card_with_icon(
+            ui,
+            icons::WRENCH,
+            xbemod_common::tr("settings.advanced.flags_title"),
+            None,
+            |s, ui| {
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.general.auto_launch,
+                    xbemod_common::tr("settings.advanced.auto_launch"),
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.advanced.debug_images,
+                    xbemod_common::tr("settings.advanced.debug_images"),
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.advanced.headless,
+                    xbemod_common::tr("settings.advanced.headless"),
+                );
+                ui.add_space(4.0);
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.advanced.multi_instance,
+                    xbemod_common::tr("settings.advanced.multi_instance"),
+                );
+            },
+        );
     }
 
     fn card_shared_prefs(&mut self, ui: &mut egui::Ui) {
         self.card_with_icon(
             ui,
             icons::USER,
-            "Supercell ID Data (shared_prefs)",
-            Some("Pull backup akun dari MuMu atau push shared_prefs (butuh Root ON di MuMu)"),
+            xbemod_common::tr("settings.prefs.title"),
+            Some(xbemod_common::tr("settings.prefs.sub")),
             |s, ui| {
                 ui.label(
-                    RichText::new(
-                        "Folder target berisi file .xml akun Supercell ID (mis. storage.xml, storage_new.xml). \
-                         Bisa arahkan ke backup MyBot.run atau folder profile default.",
-                    )
-                    .size(12.0)
-                    .color(TEXT_MUTED),
+                    RichText::new(xbemod_common::tr("settings.prefs.desc"))
+                        .size(12.0)
+                        .color(TEXT_MUTED),
                 );
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Folder").color(TEXT_SECONDARY));
+                    ui.label(
+                        RichText::new(xbemod_common::tr("settings.prefs.folder"))
+                            .color(TEXT_SECONDARY),
+                    );
                     let w = (ui.available_width() - 185.0).max(120.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut s.prefs_dir_input)
@@ -2064,15 +2302,15 @@ impl ConfigApp {
                             .hint_text("Profiles/<name>/shared_prefs"),
                     );
                     if ui
-                        .button("Profile")
-                        .on_hover_text("Reset ke folder Profiles/<profile>/shared_prefs")
+                        .button(xbemod_common::tr("settings.prefs.profile_btn"))
+                        .on_hover_text(xbemod_common::tr("settings.prefs.profile_btn_hint"))
                         .clicked()
                     {
                         s.reset_prefs_dir_to_profile();
                     }
                     if ui
-                        .button(format!("{} Open", icons::FOLDER))
-                        .on_hover_text("Buka folder di Windows Explorer")
+                        .button(format!("{} {}", icons::FOLDER, xbemod_common::tr("common.open")))
+                        .on_hover_text(xbemod_common::tr("settings.prefs.open_btn_hint"))
                         .clicked()
                     {
                         s.open_prefs_folder();
@@ -2082,7 +2320,7 @@ impl ConfigApp {
                 ui.add_space(6.0);
                 ui.checkbox(
                     &mut s.prefs_relaunch,
-                    "Launch Clash of Clans automatically after Push",
+                    xbemod_common::tr("settings.prefs.relaunch"),
                 );
                 ui.add_space(6.0);
 
@@ -2091,7 +2329,7 @@ impl ConfigApp {
                         if widgets::cta_button(
                             ui,
                             icons::ARROW_DOWN,
-                            "Pull from MuMu",
+                            xbemod_common::tr("settings.prefs.pull_btn"),
                             crate::theme::ACCENT,
                         )
                         .clicked()
@@ -2101,7 +2339,7 @@ impl ConfigApp {
                         if widgets::cta_button(
                             ui,
                             icons::ARROW_UP,
-                            "Push to MuMu",
+                            xbemod_common::tr("settings.prefs.push_btn"),
                             crate::theme::SUCCESS_SOLID,
                         )
                         .clicked()
@@ -2143,8 +2381,8 @@ impl ConfigApp {
         self.card_with_icon(
             ui,
             icons::TERMINAL_WINDOW,
-            "ADB & Diagnostics",
-            Some("Buka terminal interaktif adb shell ke instance MuMu aktif (bisa dipakai saat bot running)"),
+            xbemod_common::tr("settings.adb.title"),
+            Some(xbemod_common::tr("settings.adb.sub")),
             |s, ui| {
                 let port = xbemod_emulator::adb_server_port();
                 let inst = if s.emu.instance.trim().is_empty() {
@@ -2156,7 +2394,7 @@ impl ConfigApp {
                     if widgets::cta_button(
                         ui,
                         icons::TERMINAL_WINDOW,
-                        "Open ADB Shell",
+                        xbemod_common::tr("settings.adb.open_shell"),
                         crate::theme::ACCENT,
                     )
                     .clicked()
@@ -2164,9 +2402,12 @@ impl ConfigApp {
                         s.open_adb_shell();
                     }
                     ui.label(
-                        RichText::new(format!("Instance #{}  |  ADB server port: {}", inst, port))
-                            .size(12.0)
-                            .color(TEXT_MUTED),
+                        RichText::new(xbemod_common::tr_fmt(
+                            "settings.adb.info",
+                            &[("inst", &inst), ("port", &port.to_string())],
+                        ))
+                        .size(12.0)
+                        .color(TEXT_MUTED),
                     );
                 });
 

@@ -427,7 +427,7 @@ pub fn optional_string_edit(
         if value.is_some()
             && ui
                 .button(RichText::new(icons::X).color(DANGER))
-                .on_hover_text("Clear")
+                .on_hover_text(xbemod_common::tr("common.clear"))
                 .clicked()
         {
             *value = None;
@@ -465,7 +465,7 @@ pub fn optional_path_edit(
         if value.is_some()
             && ui
                 .button(RichText::new(icons::X).color(DANGER))
-                .on_hover_text("Clear")
+                .on_hover_text(xbemod_common::tr("common.clear"))
                 .clicked()
         {
             *value = None;
@@ -487,7 +487,11 @@ pub fn string_list_editor(
     let mut remove_idx: Option<usize> = None;
 
     if items.is_empty() {
-        ui.label(RichText::new("No items added yet.").italics().color(TEXT_MUTED));
+        ui.label(
+            RichText::new(xbemod_common::tr("common.no_items"))
+                .italics()
+                .color(TEXT_MUTED),
+        );
     } else {
         let len = items.len();
         for (i, item) in items.iter_mut().enumerate() {
@@ -503,21 +507,21 @@ pub fn string_list_editor(
                     ui.add(egui::TextEdit::singleline(item).desired_width(row_w));
                     if ui
                         .add_enabled(i > 0, egui::Button::new(icons::ARROW_UP))
-                        .on_hover_text("Move up")
+                        .on_hover_text(xbemod_common::tr("common.move_up"))
                         .clicked()
                     {
                         move_up = Some(i);
                     }
                     if ui
                         .add_enabled(i + 1 < len, egui::Button::new(icons::ARROW_DOWN))
-                        .on_hover_text("Move down")
+                        .on_hover_text(xbemod_common::tr("common.move_down"))
                         .clicked()
                     {
                         move_down = Some(i);
                     }
                     if ui
                         .button(RichText::new(icons::TRASH).color(DANGER))
-                        .on_hover_text("Remove")
+                        .on_hover_text(xbemod_common::tr("common.remove"))
                         .clicked()
                     {
                         remove_idx = Some(i);
@@ -546,7 +550,10 @@ pub fn string_list_editor(
                     .hint_text(hint),
             );
             let enter = resp.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-            if (ui.button(format!("{}  Add", icons::PLUS)).clicked() || enter)
+            if (ui
+                .button(format!("{}  {}", icons::PLUS, xbemod_common::tr("common.add")))
+                .clicked()
+                || enter)
                 && !draft.trim().is_empty()
             {
                 items.push(draft.trim().to_string());
@@ -558,7 +565,11 @@ pub fn string_list_editor(
     if !presets.is_empty() {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Quick add:").size(11.5).color(TEXT_MUTED));
+            ui.label(
+                RichText::new(xbemod_common::tr("common.quick_add"))
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
             for preset in presets {
                 let exists = items.iter().any(|x| x == preset);
                 let btn = egui::Button::new(

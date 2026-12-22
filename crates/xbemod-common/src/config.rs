@@ -56,8 +56,8 @@ pub struct GeneralConfig {
     pub emulator: String,
     /// Emulator instance name.
     pub instance: String,
-    /// UI language code.
-    pub language: String,
+    /// UI & activity log language.
+    pub language: crate::UiLanguage,
     /// Screen capture backend: "Adb" (memory stream, default) or "SharedFolder".
     pub background_mode: String,
     /// Path to MuMu shared folder (only used for SharedFolder mode).
@@ -141,7 +141,7 @@ impl Default for GeneralConfig {
             profile_name: "xbemod".to_string(),
             emulator: "MuMu".to_string(),
             instance: "0".to_string(),
-            language: "en".to_string(),
+            language: crate::UiLanguage::default(),
             background_mode: "Adb".to_string(),
             shared_folder_path: None,
             auto_launch: true,
@@ -951,5 +951,17 @@ mod tests {
         let parsed: BotConfig = toml::from_str(&toml_str).unwrap();
         assert!(parsed.village.achievements);
         assert_eq!(parsed.village.collect_interval_secs, 900);
+    }
+
+    #[test]
+    fn general_language_deserializes_legacy_and_unknown_to_en() {
+        let parsed_id: BotConfig = toml::from_str("[general]\nlanguage = \"id\"\n").unwrap();
+        assert_eq!(parsed_id.general.language, crate::UiLanguage::Id);
+
+        let parsed_en: BotConfig = toml::from_str("[general]\nlanguage = \"en\"\n").unwrap();
+        assert_eq!(parsed_en.general.language, crate::UiLanguage::En);
+
+        let parsed_unknown: BotConfig = toml::from_str("[general]\nlanguage = \"zz\"\n").unwrap();
+        assert_eq!(parsed_unknown.general.language, crate::UiLanguage::En);
     }
 }

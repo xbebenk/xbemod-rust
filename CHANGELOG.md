@@ -4,6 +4,13 @@ Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membua
 
 ## [Unreleased]
 
+## [0.4.4]
+- **Multi-Language Support (English & Bahasa Indonesia)**: Menambahkan dukungan multi-bahasa untuk seluruh GUI utama (`xbemod-gui`), status langkah live di Dashboard (`BotTelemetry.step_label`), notifikasi Discord (`notify.rs` & alert di `bot.rs`), dan menu system tray (diambil saat startup) dengan 725 key terjemahan yang sinkron 100% di `en.toml` dan `id.toml`.
+- **Live Language Switch & Backward-Compatible Config**: Menambahkan dropdown **UI Language / Bahasa UI** di tab **General & Accounts** yang langsung mengubah bahasa tanpa restart dan tersimpan otomatis ke `Profiles/<name>/config.toml`. `GeneralConfig.language` dimigrasi ke enum `UiLanguage` (`En`, `Id`) dengan deserialisasi aman (string tak dikenal otomatis fallback ke `en`) serta fallback key otomatis ke `en.toml`.
+- **Debug-Friendly Log & Vision Policy**: Seluruh log teknis `tracing::` (`Logs/xbemod.log`), tab **Vision Tester**, serta nama item/unit/bangunan CoC sengaja dipertahankan dalam bahasa Inggris agar mudah dicari dan didiagnosis saat ada laporan bug di GitHub Issues.
+- **Pondasi & Automated Locale Tests**: Menambahkan modul `xbemod-common::i18n` berbasis `AtomicU8` (lock-free) + `OnceLock` TOML bundles (`include_str!`), lengkap dengan unit test otomatis yang memvalidasi sintaks TOML, kesamaan key 100%, tidak adanya string kosong, serta kecocokan placeholder `{...}` antar bahasa.
+- **Panduan Kontributor Multi-Bahasa (`docs/i18n.md`)**: Menambahkan dokumentasi lengkap langkah demi langkah untuk menambahkan bahasa baru (termasuk aturan placeholder, catatan font non-Latin, dan checklist test) — silakan buka [`docs/i18n.md`](docs/i18n.md) bagi yang ingin berkontribusi terjemahan bahasa lain!
+
 ## [0.4.3]
 - **Builder Base Wall Upgrade**: Runner mandiri 2-pass BB Builder Menu (maks 8 scroll) dengan konfigurasi independen (`wallbb_enabled`, `use_gold/elixir`, `min_gold/elixir`), aturan `BB_WALL_MIN_ELIXIR_COST = 400_000` (skip otomatis Wall lv 1–6 Gold-only saat pakai Elixir), guard `allow_decrease = false` terhadap glitch OCR pindah tab, konfirmasi via `upgrade_window_bb` + safe rect, serta tombol **Test BB Upgrade Wall** di Vision Tester.
 - **Wall Min-Cost Cache & Rightmost `add_wall` Matcher**: Menambahkan multi-match `match_all_in_rect` yang selalu memilih kandidat `+1` paling kanan (mencegah salah klik tombol `+10` di Main Village & Builder Base), serta cache cost Wall per akun (`main_wall_cache` / `bb_wall_cache`) untuk skip membuka Builder Menu saat saldo di bawah batas minimum.

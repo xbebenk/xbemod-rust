@@ -410,15 +410,19 @@ pub fn send_test_discord(cfg: &NotifyConfig, ctx: &NotifyContext) -> Result<()> 
     let msg = NotifyMessage {
         event: NotifyEvent::ManualAction,
         severity: NotifySeverity::Success,
-        title: "xbeMod Discord Test".to_string(),
-        description: "Webhook terhubung dan siap mengirim notifikasi bot!".to_string(),
+        title: xbemod_common::tr("notify.test_title").to_string(),
+        description: xbemod_common::tr("notify.test_desc").to_string(),
         fields: vec![
-            ("Profile".to_string(), ctx.profile_name.clone(), true),
-            ("Emulator".to_string(), format!("{} ({})", ctx.emulator, ctx.instance), true),
+            (xbemod_common::tr("notify.field_profile").to_string(), ctx.profile_name.clone(), true),
             (
-                "Event Filter".to_string(),
+                xbemod_common::tr("notify.field_emulator").to_string(),
+                format!("{} ({})", ctx.emulator, ctx.instance),
+                true,
+            ),
+            (
+                xbemod_common::tr("notify.field_event_filter").to_string(),
                 if cfg.events.is_empty() {
-                    "Semua event aktif".to_string()
+                    xbemod_common::tr("notify.all_events").to_string()
                 } else {
                     cfg.events.join(", ")
                 },
@@ -427,7 +431,7 @@ pub fn send_test_discord(cfg: &NotifyConfig, ctx: &NotifyContext) -> Result<()> 
         ],
         ping: sanitize_user_id(&cfg.discord_user_id).is_some(),
         screenshot_path: None,
-            delete_screenshot_after_send: false,
+        delete_screenshot_after_send: false,
         cooldown_key: None,
         cooldown: Duration::ZERO,
     };
@@ -437,16 +441,36 @@ pub fn send_test_discord(cfg: &NotifyConfig, ctx: &NotifyContext) -> Result<()> 
 
 fn loot_summary_fields(report: &SessionLootReport, elapsed_secs: u64) -> Vec<(String, String, bool)> {
     vec![
-        ("Durasi".to_string(), format_duration_hms(elapsed_secs), true),
         (
-            "Attacks / Wins".to_string(),
+            xbemod_common::tr("notify.field_duration").to_string(),
+            format_duration_hms(elapsed_secs),
+            true,
+        ),
+        (
+            xbemod_common::tr("notify.field_attacks_wins").to_string(),
             format!("{} / {}", report.total_attacks, report.total_wins),
             true,
         ),
-        ("Searches".to_string(), format_number(report.total_searches as u64), true),
-        ("Gold".to_string(), format_number(report.total_gold), true),
-        ("Elixir".to_string(), format_number(report.total_elixir), true),
-        ("Dark Elixir".to_string(), format_number(report.total_dark), true),
+        (
+            xbemod_common::tr("notify.field_searches").to_string(),
+            format_number(report.total_searches as u64),
+            true,
+        ),
+        (
+            xbemod_common::tr("notify.field_gold").to_string(),
+            format_number(report.total_gold),
+            true,
+        ),
+        (
+            xbemod_common::tr("notify.field_elixir").to_string(),
+            format_number(report.total_elixir),
+            true,
+        ),
+        (
+            xbemod_common::tr("notify.field_dark").to_string(),
+            format_number(report.total_dark),
+            true,
+        ),
     ]
 }
 
@@ -569,11 +593,14 @@ impl Notifier {
         self.send(NotifyMessage {
             event: NotifyEvent::BotStarted,
             severity: NotifySeverity::Success,
-            title: "Bot Started".to_string(),
-            description: format!("Bot mulai berjalan untuk **{}**.", self.ctx.profile_name),
+            title: xbemod_common::tr("notify.bot_started_title").to_string(),
+            description: xbemod_common::tr_fmt(
+                "notify.bot_started_desc",
+                &[("profile", &self.ctx.profile_name)],
+            ),
             fields: vec![
-                ("Emulator".to_string(), self.ctx.emulator.clone(), true),
-                ("Instance".to_string(), self.ctx.instance.clone(), true),
+                (xbemod_common::tr("notify.field_emulator").to_string(), self.ctx.emulator.clone(), true),
+                (xbemod_common::tr("notify.field_instance").to_string(), self.ctx.instance.clone(), true),
             ],
             ping: false,
             screenshot_path: None,
@@ -598,8 +625,8 @@ impl Notifier {
             } else {
                 NotifySeverity::Warning
             },
-            title: "Bot Stopped".to_string(),
-            description: format!("Alasan: **{}**", reason),
+            title: xbemod_common::tr("notify.bot_stopped_title").to_string(),
+            description: xbemod_common::tr_fmt("notify.bot_stopped_desc", &[("reason", reason)]),
             fields,
             ping: fatal,
             screenshot_path: None,
@@ -619,7 +646,7 @@ impl Notifier {
             event: NotifyEvent::LootSummary,
             severity: NotifySeverity::Info,
             title: title.to_string(),
-            description: "Ringkasan loot sesi berjalan.".to_string(),
+            description: xbemod_common::tr("notify.loot_summary_desc").to_string(),
             fields: loot_summary_fields(report, elapsed_secs),
             ping: false,
             screenshot_path: None,
@@ -664,11 +691,11 @@ impl Notifier {
         self.send(NotifyMessage {
             event: NotifyEvent::UpgradeStarted,
             severity: NotifySeverity::Success,
-            title: "Upgrade Started".to_string(),
-            description: format!("**{}** mulai di-upgrade.", item),
+            title: xbemod_common::tr("notify.upgrade_started_title").to_string(),
+            description: xbemod_common::tr_fmt("notify.upgrade_started_desc", &[("item", item)]),
             fields: vec![
-                ("Category".to_string(), category.to_string(), true),
-                ("Cost".to_string(), cost_text.to_string(), true),
+                (xbemod_common::tr("notify.field_category").to_string(), category.to_string(), true),
+                (xbemod_common::tr("notify.field_cost").to_string(), cost_text.to_string(), true),
             ],
             ping: false,
             screenshot_path: None,
@@ -689,20 +716,32 @@ impl Notifier {
             .destruction_pct
             .map(|p| format!(" ({}%)", p))
             .unwrap_or_default();
-        let outcome = if is_win { "Victory" } else { "Defeat" };
-        let title = format!("Attack #{} — {} {}{}", entry.index, outcome, stars_str, pct_str);
+        let outcome = if is_win {
+            xbemod_common::tr("notify.attack_win")
+        } else {
+            xbemod_common::tr("notify.attack_lose")
+        };
+        let title = xbemod_common::tr_fmt(
+            "notify.attack_title",
+            &[
+                ("idx", &entry.index.to_string()),
+                ("outcome", outcome),
+                ("stars", &stars_str),
+                ("pct", &pct_str),
+            ],
+        );
 
         let mut fields = vec![
-            ("Mode".to_string(), entry.strategy.clone(), true),
-            ("Searches".to_string(), format_number(entry.searches as u64), true),
-            ("Durasi".to_string(), format_duration_hms(entry.duration_secs), true),
-            ("Gold".to_string(), format_number(entry.gained_loot.gold), true),
-            ("Elixir".to_string(), format_number(entry.gained_loot.elixir), true),
-            ("Dark Elixir".to_string(), format_number(entry.gained_loot.dark), true),
+            (xbemod_common::tr("notify.field_mode").to_string(), entry.strategy.clone(), true),
+            (xbemod_common::tr("notify.field_searches").to_string(), format_number(entry.searches as u64), true),
+            (xbemod_common::tr("notify.field_duration").to_string(), format_duration_hms(entry.duration_secs), true),
+            (xbemod_common::tr("notify.field_gold").to_string(), format_number(entry.gained_loot.gold), true),
+            (xbemod_common::tr("notify.field_elixir").to_string(), format_number(entry.gained_loot.elixir), true),
+            (xbemod_common::tr("notify.field_dark").to_string(), format_number(entry.gained_loot.dark), true),
         ];
         if entry.bonus_loot.gold > 0 || entry.bonus_loot.elixir > 0 || entry.bonus_loot.dark > 0 {
             fields.push((
-                "Win Bonus".to_string(),
+                xbemod_common::tr("notify.field_win_bonus").to_string(),
                 format!(
                     "G: {} | E: {} | D: {}",
                     format_number(entry.bonus_loot.gold),
@@ -721,7 +760,13 @@ impl Notifier {
                 NotifySeverity::Warning
             },
             title,
-            description: format!("Hasil battle #{} ({})", entry.index, entry.end_reason),
+            description: xbemod_common::tr_fmt(
+                "notify.attack_desc",
+                &[
+                    ("idx", &entry.index.to_string()),
+                    ("reason", &entry.end_reason),
+                ],
+            ),
             fields,
             ping: false,
             screenshot_path,

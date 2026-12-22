@@ -8,6 +8,7 @@
 pub mod config;
 pub mod debug;
 pub mod error;
+pub mod i18n;
 pub mod locks;
 pub mod log_cleanup;
 pub mod power;
@@ -16,6 +17,7 @@ pub mod profile;
 pub use config::*;
 pub use debug::*;
 pub use error::*;
+pub use i18n::*;
 pub use locks::*;
 pub use log_cleanup::*;
 pub use power::*;

@@ -229,7 +229,7 @@ impl Bot {
         if !self.needs_converge {
             return Ok(None);
         }
-        self.set_telemetry_step("Converging camera");
+        self.set_telemetry_step(xbemod_common::tr("step.converging_camera"));
         tracing::info!("Menyesuaikan kamera desa (zoomout & center)...");
         let res = converge_view(self, 6, 25, 0.9, 1.2, false).await?;
         tracing::info!(
@@ -518,7 +518,7 @@ impl Bot {
                 err,
                 self.package
             );
-            self.set_telemetry_step("Recovering frozen game (restart app)");
+            self.set_telemetry_step(xbemod_common::tr("step.recover_restart_app"));
             if let Err(re) = self.emulator.restart_app(&self.package).await {
                 tracing::warn!("restart_app gagal: {}", re);
             } else {
@@ -550,7 +550,7 @@ impl Bot {
 
         // Tahap 2: Full emulator relaunch.
         tracing::warn!("Memicu emulator.relaunch() untuk memulihkan game freeze...");
-        self.set_telemetry_step("Recovering frozen game (relaunch emulator)");
+        self.set_telemetry_step(xbemod_common::tr("step.recover_relaunch_emu"));
         self.emulator.relaunch().await?;
         crate::control::check_control().await?;
         self.needs_converge = true;
@@ -925,7 +925,7 @@ impl Bot {
         if !self.auto_upgrade_config.walls.enabled {
             return Ok(false);
         }
-        self.set_telemetry_step("Village report & wall upgrade");
+        self.set_telemetry_step(xbemod_common::tr("step.village_report_wall"));
         let report = self.read_village_report().await?;
         if self.check_abort().is_some() {
             return Ok(false);
@@ -947,7 +947,7 @@ impl Bot {
     }
 
     async fn run_upgrade_phase(&mut self) -> Result<bool> {
-        self.set_telemetry_step("Village report & auto-upgrade");
+        self.set_telemetry_step(xbemod_common::tr("step.village_report_upgrade"));
         let report = self.read_village_report().await?;
         if self.check_abort().is_some() {
             return Ok(false);
@@ -1007,7 +1007,7 @@ impl Bot {
     /// FirstCheck routine: MainScreen -> Converge -> VillageReport + TH ->
     /// (if halted & builder ready -> Auto-Upgrade -> VillageReport & check halt -> Converge zoom).
     async fn first_check_routine(&mut self) -> Result<(bool, bool, Option<bool>)> {
-        self.set_telemetry_step("FirstCheck: MainScreen & converge");
+        self.set_telemetry_step(xbemod_common::tr("step.first_check_main"));
         if !self.is_on_main_village_now().await {
             self.ensure_main_village(Duration::from_secs(120)).await?;
         }
@@ -1019,7 +1019,7 @@ impl Bot {
             return Ok((false, false, Some(cont)));
         }
 
-        self.set_telemetry_step("FirstCheck: VillageReport & TH");
+        self.set_telemetry_step(xbemod_common::tr("step.first_check_report"));
         if let Err(e) = crate::village::townhall::detect_own_th_level(
             self,
             xbemod_common::save_debug_images(self.config.advanced.debug_images),
@@ -1063,7 +1063,7 @@ impl Bot {
                 can_try_upgrade
             );
             if can_try_wall {
-                self.set_telemetry_step("FirstCheck: Upgrade Wall");
+                self.set_telemetry_step(xbemod_common::tr("step.first_check_wall"));
                 if crate::auto_upgrade::walls::run_wall_upgrade(self).await? {
                     upgraded = true;
                 }
@@ -1072,7 +1072,7 @@ impl Bot {
                 }
             }
             if can_try_upgrade {
-                self.set_telemetry_step("FirstCheck: Auto-Upgrade");
+                self.set_telemetry_step(xbemod_common::tr("step.first_check_upgrade"));
                 run_auto_upgrade(self).await?;
                 upgraded = true;
             }
@@ -1142,7 +1142,7 @@ impl Bot {
             if self.has_dark_storage.is_none() {
                 let _ = self.inspect_main_storage_status().await;
             }
-            self.set_telemetry_step(&format!("Attack {}/{}", idx + 1, max_attacks));
+            self.set_telemetry_step(&xbemod_common::tr_fmt("step.attack", &[("idx", &(idx + 1).to_string()), ("max", &max_attacks.to_string())]));
             let Some(summary) = crate::attack::run_attack_cycle(self).await? else {
                 tracing::info!(
                     "attack_loop: attack {}/{} selesai tanpa battle (no troops / batal); akhiri attack loop.",
@@ -1198,10 +1198,12 @@ impl Bot {
             }
 
             if self.config.donate.request_enabled || self.config.donate.donate_enabled {
-                self.set_telemetry_step(&format!(
-                    "Chat Request/Donate (post-attack {}/{})",
-                    idx + 1,
-                    max_attacks
+                self.set_telemetry_step(&xbemod_common::tr_fmt(
+                    "step.post_attack_chat",
+                    &[
+                        ("idx", &(idx + 1).to_string()),
+                        ("max", &max_attacks.to_string()),
+                    ],
                 ));
                 crate::donate::maybe_run_chat_routine(self).await?;
                 if let Some(cont) = self.check_abort() {
@@ -1209,10 +1211,12 @@ impl Bot {
                 }
             }
 
-            self.set_telemetry_step(&format!(
-                "Village Report & Storage (post-attack {}/{})",
-                idx + 1,
-                max_attacks
+            self.set_telemetry_step(&xbemod_common::tr_fmt(
+                "step.post_attack_report",
+                &[
+                    ("idx", &(idx + 1).to_string()),
+                    ("max", &max_attacks.to_string()),
+                ],
             ));
             let post_report = self.read_village_report().await?;
             if let Some(cont) = self.check_abort() {
@@ -1258,7 +1262,7 @@ impl Bot {
         if !is_cooldown_due(self.last_daily_bonus_check, self.collect_interval, now) {
             return Ok(());
         }
-        self.set_telemetry_step("Checking Daily / Season Challenges");
+        self.set_telemetry_step(xbemod_common::tr("step.daily_bonus"));
         match crate::village::daily_bonus::claim_daily_bonus(self).await {
             Ok(claimed) => {
                 if claimed > 0 {
@@ -1281,7 +1285,7 @@ impl Bot {
         if !is_cooldown_due(self.last_free_magic_check, self.collect_interval, now) {
             return Ok(());
         }
-        self.set_telemetry_step("Checking Free Magic Items");
+        self.set_telemetry_step(xbemod_common::tr("step.free_magic_items"));
         match crate::village::free_magic_items::collect_free_magic_items(self).await {
             Ok(used) => {
                 if used > 0 {
@@ -1311,7 +1315,7 @@ impl Bot {
             }
             return Ok(());
         }
-        self.set_telemetry_step("Checking Achievements");
+        self.set_telemetry_step(xbemod_common::tr("step.achievements"));
         crate::village::achievements::check_achievements_if_badge(self).await?;
         self.last_achievements_check = Some(Instant::now());
         Ok(())
@@ -1325,7 +1329,7 @@ impl Bot {
         if !is_cooldown_due(self.last_clan_capital_check, self.collect_interval, now) {
             return Ok(());
         }
-        self.set_telemetry_step("Collecting Clan Capital Gold");
+        self.set_telemetry_step(xbemod_common::tr("step.cc_forge_gold"));
         match crate::village::clan_capital::collect_clan_capital_gold(self).await {
             Ok(true) => {
                 tracing::info!("Clan Capital Gold: berhasil diklaim.");
@@ -1348,7 +1352,7 @@ impl Bot {
         if !is_cooldown_due(self.last_clear_obstacles_check, self.collect_interval, now) {
             return Ok(());
         }
-        self.set_telemetry_step("Clearing Obstacles");
+        self.set_telemetry_step(xbemod_common::tr("step.clear_obstacles"));
         match crate::village::obstacles::clear_obstacles(self).await {
             Ok(n) => {
                 if n > 0 {
@@ -1378,7 +1382,7 @@ impl Bot {
         }
 
         let acc_slot = self.switch_accounts.get(self.account_cursor).copied().unwrap_or(0);
-        self.set_telemetry_step("Clan Capital Raid");
+        self.set_telemetry_step(xbemod_common::tr("step.capital_raid"));
 
         let outcome = crate::capital::run_capital_routine(self).await?;
         self.last_capital_attack = Some(Instant::now());
@@ -1411,24 +1415,31 @@ impl Bot {
                 );
                 if battles_run > 0 {
                     let rep_str = fmt_report(&report_after.or(report_before));
-                    let detail = format!(
-                        "Battles: {} | Remain: {} | {}",
-                        battles_run,
-                        remain_attacks.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string()),
-                        rep_str
+                    let remain_str = remain_attacks
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "-".to_string());
+                    let detail = xbemod_common::tr_fmt(
+                        "notify.capital_done_detail",
+                        &[
+                            ("battles", &battles_run.to_string()),
+                            ("remain", &remain_str),
+                            ("report", &rep_str),
+                        ],
                     );
-                    self.notifier
-                        .notify_capital_raid_summary("Clan Capital Raid Selesai", &detail);
+                    self.notifier.notify_capital_raid_summary(
+                        xbemod_common::tr("notify.capital_done_title"),
+                        &detail,
+                    );
                 }
             }
             crate::capital::CapitalRoutineOutcome::RaidNeedsStart { report } => {
                 self.record_capital_outcome("NeedsStart", None, report.as_ref(), None);
-                let detail = format!(
-                    "Tombol Start Raid terdeteksi (belum di-start Leader/Co-leader). Bot TIDAK mengklik dan kembali aman ke Home Village. {}",
-                    fmt_report(&report)
+                let detail = xbemod_common::tr_fmt(
+                    "notify.capital_needs_start_detail",
+                    &[("report", &fmt_report(&report))],
                 );
                 self.notifier.notify_manual_action(
-                    "Clan Capital Raid Belum Dimulai",
+                    xbemod_common::tr("notify.capital_needs_start_title"),
                     &detail,
                     Some(format!("capital_needs_start_{}", acc_slot)),
                     Duration::from_secs(6 * 3600),
@@ -1440,19 +1451,26 @@ impl Bot {
                 self.capital_disabled_no_miner = true;
                 let auto_scope = if self.switch_accounts.len() <= 1 {
                     self.config.village.capital_attack_enabled = false;
-                    "Attack Capital dinonaktifkan otomatis."
+                    xbemod_common::tr("notify.capital_disabled_single")
                 } else {
-                    "Attack Capital dinonaktifkan untuk akun ini pada sesi berjalan."
+                    xbemod_common::tr("notify.capital_disabled_multi")
                 };
-                let detail = format!(
-                    "super_miner.png tidak ditemukan di window AttackNow (battles selesai: {}). {} {}",
+                let rep_str = fmt_report(&report);
+                tracing::warn!(
+                    "Capital routine: super_miner.png not found in AttackNow window (battles_done={}). {}",
                     battles_run,
-                    auto_scope,
-                    fmt_report(&report)
+                    rep_str
                 );
-                tracing::warn!("Capital routine: {}", detail);
+                let detail = xbemod_common::tr_fmt(
+                    "notify.capital_no_miner_detail",
+                    &[
+                        ("battles", &battles_run.to_string()),
+                        ("scope", auto_scope),
+                        ("report", &rep_str),
+                    ],
+                );
                 self.notifier.notify_manual_action(
-                    "Attack Capital Auto-Disabled (No Super Miner)",
+                    xbemod_common::tr("notify.capital_no_miner_title"),
                     &detail,
                     Some(format!("capital_no_miner_{}", acc_slot)),
                     Duration::from_secs(6 * 3600),
@@ -1623,7 +1641,7 @@ impl Bot {
         }
 
         self.pending_switch_target = Some((next_account, next_cursor));
-        self.set_telemetry_step(&format!("Switching to slot #{}", next_account));
+        self.set_telemetry_step(&xbemod_common::tr_fmt("step.switch_account", &[("slot", &next_account.to_string())]));
         crate::village::switch_account(self, next_account).await?;
         self.pending_switch_target = None;
 
@@ -1686,19 +1704,20 @@ impl Bot {
             .get(self.account_cursor)
             .map(|&slot| self.config.general.account_label(slot));
         self.notifier.update_account(acc_label);
+        xbemod_common::set_current_language(self.config.general.language);
         self.notifier.notify_bot_started();
         if let Ok(mut t) = self.telemetry.lock() {
             t.adb_serial = self.emulator.serial().to_string();
             t.session_elapsed_secs = self.session_started.elapsed().as_secs();
             t.account_total = self.switch_accounts.len();
-            t.step_label = "Starting".to_string();
+            t.step_label = xbemod_common::tr("step.starting").to_string();
         }
 
         loop {
             match self.run_state() {
                 RunState::Stopped => break,
                 RunState::Paused => {
-                    self.set_telemetry_step("Paused");
+                    self.set_telemetry_step(xbemod_common::tr("step.paused"));
                     tokio::time::sleep(Duration::from_millis(500)).await;
                     continue;
                 }
@@ -1712,8 +1731,11 @@ impl Bot {
                     .unwrap_or(true)
                 {
                     let elapsed = self.session_started.elapsed().as_secs();
-                    self.notifier
-                        .notify_loot_summary("Periodic Loot Summary", &self.attack_report, elapsed);
+                    self.notifier.notify_loot_summary(
+                        xbemod_common::tr("notify.loot_summary_title"),
+                        &self.attack_report,
+                        elapsed,
+                    );
                     self.last_loot_summary_notify = Some(Instant::now());
                 }
             }
@@ -1768,15 +1790,16 @@ impl Bot {
                         )
                     });
                     if is_update_required {
-                        tracing::error!("Game membutuhkan update; menghentikan bot.");
-                        self.stop_reason = Some("Game membutuhkan update".to_string());
+                        tracing::error!("Game requires an update; stopping bot.");
+                        self.stop_reason =
+                            Some(xbemod_common::tr("notify.update_required_reason").to_string());
                         self.stop_is_fatal = true;
                         let shot = (!self.screenshot_path.as_os_str().is_empty())
                             .then(|| self.screenshot_path.clone());
                         self.notifier.notify_error(
                             crate::notify::NotifyEvent::UpdateRequired,
-                            "Update Required",
-                            "Clash of Clans membutuhkan update; bot dihentikan otomatis.",
+                            xbemod_common::tr("notify.update_required_title"),
+                            xbemod_common::tr("notify.update_required_detail"),
                             shot,
                             true,
                         );
@@ -1798,40 +1821,47 @@ impl Bot {
                             self.obstacle_stuck_restarts += 1;
                             let attempt = self.obstacle_stuck_restarts;
                             tracing::warn!(
-                                "Nyangkut obstacle/unknown (restart CoC {}/{}): {e:#}",
+                                "Stuck on obstacle/unknown (restart CoC {}/{}): {e:#}",
                                 attempt,
                                 MAX_OBSTACLE_COC_RESTARTS
                             );
-                            self.set_telemetry_step(&format!(
-                                "Obstacle stuck: restart CoC ({}/{})",
-                                attempt,
-                                MAX_OBSTACLE_COC_RESTARTS
+                            self.set_telemetry_step(&xbemod_common::tr_fmt(
+                                "step.obstacle_restart",
+                                &[
+                                    ("attempt", &attempt.to_string()),
+                                    ("max", &MAX_OBSTACLE_COC_RESTARTS.to_string()),
+                                ],
                             ));
                             self.just_switched_account = false;
                             self.needs_converge = true;
                             self.village_diamond = None;
                             if let Err(re) = self.emulator.restart_app(&self.package).await {
-                                tracing::warn!("restart_app saat OBSTACLE_STUCK gagal: {}", re);
+                                tracing::warn!("restart_app during OBSTACLE_STUCK failed: {}", re);
                             } else {
                                 self.sleep_responsive(Duration::from_secs(3)).await;
                             }
                             continue;
                         }
                         tracing::error!(
-                            "Bot dihentikan otomatis karena masih nyangkut obstacle/unknown setelah {}x restart CoC: {e:#}",
+                            "Bot stopped automatically because it is still stuck on obstacle/unknown after {}x CoC restarts: {e:#}",
                             self.obstacle_stuck_restarts
                         );
-                        self.stop_reason = Some(format!(
-                            "Nyangkut obstacle/unknown setelah {}x restart CoC",
-                            self.obstacle_stuck_restarts
+                        let count_str = self.obstacle_stuck_restarts.to_string();
+                        self.stop_reason = Some(xbemod_common::tr_fmt(
+                            "notify.obstacle_stuck_reason",
+                            &[("count", &count_str)],
                         ));
                         self.stop_is_fatal = true;
                         let shot = (!self.screenshot_path.as_os_str().is_empty())
                             .then(|| self.screenshot_path.clone());
+                        let err_str = format!("{e:#}");
                         self.notifier.notify_error(
                             crate::notify::NotifyEvent::BotError,
-                            "Obstacle Stuck (Fatal)",
-                            &format!("Bot berhenti otomatis setelah {}x restart CoC:\n{e:#}", self.obstacle_stuck_restarts),
+                            xbemod_common::tr("notify.obstacle_stuck_title"),
+                            &xbemod_common::tr_fmt(
+                                "notify.obstacle_stuck_detail",
+                                &[("count", &count_str), ("err", &err_str)],
+                            ),
                             shot,
                             true,
                         );
@@ -1845,7 +1875,7 @@ impl Bot {
                         .then(|| self.screenshot_path.clone());
                     self.notifier.notify_error(
                         crate::notify::NotifyEvent::BotError,
-                        "Main Loop Error",
+                        xbemod_common::tr("notify.main_loop_error_title"),
                         &format!("{e:#}"),
                         shot,
                         false,
@@ -1857,10 +1887,13 @@ impl Bot {
         }
 
         self.clear_pending_attack_screenshot();
-        self.set_telemetry_step("Stopped");
+        self.set_telemetry_step(xbemod_common::tr("step.stopped"));
         self.state = BotState::Stopped;
         let elapsed_secs = self.session_started.elapsed().as_secs();
-        let reason = self.stop_reason.clone().unwrap_or_else(|| "Manual stop".to_string());
+        let reason = self
+            .stop_reason
+            .clone()
+            .unwrap_or_else(|| xbemod_common::tr("notify.reason_manual").to_string());
         self.notifier
             .notify_bot_stopped(&reason, &self.attack_report, elapsed_secs, self.stop_is_fatal);
         tracing::info!("Bot stopped for profile {}", self.profile.name);
@@ -1883,7 +1916,7 @@ impl Bot {
     async fn main_loop_iteration(&mut self) -> Result<bool> {
         // 1. Pastikan emulator & CoC aktif
         self.sync_account_snapshots_to_telemetry();
-        self.set_telemetry_step("Checking emulator & game");
+        self.set_telemetry_step(xbemod_common::tr("step.check_emu_game"));
         self.ensure_ready().await?;
         if let Some(cont) = self.check_abort() {
             return Ok(cont);
@@ -1895,7 +1928,7 @@ impl Bot {
         );
 
         // 2. Pastikan berada di Main Village (menutup obstacles jika ada; recover jika freeze)
-        self.set_telemetry_step("Waiting main village");
+        self.set_telemetry_step(xbemod_common::tr("step.waiting_main"));
         self.ensure_main_village(Duration::from_secs(120)).await?;
         self.state = BotState::OnMainScreen;
         if let Some(cont) = self.check_abort() {
@@ -1983,7 +2016,7 @@ impl Bot {
 
         // 4. Clan Chat awal (RequestCC <-> DonateCC dalam 1x buka chat; tetap jalan walau halt_attack aktif)
         if self.config.donate.request_enabled || self.config.donate.donate_enabled {
-            self.set_telemetry_step("Checking Clan Chat (Request/Donate)");
+            self.set_telemetry_step(xbemod_common::tr("step.check_chat"));
             crate::donate::maybe_run_chat_routine(self).await?;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
@@ -2033,7 +2066,7 @@ impl Bot {
                 .map(|t| t.elapsed() >= self.collect_interval)
                 .unwrap_or(true);
         if should_gembox {
-            self.set_telemetry_step("Collecting Gembox");
+            self.set_telemetry_step(xbemod_common::tr("step.collect_gembox"));
             let _ = crate::village::gembox::collect_gembox(self).await?;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
@@ -2048,7 +2081,7 @@ impl Bot {
             if let Some(cont) = self.ensure_converged().await? {
                 return Ok(cont);
             }
-            self.set_telemetry_step("Collecting resources");
+            self.set_telemetry_step(xbemod_common::tr("step.collect_resources"));
             collect_resources(self).await?;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
@@ -2124,7 +2157,7 @@ impl Bot {
         }
 
         self.maybe_refresh_preview().await;
-        self.set_telemetry_step("Waiting next cycle");
+        self.set_telemetry_step(xbemod_common::tr("step.waiting_next_cycle"));
         self.last_action = Instant::now();
         Ok(true)
     }

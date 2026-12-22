@@ -457,7 +457,7 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
 
     let roi = BuilderBaseRoiConfig::default();
     tracing::info!("=== Builder Base Routine START ===");
-    bot.set_telemetry_step("Builder Base: switching via boat");
+    bot.set_telemetry_step(xbemod_common::tr("step.bb_switch"));
 
     let entered = switch_to_builder_base(bot, Duration::from_secs(30)).await?;
     if !entered {
@@ -467,7 +467,7 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
 
     // Jalankan isi routine BB dan pastikan tetap berusaha pulang ke Main Village walau error.
     let inner_res: Result<()> = async {
-        bot.set_telemetry_step("Builder Base: converging camera");
+        bot.set_telemetry_step(xbemod_common::tr("step.bb_converge"));
         let conv = converge_view(bot, 6, 25, 0.9, 1.2, false).await?;
         if !conv.scenery.is_empty() {
             if let Some((_, diamond)) = crate::village::scenery::get_scenery_ref(&conv.scenery)
@@ -479,7 +479,7 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
         bot.needs_converge = false;
 
         if bot.config.village.builder_base_collect {
-            bot.set_telemetry_step("Builder Base: collecting");
+            bot.set_telemetry_step(xbemod_common::tr("step.bb_collect"));
             let c_res = collect::collect_builder_base(bot, &roi, false).await?;
             tracing::info!(
                 "BB Collect selesai: hits={} cart={} clock_tower={}",
@@ -490,7 +490,7 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
         }
 
         if bot.config.village.wallbb_enabled {
-            bot.set_telemetry_step("Builder Base: upgrading walls");
+            bot.set_telemetry_step(xbemod_common::tr("step.bb_walls"));
             let w_cnt = walls::run_bb_wall_upgrade(bot, &roi, false).await?;
             if w_cnt > 0 {
                 tracing::info!("BB Wall Upgrade selesai: total_upgraded={}", w_cnt);
@@ -498,7 +498,7 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
         }
 
         if bot.config.village.builder_base_upgrade {
-            bot.set_telemetry_step("Builder Base: upgrading");
+            bot.set_telemetry_step(xbemod_common::tr("step.bb_upgrade"));
             let u_res = upgrade::run_builder_base_upgrade(bot, &roi, false).await?;
             tracing::info!(
                 "BB Upgrade selesai: buildings_upgraded={} lab_upgraded={}",
@@ -508,7 +508,7 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
         }
 
         if bot.config.village.builder_base_attack {
-            bot.set_telemetry_step("Builder Base: attacking");
+            bot.set_telemetry_step(xbemod_common::tr("step.bb_attack"));
             let results = attack::run_builder_base_attack_loop(bot, &roi).await?;
             let total_runs = results.iter().filter(|r| r.executed).count();
             let total_stars: u32 = results.iter().map(|r| r.stars as u32).sum();
@@ -534,7 +534,7 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
         .unwrap_or(true);
 
     if need_return {
-        bot.set_telemetry_step("Builder Base: returning to Main Village");
+        bot.set_telemetry_step(xbemod_common::tr("step.bb_return"));
         let returned = switch_to_main_village(bot, Duration::from_secs(30)).await?;
         if !returned {
             tracing::warn!("Builder Base: gagal pulang via boat, coba recover_main_screen");

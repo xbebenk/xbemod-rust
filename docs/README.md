@@ -11,6 +11,7 @@ Index of project documentation. User-facing docs live at the repository root; en
 | [`auto-upgrade-assets-todo.md`](auto-upgrade-assets-todo.md) | Auto-upgrade template assets reference and 1080x760 ROIs. |
 | [`todo_bb`](todo_bb) | Builder Base 2.0 implementation notes & template paths. |
 | [`center-base-plan.md`](center-base-plan.md) | Historical plan for the initial git setup and `.gitignore` cleanup. |
+| [`i18n.md`](i18n.md) | Contributor guide for adding new UI/Discord/telemetry languages (`locales/*.toml`). |
 
 ## Quick facts
 

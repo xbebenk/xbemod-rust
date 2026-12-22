@@ -78,16 +78,16 @@ impl TrayController {
         let icon = Icon::from_rgba(rgba.into_raw(), w, h).ok()?;
 
         let menu = Menu::new();
-        let show_item = MenuItem::new("Show / Restore Window", true, None);
-        let hide_item = MenuItem::new("Hide to Tray", true, None);
+        let show_item = MenuItem::new(xbemod_common::tr("tray.show"), true, None);
+        let hide_item = MenuItem::new(xbemod_common::tr("tray.hide"), true, None);
         let sep = PredefinedMenuItem::separator();
-        let exit_item = MenuItem::new("Exit xbeMod", true, None);
+        let exit_item = MenuItem::new(xbemod_common::tr("tray.exit"), true, None);
         let _ = menu.append_items(&[&show_item, &hide_item, &sep, &exit_item]);
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_tooltip("xbeMod - Clash of Clans Bot")
+            .with_tooltip(xbemod_common::tr("tray.tooltip"))
             .with_icon(icon)
             .build()
             .ok()?;
