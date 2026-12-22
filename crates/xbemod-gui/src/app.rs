@@ -3435,6 +3435,51 @@ impl ConfigApp {
                         ui.add_space(4.0);
                         widgets::toggle_switch(
                             ui,
+                            &mut s.config.village.wallbb_enabled,
+                            "Upgrade Wall Builder Base",
+                        );
+                        ui.add_enabled_ui(s.config.village.wallbb_enabled, |ui| {
+                            ui.indent("bb_wall_opts", |ui| {
+                                ui.horizontal(|ui| {
+                                    widgets::toggle_switch(
+                                        ui,
+                                        &mut s.config.village.wallbb_use_gold,
+                                        "Use Builder Gold",
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.label("Min Gold:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut s.config.village.wallbb_min_gold)
+                                            .speed(50_000.0)
+                                            .range(0..=20_000_000),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    widgets::toggle_switch(
+                                        ui,
+                                        &mut s.config.village.wallbb_use_elixir,
+                                        "Use Builder Elixir",
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.label("Min Elixir:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut s.config.village.wallbb_min_elixir)
+                                            .speed(50_000.0)
+                                            .range(0..=20_000_000),
+                                    );
+                                });
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Wall level rendah yang belum mendukung Elixir otomatis fallback ke Gold / skip ke tier atas.",
+                                    )
+                                    .small()
+                                    .color(TEXT_MUTED),
+                                );
+                            });
+                        });
+                        ui.add_space(4.0);
+                        widgets::toggle_switch(
+                            ui,
                             &mut s.config.scheduler.clock_tower,
                             "Clock Tower Boost (auto-tap jika tersedia)",
                         );
@@ -4734,6 +4779,23 @@ impl ConfigApp {
                                     "Running Test BB Upgrade...",
                                     move |mut b| async move {
                                         let msg = xbemod_core::vision_test::test_builderbase_upgrade_scan(&mut b, bb_dry_run).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
+                                    },
+                                );
+                            }
+                            if ui
+                                .button(format!("{}  Test BB Upgrade Wall", icons::HAMMER))
+                                .on_hover_text("Jalankan khusus BB Wall Upgrade (2-pass max 8 scroll, pakai setting Walls profil)")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test BB Upgrade Wall...");
+                                s.spawn_vision_task(
+                                    VisionTarget::BuilderBase,
+                                    true,
+                                    false,
+                                    "Running Test BB Upgrade Wall...",
+                                    move |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_builderbase_wall_upgrade(&mut b, bb_dry_run).await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::BuilderBase, msg))
                                     },
                                 );

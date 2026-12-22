@@ -22,9 +22,10 @@ use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
 use crate::auto_upgrade::vision::{read_drawer_resources, scan_wall_rows, WallRow};
 use crate::bot::Bot;
 use crate::helpers::click::{click_away, tap, tap_rect_random, wait_ms};
-use crate::helpers::image_search::{match_in_rect, rect_bounds};
+use crate::helpers::image_search::{match_all_in_rect, match_in_rect, rect_bounds};
 use crate::helpers::pixels::grab_screen;
 use anyhow::Result;
+use std::collections::HashSet;
 use std::time::Duration;
 use xbemod_common::WallConfig;
 
@@ -36,6 +37,30 @@ const WALL_BTN_MIN_CONF: f32 = 0.80;
 pub struct WallBatchPlan {
     pub resource: ResourceType,
     pub max_count: u64,
+}
+
+/// Cache daftar cost Wall terakhir yang ditemukan di Builder Menu (per village per akun).
+/// Dipakai untuk skip membuka Builder Menu saat resource masih di bawah harga Wall termurah.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WallCostCache {
+    /// Daftar cost unik Wall yang tersedia (ascending). Kosong = tidak ada baris Wall tersisa.
+    pub costs: Vec<u32>,
+    /// Tier cost yang terbukti menolak Elixir (Gold-only).
+    pub elix_unsupported_costs: HashSet<u32>,
+}
+
+pub fn main_cache_allows_upgrade(
+    cache: &WallCostCache,
+    gold: u64,
+    elixir: u64,
+    cfg: &WallConfig,
+    allow_gold: bool,
+    allow_elix: bool,
+) -> bool {
+    cache.costs.iter().any(|&c| {
+        let elix_ok = allow_elix && !cache.elix_unsupported_costs.contains(&c);
+        plan_wall_batch(c, gold, elixir, cfg, allow_gold, elix_ok, MAX_WALLS_PER_BATCH).is_some()
+    })
 }
 
 /// Hitung resource mana yang dipakai (Elixir dulu, lalu Gold) dan maksimal berapa banyak
@@ -238,6 +263,68 @@ fn pick_confirm_btn(
     match_in_rect(screen, tpl, rect_bounds(roi.wall_confirm_roi), WALL_BTN_MIN_CONF)
 }
 
+/// Cari semua tombol `add_wall` (`+`) di `wall_action_bar_roi` lalu pilih kandidat paling kanan.
+/// Di CoC (Main & BB), bila `+10` dan `+1` sama-sama muncul, `+10` selalu di kiri dan `+1` di kanan.
+pub fn pick_rightmost_add_wall_btn(
+    screen: &xbemod_vision::Image,
+    add_tpl: &xbemod_vision::Template,
+    action_bar_roi: (i32, i32, u32, u32),
+    min_conf: f32,
+    tag: &str,
+    step_idx: u64,
+    total_steps: u64,
+) -> Option<xbemod_vision::Match> {
+    let mut hits = match_all_in_rect(screen, add_tpl, rect_bounds(action_bar_roi), min_conf);
+    if hits.is_empty() {
+        tracing::info!(
+            "{} add_wall [{}/{}]: tidak ditemukan di {:?} (min_conf={:.2})",
+            tag,
+            step_idx,
+            total_steps,
+            action_bar_roi,
+            min_conf
+        );
+        return None;
+    }
+
+    hits.sort_by(|a, b| a.x.cmp(&b.x).then_with(|| a.confidence.total_cmp(&b.confidence)));
+    let candidates: Vec<String> = hits
+        .iter()
+        .map(|m| format!("({},{},{}x{})@{:.2}", m.x, m.y, m.w, m.h, m.confidence))
+        .collect();
+    let chosen = hits.pop()?;
+
+    if candidates.len() > 1 {
+        tracing::info!(
+            "{} add_wall [{}/{}]: {} kandidat {:?} -> pilih paling kanan (+1) di ({},{},{}x{}) conf={:.2}",
+            tag,
+            step_idx,
+            total_steps,
+            candidates.len(),
+            candidates,
+            chosen.x,
+            chosen.y,
+            chosen.w,
+            chosen.h,
+            chosen.confidence
+        );
+    } else {
+        tracing::info!(
+            "{} add_wall [{}/{}]: 1 kandidat {} -> tap ({},{},{}x{}) conf={:.2}",
+            tag,
+            step_idx,
+            total_steps,
+            candidates[0],
+            chosen.x,
+            chosen.y,
+            chosen.w,
+            chosen.h,
+            chosen.confidence
+        );
+    }
+    Some(chosen)
+}
+
 /// Jalankan fase khusus Upgrade Wall lewat Builder Menu (Main Village).
 /// Mengembalikan `Ok(true)` bila minimal 1 segmen Wall berhasil di-upgrade.
 pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
@@ -289,6 +376,20 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
 
     let (mut gold, mut elixir) = (report.gold, report.elixir);
     let has_dark_hint = Some(report.dark > 0 || cfg.town_hall_level >= 7);
+
+    if let Some(cache) = bot.main_wall_cache.as_ref() {
+        if !main_cache_allows_upgrade(cache, gold, elixir, wall_cfg, allow_gold, allow_elix) {
+            tracing::info!(
+                "Wall Upgrade skip (cached): resource belum cukup / tidak ada Wall (cached_costs={:?}, G={} minG={}, E={} minE={})",
+                cache.costs,
+                gold,
+                wall_cfg.min_gold,
+                elixir,
+                wall_cfg.min_elixir
+            );
+            return Ok(false);
+        }
+    }
 
     tracing::info!(
         "=== Wall Upgrade START (G={} E={} | minG={} minE={} | useG={} useE={} | builders={}) ===",
@@ -412,6 +513,7 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
 
     if discovered_costs.is_empty() {
         tracing::info!("Wall Upgrade: tidak ada baris Wall di Builder Menu");
+        bot.main_wall_cache = Some(WallCostCache::default());
         close_builder_menu(
             &*bot.emulator,
             &mut *bot.capture,
@@ -425,6 +527,22 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
 
     discovered_costs.sort_unstable();
     discovered_costs.dedup();
+    let mut elix_unsupported_costs: HashSet<u32> = bot
+        .main_wall_cache
+        .as_ref()
+        .map(|c| {
+            c.elix_unsupported_costs
+                .iter()
+                .copied()
+                .filter(|cost| discovered_costs.contains(cost))
+                .collect()
+        })
+        .unwrap_or_default();
+    let cache_snapshot = WallCostCache {
+        costs: discovered_costs.clone(),
+        elix_unsupported_costs: elix_unsupported_costs.clone(),
+    };
+    bot.main_wall_cache = Some(cache_snapshot.clone());
     tracing::info!(
         "Wall Pass 1: ditemukan variasi cost Wall = {:?} (G={}, E={})",
         discovered_costs,
@@ -432,21 +550,18 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
         elixir
     );
 
-    // Early exit jika resource bahkan tidak cukup untuk Wall termurah
-    if plan_wall_batch(
-        discovered_costs[0],
+    // Early exit jika resource belum cukup untuk tier Wall manapun
+    if !main_cache_allows_upgrade(
+        &cache_snapshot,
         gold,
         elixir,
         wall_cfg,
         allow_gold,
         allow_elix,
-        MAX_WALLS_PER_BATCH,
-    )
-    .is_none()
-    {
+    ) {
         tracing::info!(
-            "Wall Upgrade early exit: resource tidak cukup untuk Wall termurah (cost={}, G={} minG={}, E={} minE={})",
-            discovered_costs[0],
+            "Wall Upgrade early exit: resource tidak cukup untuk tier Wall manapun (costs={:?}, G={} minG={}, E={} minE={})",
+            discovered_costs,
             gold,
             wall_cfg.min_gold,
             elixir,
@@ -486,18 +601,22 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
     for _batch in 0..MAX_WALL_BATCHES_PER_RUN {
         crate::control::check_control_or(&bot.control).await?;
 
-        while cost_idx < discovered_costs.len()
-            && plan_wall_batch(
-                discovered_costs[cost_idx],
+        while cost_idx < discovered_costs.len() {
+            let c = discovered_costs[cost_idx];
+            let elix_ok = allow_elix && !elix_unsupported_costs.contains(&c);
+            if plan_wall_batch(
+                c,
                 gold,
                 elixir,
                 wall_cfg,
                 allow_gold,
-                allow_elix,
+                elix_ok,
                 MAX_WALLS_PER_BATCH,
             )
-            .is_none()
-        {
+            .is_some()
+            {
+                break;
+            }
             cost_idx += 1;
         }
         if cost_idx >= discovered_costs.len() {
@@ -505,13 +624,14 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
         }
 
         let target_cost = discovered_costs[cost_idx];
+        let elix_ok = allow_elix && !elix_unsupported_costs.contains(&target_cost);
         let Some(plan) = plan_wall_batch(
             target_cost,
             gold,
             elixir,
             wall_cfg,
             allow_gold,
-            allow_elix,
+            elix_ok,
             MAX_WALLS_PER_BATCH,
         ) else {
             break;
@@ -522,6 +642,9 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
                 "Wall Pass 2: baris Wall cost={} tidak ditemukan lagi, lanjut tier berikutnya",
                 target_cost
             );
+            if let Some(ref mut c) = bot.main_wall_cache {
+                c.costs.retain(|&x| x != target_cost);
+            }
             cost_idx += 1;
             if cost_idx < discovered_costs.len() {
                 let _ = reset_buildings_scroll_to_top(bot).await?;
@@ -548,26 +671,32 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
         .is_none()
         {
             // Fallback ke Gold bila Wall level awal belum menerima Elixir
-            if chosen_res == ResourceType::Elixir && allow_gold {
-                if let Some(gold_plan) = plan_wall_batch(
-                    target_cost,
-                    gold,
-                    0,
-                    wall_cfg,
-                    true,
-                    false,
-                    MAX_WALLS_PER_BATCH,
-                ) {
-                    if pick_action_bar_btn(
-                        &map_screen,
-                        &bot.auto_upgrade_assets,
-                        &bot.auto_upgrade_roi,
-                        ResourceType::Gold,
-                    )
-                    .is_some()
-                    {
-                        chosen_res = ResourceType::Gold;
-                        desired_count = gold_plan.max_count;
+            if chosen_res == ResourceType::Elixir {
+                elix_unsupported_costs.insert(target_cost);
+                if let Some(ref mut c) = bot.main_wall_cache {
+                    c.elix_unsupported_costs.insert(target_cost);
+                }
+                if allow_gold {
+                    if let Some(gold_plan) = plan_wall_batch(
+                        target_cost,
+                        gold,
+                        0,
+                        wall_cfg,
+                        true,
+                        false,
+                        MAX_WALLS_PER_BATCH,
+                    ) {
+                        if pick_action_bar_btn(
+                            &map_screen,
+                            &bot.auto_upgrade_assets,
+                            &bot.auto_upgrade_roi,
+                            ResourceType::Gold,
+                        )
+                        .is_some()
+                        {
+                            chosen_res = ResourceType::Gold;
+                            desired_count = gold_plan.max_count;
+                        }
                     }
                 }
             }
@@ -605,7 +734,8 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
                     used_upgrade_more = true;
 
                     if let Some(add_tpl) = &bot.auto_upgrade_assets.wall_add_wall {
-                        for _ in 1..desired_count {
+                        let total_steps = desired_count.saturating_sub(1);
+                        for step_idx in 1..desired_count {
                             crate::control::check_control_or(&bot.control).await?;
                             let add_screen = grab_screen(
                                 &*bot.emulator,
@@ -613,16 +743,24 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
                                 &bot.screenshot_path,
                             )
                             .await?;
-                            if let Some(am) = match_in_rect(
+                            if let Some(am) = pick_rightmost_add_wall_btn(
                                 &add_screen,
                                 add_tpl,
-                                rect_bounds(bot.auto_upgrade_roi.wall_action_bar_roi),
+                                bot.auto_upgrade_roi.wall_action_bar_roi,
                                 WALL_BTN_MIN_CONF,
+                                "Wall",
+                                step_idx,
+                                total_steps,
                             ) {
                                 tap_rect_random(&*bot.emulator, (am.x, am.y, am.w, am.h)).await?;
                                 actual_count += 1;
                                 wait_ms(280).await;
                             } else {
+                                tracing::info!(
+                                    "Wall add_wall berhenti di langkah {} (actual_count={})",
+                                    step_idx,
+                                    actual_count
+                                );
                                 break;
                             }
                         }
@@ -741,13 +879,14 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
 
         // Cek apakah masih cukup untuk lanjut batch berikutnya
         let still_affordable = discovered_costs[cost_idx..].iter().any(|&c| {
+            let e_ok = allow_elix && !elix_unsupported_costs.contains(&c);
             plan_wall_batch(
                 c,
                 gold,
                 elixir,
                 wall_cfg,
                 allow_gold,
-                allow_elix,
+                e_ok,
                 MAX_WALLS_PER_BATCH,
             )
             .is_some()
@@ -853,5 +992,70 @@ mod tests {
             plan_wall_batch(1_000_000, 10_000_000, 10_000_000, &none_enabled, true, true, 25)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn pick_rightmost_add_wall_btn_selects_rightmost_when_two_buttons_present() {
+        use xbemod_vision::{ImageBuf, Template};
+
+        let mut screen = ImageBuf::from_pixel(520, 120, image::Rgba([30, 35, 45, 255]));
+        let mut tmpl_img = ImageBuf::new(18, 18);
+        for y in 0..18u32 {
+            for x in 0..18u32 {
+                let r = ((x * 19 + y * 7) % 256) as u8;
+                let g = ((y * 23 + x * 5) % 256) as u8;
+                let b = (((x + y) * 13) % 256) as u8;
+                let px = image::Rgba([r, g, b, 255]);
+                tmpl_img.put_pixel(x, y, px);
+                // Tombol kiri (+10) di x=150: identik 100%
+                screen.put_pixel(150 + x, 40 + y, px);
+                // Tombol kanan (+1) di x=260: sedikit berbeda agar confidence lebih rendah dari +10
+                let px_right = if x == 0 && y == 0 {
+                    image::Rgba([255 - r, g, b, 255])
+                } else {
+                    px
+                };
+                screen.put_pixel(260 + x, 40 + y, px_right);
+            }
+        }
+        let tpl = Template::from_image(tmpl_img).with_scales(vec![1.0]);
+        let picked = pick_rightmost_add_wall_btn(
+            &screen,
+            &tpl,
+            (100, 20, 300, 80),
+            0.80,
+            "Test",
+            1,
+            3,
+        )
+        .expect("should pick rightmost button");
+        assert_eq!((picked.x, picked.y), (260, 40));
+    }
+
+    #[test]
+    fn main_cache_allows_upgrade_skips_when_resources_below_cached_min() {
+        let cfg = WallConfig {
+            enabled: true,
+            max_level: 17,
+            use_gold: true,
+            use_elixir: true,
+            min_gold: 100_000,
+            min_elixir: 100_000,
+        };
+        let empty = WallCostCache::default();
+        assert!(!main_cache_allows_upgrade(&empty, 10_000_000, 10_000_000, &cfg, true, true));
+
+        let mut unsupported = HashSet::new();
+        unsupported.insert(50_000);
+        let cache = WallCostCache {
+            costs: vec![50_000, 1_000_000],
+            elix_unsupported_costs: unsupported,
+        };
+        // Gold 120k (< 100k + 50k), Elixir 500k (blocked on 50k and < 100k + 1M) -> skip!
+        assert!(!main_cache_allows_upgrade(&cache, 120_000, 500_000, &cfg, true, true));
+        // Elixir reaches 1.1M -> allow!
+        assert!(main_cache_allows_upgrade(&cache, 120_000, 1_100_000, &cfg, true, true));
+        // Gold reaches 150k -> allow 50k Gold-only tier!
+        assert!(main_cache_allows_upgrade(&cache, 150_000, 120_000, &cfg, true, true));
     }
 }

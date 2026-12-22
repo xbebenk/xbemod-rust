@@ -49,6 +49,15 @@ pub mod asset_paths {
         "assets/templates/builderbase/upgrade/upgrade_button_elix.png";
     pub const UPGRADE_BUTTON: &str = "assets/templates/builderbase/upgrade/upgrade_button.png";
 
+    pub const WALL_UP_GOLD: &str =
+        "assets/templates/builderbase/upgrade/walls/up_with_gold.png";
+    pub const WALL_UP_ELIX: &str =
+        "assets/templates/builderbase/upgrade/walls/up_with_elix.png";
+    pub const WALL_UPGRADE_MORE: &str =
+        "assets/templates/builderbase/upgrade/walls/upgrade_more.png";
+    pub const WALL_ADD_WALL: &str =
+        "assets/templates/builderbase/upgrade/walls/add_wall.png";
+
     pub const ATTACK_BAR_BB_DIR: &str = "assets/templates/attack_bar_bb";
 }
 

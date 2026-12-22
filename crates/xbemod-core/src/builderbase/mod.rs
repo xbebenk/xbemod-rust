@@ -4,6 +4,7 @@ pub mod attack;
 pub mod collect;
 pub mod roi;
 pub mod upgrade;
+pub mod walls;
 
 use self::roi::{asset_paths, BuilderBaseRoiConfig};
 use crate::bot::Bot;
@@ -486,6 +487,14 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
                 c_res.elixir_cart_collected,
                 c_res.clock_tower_boosted
             );
+        }
+
+        if bot.config.village.wallbb_enabled {
+            bot.set_telemetry_step("Builder Base: upgrading walls");
+            let w_cnt = walls::run_bb_wall_upgrade(bot, &roi, false).await?;
+            if w_cnt > 0 {
+                tracing::info!("BB Wall Upgrade selesai: total_upgraded={}", w_cnt);
+            }
         }
 
         if bot.config.village.builder_base_upgrade {

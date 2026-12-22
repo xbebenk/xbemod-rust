@@ -1972,6 +1972,43 @@ pub async fn test_builderbase_upgrade_scan(
     ))
 }
 
+/// Vision Tester: jalankan khusus `run_bb_wall_upgrade` (2-pass BB Builder Menu, max 8 scroll).
+pub async fn test_builderbase_wall_upgrade(
+    bot: &mut crate::Bot,
+    dry_run: bool,
+) -> Result<String> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    let kind = if step == crate::screen::ScreenStep::MainScreen {
+        crate::screen::detect_main_kind(&analyzer, &screen, &bot.screen_cfg)
+    } else {
+        crate::screen::MainKind::Unknown
+    };
+    if kind != crate::screen::MainKind::Builder && step != crate::screen::ScreenStep::BuilderMenu {
+        return Ok(format!(
+            "Screen={:?}({:?}) | bukan Builder Base (pindah ke BB dulu untuk Test BB Upgrade Wall)",
+            step, kind
+        ));
+    }
+
+    let roi = crate::builderbase::roi::BuilderBaseRoiConfig::default();
+    let ctrl = std::sync::Arc::clone(&bot.control);
+    let upgraded = crate::control::scope_control(ctrl, async {
+        crate::builderbase::walls::run_bb_wall_upgrade(bot, &roi, dry_run).await
+    })
+    .await?;
+
+    Ok(format!(
+        "BB Upgrade Wall ({}) | upgraded={} | overlay: Logs/builderbase_crops/bb_wall_confirm_overlay.png",
+        if dry_run { "DRY-RUN" } else { "LIVE" },
+        upgraded
+    ))
+}
+
 /// Vision Tester: detect Builder Base MainScreen + VillageReportBB (BG/BE/GEM/Builders)
 /// + Star Bonus availability (`bb_star_bonus_rect`), saving overlay to
 /// `Logs/builderbase_crops/bb_main_status_overlay.png`.

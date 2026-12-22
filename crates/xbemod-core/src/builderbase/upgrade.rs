@@ -232,7 +232,7 @@ pub fn detect_bb_active_drawer_tab(
     }
     best.map(|(tab, _)| tab)
 }
-async fn open_bb_builder_menu(bot: &mut Bot, _bb_roi: &BuilderBaseRoiConfig) -> Result<bool> {
+pub(crate) async fn open_bb_builder_menu(bot: &mut Bot, _bb_roi: &BuilderBaseRoiConfig) -> Result<bool> {
     crate::auto_upgrade::actions::open_main_builder(
         &*bot.emulator,
         &mut *bot.capture,
@@ -440,7 +440,7 @@ async fn do_bb_upgrade_candidate(
     Ok(true)
 }
 
-async fn switch_bb_tab(
+pub(crate) async fn switch_bb_tab(
     bot: &mut Bot,
     assets: &AutoUpgradeAssets,
     roi: &AutoUpgradeRoiConfig,
@@ -623,6 +623,9 @@ pub async fn run_builder_base_upgrade(
 
             for candidate in candidates {
                 crate::control::check_control_or(&bot.control).await?;
+                if candidate.name.eq_ignore_ascii_case("wall") {
+                    continue;
+                }
                 if !check_resource_for_upgrade(&candidate, gold, elixir, 0, &cfg) {
                     continue;
                 }

@@ -44,6 +44,8 @@ struct AccountState {
     detected_th_level: Option<u8>,
     last_cc_gold: Option<u64>,
     last_cc_gold_max: Option<u64>,
+    main_wall_cache: Option<crate::auto_upgrade::walls::WallCostCache>,
+    bb_wall_cache: Option<crate::auto_upgrade::walls::WallCostCache>,
 }
 
 /// Runtime control state shared with the CLI/GUI to drive the bot loop.
@@ -179,6 +181,9 @@ pub struct Bot {
     /// Cached Clan Capital Gold balance & max capacity from Forge OCR.
     pub last_cc_gold: Option<u64>,
     pub last_cc_gold_max: Option<u64>,
+    /// Cache daftar cost Wall terakhir per akun untuk skip buka Builder Menu saat resource kurang.
+    pub main_wall_cache: Option<crate::auto_upgrade::walls::WallCostCache>,
+    pub bb_wall_cache: Option<crate::auto_upgrade::walls::WallCostCache>,
     pub switch_accounts: Vec<u32>, // misal: vec![1, 2, 3, 4], kosong = nonaktif
     account_cursor: usize,
     account_timers: HashMap<u32, AccountState>,
@@ -412,6 +417,8 @@ impl Bot {
             has_dark_storage: None,
             last_cc_gold: None,
             last_cc_gold_max: None,
+            main_wall_cache: None,
+            bb_wall_cache: None,
             switch_accounts,
             account_cursor: initial_cursor,
             account_timers: HashMap::new(),
@@ -844,6 +851,7 @@ impl Bot {
     }
 
     fn sync_account_th_to_runtime(&mut self, detected: Option<u8>) {
+        let prev_th = self.auto_upgrade_config.town_hall_level;
         let saved_slot_th = self
             .active_account_slot()
             .and_then(|slot| self.config.general.account_th(slot));
@@ -851,6 +859,9 @@ impl Bot {
             .or(saved_slot_th)
             .unwrap_or(self.config.upgrade.town_hall_level);
         self.auto_upgrade_config.town_hall_level = th;
+        if detected.is_some() && th > prev_th {
+            self.main_wall_cache = None;
+        }
         self.auto_upgrade_config.walls.max_level = if th > 0 {
             crate::village::townhall::max_wall_for_th(th)
         } else {
@@ -1605,6 +1616,8 @@ impl Bot {
                     detected_th_level: cur_th,
                     last_cc_gold: self.last_cc_gold,
                     last_cc_gold_max: self.last_cc_gold_max,
+                    main_wall_cache: self.main_wall_cache.clone(),
+                    bb_wall_cache: self.bb_wall_cache.clone(),
                 },
             );
         }
@@ -1645,6 +1658,8 @@ impl Bot {
         self.sync_account_th_to_runtime(next_state.detected_th_level);
         self.last_cc_gold = next_state.last_cc_gold;
         self.last_cc_gold_max = next_state.last_cc_gold_max;
+        self.main_wall_cache = next_state.main_wall_cache;
+        self.bb_wall_cache = next_state.bb_wall_cache;
 
         self.visit_attacks_done = 0;
         self.needs_converge = true;
@@ -1916,6 +1931,8 @@ impl Bot {
             self.village_diamond = None;
             self.pending_start_account = None;
             self.last_village_report = None;
+            self.main_wall_cache = None;
+            self.bb_wall_cache = None;
             if let Ok(mut t) = self.telemetry.lock() {
                 t.village_report = None;
             }

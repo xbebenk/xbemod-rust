@@ -719,6 +719,16 @@ pub struct VillageTasksConfig {
     pub builder_base_collect: bool,
     /// Run Builder Base upgrade routine (Master Builder & Star Laboratory).
     pub builder_base_upgrade: bool,
+    /// Enable dedicated Builder Base Wall Upgrade runner (2-pass via BB Builder Menu).
+    pub wallbb_enabled: bool,
+    /// Allow spending Builder Gold for BB Wall upgrades.
+    pub wallbb_use_gold: bool,
+    /// Allow spending Builder Elixir for BB Wall upgrades (tried first; low-level Gold-only walls fall back / skip).
+    pub wallbb_use_elixir: bool,
+    /// Minimum Builder Gold reserve kept untouched by BB Wall upgrades.
+    pub wallbb_min_gold: u64,
+    /// Minimum Builder Elixir reserve kept untouched by BB Wall upgrades.
+    pub wallbb_min_elixir: u64,
     /// Run Builder Base attack routine (2-star then surrender).
     pub builder_base_attack: bool,
     /// Only run Builder Base attack when daily Star Bonus is still available.
@@ -752,6 +762,11 @@ impl Default for VillageTasksConfig {
             builder_base_enabled: false,
             builder_base_collect: true,
             builder_base_upgrade: true,
+            wallbb_enabled: false,
+            wallbb_use_gold: true,
+            wallbb_use_elixir: true,
+            wallbb_min_gold: 0,
+            wallbb_min_elixir: 0,
             builder_base_attack: false,
             builder_base_attack_only_star_bonus: true,
             builder_base_interval_secs: 1800,

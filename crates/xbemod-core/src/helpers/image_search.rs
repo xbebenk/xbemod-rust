@@ -36,6 +36,26 @@ pub fn match_in_rect(
     matcher.find_best_region(screen, template, region)
 }
 
+/// Match all non-overlapping occurrences of `template` within a rectangular region at scale 1.0
+/// using 2D IoU NMS (preserves horizontally aligned duplicate buttons).
+#[inline]
+pub fn match_all_in_rect(
+    screen: &Image,
+    template: &Template,
+    region: RectBounds,
+    min_confidence: f32,
+) -> Vec<xbemod_vision::Match> {
+    let Some(cache) = TemplateMatcher::prepare_region_cache(screen, region) else {
+        return Vec::new();
+    };
+    let matcher = TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence,
+        ..Default::default()
+    };
+    matcher.find_all_cached(&cache, template)
+}
+
 /// Match template anywhere on screen at scale 1.0 with given confidence.
 #[inline]
 pub fn match_anywhere(
