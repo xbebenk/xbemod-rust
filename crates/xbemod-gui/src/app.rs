@@ -315,7 +315,7 @@ impl VisionSessionKey {
     }
 }
 
-/// Format GUI window caption: `<profile> - <emulator> - <instance> | xbeMod`.
+/// Format GUI window caption: `<profile> - <emulator> - <instance> | xbeMod v<version> - CoC`.
 pub fn format_window_title(profile_name: &str, emulator: &str, instance: &str) -> String {
     let prof = if profile_name.trim().is_empty() {
         "xbemod"
@@ -332,7 +332,13 @@ pub fn format_window_title(profile_name: &str, emulator: &str, instance: &str) -
     } else {
         instance.trim()
     };
-    format!("{} - {} - {} | xbeMod - CoC", prof, emu, inst)
+    format!(
+        "{} - {} - {} | xbeMod v{} - CoC",
+        prof,
+        emu,
+        inst,
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -1289,7 +1295,11 @@ impl eframe::App for ConfigApp {
                                 ui.label(RichText::new("xbeMod").size(16.0).strong().color(TEXT_PRIMARY));
                                 widgets::status_badge(ui, "CoC", ACCENT);
                             });
-                            ui.label(RichText::new("Automation Studio").size(11.0).color(TEXT_MUTED));
+                            ui.label(
+                                RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                            );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let btn = egui::Button::new(
@@ -7372,11 +7382,11 @@ mod tests {
     fn format_window_title_formats_profile_emulator_instance() {
         assert_eq!(
             format_window_title("Akun1", "MuMu", "2"),
-            "Akun1 - MuMu - 2 | xbeMod - CoC"
+            concat!("Akun1 - MuMu - 2 | xbeMod v", env!("CARGO_PKG_VERSION"), " - CoC")
         );
         assert_eq!(
             format_window_title("", "BlueStacks5", ""),
-            "xbemod - BlueStacks5 - 0 | xbeMod - CoC"
+            concat!("xbemod - BlueStacks5 - 0 | xbeMod v", env!("CARGO_PKG_VERSION"), " - CoC")
         );
     }
 
@@ -7476,10 +7486,10 @@ impl ConfigApp {
                             ui.add_space(4.0);
                             for (title, desc) in [
                                 ("SmartFarm, CSV & Spells", "Collector/Storage/TH quadrant scoring, tank-first waves, tactical heroes, pre-troop EQ/AD zap, mid-battle Freeze/Rage/Heal/Jump/Poison, 46-49% rescue zap, CSV scripts, and full EBO + ReturnHome loot/bonus OCR."),
-                                ("Auto-Upgrade", "Buildings, Heroes, Walls, Laboratory, Blacksmith (Ore-aware), Pet House, Builder Potion, Builder Apprentice, and Goblin Builder guard."),
-                                ("Village & Builder Base 2.0", "Auto zoom-out & center across 95 sceneries (94 calibrated), collector harvest, Gembox auto-remove, Clear Obstacles (Normal/Event/Stone, Shovel-safe), Clan Capital Forge Gold + OCR, Profile Achievements claim, expiring Free Magic Items auto-use, plus BB collect/Clock Tower/Master Builder/Star Lab/2-star attack."),
-                                ("Clan & Multi-Account", "Clan Chat Request & Donate, 1-16 Supercell ID rotation with per-account TH persistence, OS multi-instance locks, per-profile Logs/, and auto-rename MuMu/BS5 instances."),
-                                ("GUI, Tray & Discord Notify", "Live preview, Attack Report, Vision Tester, system tray, and Discord webhook alerts with AttackLoot ReturnHome screenshots."),
+                                ("Auto-Upgrade & Wall Runners", "Buildings, Heroes, Laboratory, Blacksmith (Ore-aware), Pet House, Builder Potion, Builder Apprentice, Goblin Builder guard, plus dedicated 2-pass Wall Upgrade (Main Village & Builder Base) with multi-wall batching and per-account min-cost cache."),
+                                ("Village, Builder Base & Clan Capital", "Auto zoom-out & center across 95 sceneries (94 calibrated), collector harvest, Gembox, Clear Obstacles (Shovel-safe), Daily/Season Challenges, Achievements, Free Magic Items, BB collect/Clock Tower/Master Builder/Star Lab/BB Walls/2-star attack, plus Clan Capital Raid (Super Miner + Frost) & Forge Gold."),
+                                ("Clan & Multi-Account", "Clan Chat Request & Donate, 1-16 Supercell ID rotation with per-account TH persistence & runtime stats, OS multi-instance locks, per-profile Logs/ & window_state.json, and auto-rename MuMu/BS5 instances."),
+                                ("Reliability, GUI & Discord", "Live preview, Attack Report, Accounts Status, Vision Tester, system tray, ADB/minitouch anti-hang timeouts + auto-restart recovery, and Discord webhook alerts."),
                             ] {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(icons::CHECK_CIRCLE).size(13.0).color(SUCCESS));
@@ -7498,7 +7508,7 @@ impl ConfigApp {
                         Some("Planned improvements for upcoming updates"),
                         |_s, ui| {
                             for item in [
-                                "Village chores: Clan Capital Contribute and Clan Games.",
+                                "Village chores: Clan Capital Gold Contribute and Clan Games.",
                                 "Dead Base detection, Book of Heroes automation, Saved Army training, and Request troop editor.",
                                 "Broader SmartFarm/Spells templates (Scattershot, Spell Tower, mid-TH levels) and remaining scenery calibration (AQ).",
                             ] {
