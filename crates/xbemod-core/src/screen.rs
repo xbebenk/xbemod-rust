@@ -234,6 +234,11 @@ pub struct CoCScreenConfig {
     pub raid_weekend_result: [PixelPoint; 2],
     /// Rect of the close/dismiss button on Raid Weekend Result popup.
     pub raid_weekend_result_ok: Rect,
+
+    /// Welcome Back Reward popup (`assets/templates/screens/welcomback_reward.png`).
+    pub welcomback_reward: [PixelPoint; 2],
+    /// Rect of the close button on Welcome Back Reward popup.
+    pub welcomback_reward_close: Rect,
     /// Builder Base Layout Editor / Village Edit Mode popup (`X` at top-right).
     pub village_edit_mode_bb: [PixelPoint; 2],
     /// Rect to close the Builder Base Village Edit Mode screen.
@@ -523,6 +528,11 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(990, 690, 0x88, 0xD3, 0x3A),
             ],
             raid_weekend_result_ok: (965, 45, 40, 40),
+            welcomback_reward: [
+                PixelPoint::rgb(85, 145, 0x91, 0x57, 0x01),
+                PixelPoint::rgb(970, 575, 0x69, 0x34, 0x00),
+            ],
+            welcomback_reward_close: (935, 120, 40, 40),
             village_edit_mode_bb: [
                 PixelPoint::rgb(20, 25, 0x72, 0x71, 0xCE),   // top-left purple header (BB Layout Editor)
                 PixelPoint::rgb(1030, 10, 0x74, 0x73, 0xD3), // top-right purple header (BB Layout Editor)
@@ -677,6 +687,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "return_home_bb", roi: (775, 495, 50, 50) }, // done
     ScreenTemplateSpec { stage_key: "post_defense", roi: (24, 640, 100, 100) },
     ScreenTemplateSpec { stage_key: "raid_weekend_result", roi: (80, 380, 70, 60) },
+    ScreenTemplateSpec { stage_key: "welcomback_reward", roi: (600, 120, 60, 50) },
     ScreenTemplateSpec { stage_key: "village_edit_mode_bb", roi: (560, 10, 85, 75) },
     ScreenTemplateSpec { stage_key: "village_edit_mode_main", roi: (300, 675, 100, 70) },
     ScreenTemplateSpec { stage_key: "live_replay", roi: (960, 330, 70, 70) }, //done
@@ -875,6 +886,7 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ReturnHomeBb => Some("return_home_bb"),
             ScreenStep::PostDefense => Some("post_defense"),
             ScreenStep::RaidWeekendResult => Some("raid_weekend_result"),
+            ScreenStep::WelcombackReward => Some("welcomback_reward"),
             ScreenStep::VillageEditModeBb => Some("village_edit_mode_bb"),
             ScreenStep::VillageEditModeMain => Some("village_edit_mode_main"),
             ScreenStep::LiveReplay => Some("live_replay"),
@@ -931,6 +943,7 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::ReturnHomeBb => &cfg.return_home_bb,
         ScreenStep::PostDefense => &cfg.post_defense,
         ScreenStep::RaidWeekendResult => &cfg.raid_weekend_result,
+        ScreenStep::WelcombackReward => &cfg.welcomback_reward,
         ScreenStep::VillageEditModeBb => &cfg.village_edit_mode_bb,
         ScreenStep::VillageEditModeMain => &cfg.village_edit_mode_main,
         ScreenStep::StarBonusPage => &cfg.star_bonus_page,
@@ -1085,6 +1098,8 @@ pub enum ScreenStep {
     PostDefense,
     /// Raid Weekend Result summary popup.
     RaidWeekendResult,
+    /// Welcome Back Reward popup.
+    WelcombackReward,
     VillageEditModeBb,
     VillageEditModeMain,
     /// Live Replay screen when switching into an account currently under attack.
@@ -1481,6 +1496,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "problem_pie", &cfg.problem_pie, cfg.problem_tolerance);
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
     log_stage(analyzer, img, "raid_weekend_result", &cfg.raid_weekend_result, cfg.tolerance);
+    log_stage(analyzer, img, "welcomback_reward", &cfg.welcomback_reward, cfg.tolerance);
     log_stage(analyzer, img, "village_edit_mode_bb", &cfg.village_edit_mode_bb, cfg.tolerance);
     log_stage(analyzer, img, "village_edit_mode_main", &cfg.village_edit_mode_main, cfg.tolerance);
     log_stage(analyzer, img, "star_bonus_page", &cfg.star_bonus_page, cfg.tolerance);
@@ -1748,6 +1764,8 @@ pub fn check_obstacles_in_context(
         ScreenStep::VillageEditModeMain
     } else if allow_village && is_raid_weekend_result(analyzer, img, cfg) {
         ScreenStep::RaidWeekendResult
+    } else if allow_village && is_welcomback_reward(analyzer, img, cfg) {
+        ScreenStep::WelcombackReward
     } else if allow_village && is_star_bonus_page(analyzer, img, cfg) {
         ScreenStep::StarBonusPage
     } else if allow_attack && is_return_home(analyzer, img, cfg) {
@@ -1882,6 +1900,7 @@ pub fn matching_screens(
     if is_return_map_capital(analyzer, img, cfg) { hits.push(ScreenStep::ReturnMapCapital); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
     if is_raid_weekend_result(analyzer, img, cfg) { hits.push(ScreenStep::RaidWeekendResult); }
+    if is_welcomback_reward(analyzer, img, cfg) { hits.push(ScreenStep::WelcombackReward); }
     if is_village_edit_mode_bb(analyzer, img, cfg) { hits.push(ScreenStep::VillageEditModeBb); }
     if is_village_edit_mode_main(analyzer, img, cfg) { hits.push(ScreenStep::VillageEditModeMain); }
     if is_live_replay(img, cfg) { hits.push(ScreenStep::LiveReplay); }
@@ -2634,6 +2653,15 @@ pub fn is_raid_weekend_result(
     stage_match(analyzer, img, cfg, &cfg.raid_weekend_result, "raid_weekend_result")
 }
 
+/// Welcome Back Reward popup.
+pub fn is_welcomback_reward(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.welcomback_reward, "welcomback_reward")
+}
+
 /// Star Bonus reward popup (Home Village gold or Builder Base blue theme).
 pub fn is_star_bonus_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     if is_return_map_capital(analyzer, img, cfg)
@@ -3088,6 +3116,9 @@ pub async fn dismiss_screen_step_with_image(
         }
         ScreenStep::RaidWeekendResult => {
             tap_if_calibrated(emulator, "Raid Weekend Result popup", cfg.raid_weekend_result_ok).await
+        }
+        ScreenStep::WelcombackReward => {
+            tap_if_calibrated(emulator, "Welcome Back Reward popup", cfg.welcomback_reward_close).await
         }
         ScreenStep::VillageEditModeBb => {
             tap_if_calibrated(emulator, "BB Village Edit Mode", cfg.village_edit_mode_bb_close).await
@@ -4209,6 +4240,30 @@ mod tests {
             ScreenStep::Unknown
         );
         assert_eq!(cfg.raid_weekend_result_ok, (965, 45, 40, 40));
+    }
+
+    #[test]
+    fn detect_welcomback_reward_and_roi() {
+        let cfg = synthetic_cfg();
+        let analyzer = ColorAnalyzer::new();
+        let img = img_with(&cfg.welcomback_reward);
+        assert_eq!(
+            screen_template_roi("welcomback_reward"),
+            Some((600, 120, 60, 50))
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img, &cfg),
+            ScreenStep::WelcombackReward
+        );
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Village),
+            ScreenStep::WelcombackReward
+        );
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &img, &cfg, ScreenContext::Attack),
+            ScreenStep::Unknown
+        );
+        assert_eq!(cfg.welcomback_reward_close, (935, 120, 40, 40));
     }
 
     #[test]
