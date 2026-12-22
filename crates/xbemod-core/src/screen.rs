@@ -234,6 +234,14 @@ pub struct CoCScreenConfig {
     pub raid_weekend_result: [PixelPoint; 2],
     /// Rect of the close/dismiss button on Raid Weekend Result popup.
     pub raid_weekend_result_ok: Rect,
+    /// Builder Base Layout Editor / Village Edit Mode popup (`X` at top-right).
+    pub village_edit_mode_bb: [PixelPoint; 2],
+    /// Rect to close the Builder Base Village Edit Mode screen.
+    pub village_edit_mode_bb_close: Rect,
+    /// Main Village Layout Editor / Village Edit Mode popup (`X` at top-right).
+    pub village_edit_mode_main: [PixelPoint; 2],
+    /// Rect to close the Main Village Edit Mode screen.
+    pub village_edit_mode_main_close: Rect,
 
     /// Star Bonus reward popup.
     pub star_bonus_page: [PixelPoint; 2],
@@ -249,7 +257,11 @@ pub struct CoCScreenConfig {
     pub upgrade_window: [PixelPoint; 2],
     /// Rect to close/cancel the UpgradeWindow popup.
     pub upgrade_window_close: Rect,
-    /// Builder Base Star Lab upgrade popup (`X` at `(980, 73)`).
+    /// Builder Base Buildings/Traps upgrade popup (`X` at `(939, 111)`).
+    pub upgrade_window_bb: [PixelPoint; 2],
+    /// Rect to close/cancel the BB Buildings UpgradeWindow popup.
+    pub upgrade_window_bb_close: Rect,
+    /// Builder Base Star Lab upgrade popup (`X` at `(994, 60)`).
     pub upgrade_window_bb_lab: [PixelPoint; 2],
     /// Rect to close/cancel the BB Star Lab UpgradeWindow popup.
     pub upgrade_window_bb_lab_close: Rect,
@@ -511,6 +523,16 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(990, 690, 0x88, 0xD3, 0x3A),
             ],
             raid_weekend_result_ok: (965, 45, 40, 40),
+            village_edit_mode_bb: [
+                PixelPoint::rgb(20, 25, 0x72, 0x71, 0xCE),   // top-left purple header (BB Layout Editor)
+                PixelPoint::rgb(1030, 10, 0x74, 0x73, 0xD3), // top-right purple header (BB Layout Editor)
+            ],
+            village_edit_mode_bb_close: (1010, 25, 40, 40),
+            village_edit_mode_main: [
+                PixelPoint::rgb(20, 25, 0xE4, 0xE2, 0xD6),   // top-left cream header (Main Layout Editor)
+                PixelPoint::rgb(1030, 15, 0xE7, 0xE6, 0xD9), // top-right cream header (Main Layout Editor)
+            ],
+            village_edit_mode_main_close: (1010, 25, 40, 40),
 
             star_bonus_page: [
                 PixelPoint::rgb(545, 615, 0x8B, 0xD4, 0x3B), // green dismiss button
@@ -529,9 +551,14 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(40, 80, 0x63, 0x55, 0x4F),    // left border
             ],
             upgrade_window_close: (990, 65, 45, 45),
+            upgrade_window_bb: [
+                PixelPoint::rgb(375, 680, 0x63, 0x5A, 0x57), // bottom border (BB Buildings)
+                PixelPoint::rgb(939, 111, 0xEB, 0x11, 0x15), // red on X button (BB Buildings)
+            ],
+            upgrade_window_bb_close: (900, 82, 44, 44),
             upgrade_window_bb_lab: [
-                PixelPoint::rgb(980, 73, 0xD0, 0x15, 0x1A), // red on X button (BB Star Lab)
-                PixelPoint::rgb(73, 73, 0x5C, 0x55, 0x52),  // top-left border (BB Star Lab)
+                PixelPoint::rgb(140, 75, 0x6E, 0xB2, 0x44),  // green accent (BB Star Lab)
+                PixelPoint::rgb(994, 60, 0xEB, 0x11, 0x15),  // red on X button (BB Star Lab)
             ],
             upgrade_window_bb_lab_close: (958, 51, 44, 44),
 
@@ -650,11 +677,14 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "return_home_bb", roi: (775, 495, 50, 50) }, // done
     ScreenTemplateSpec { stage_key: "post_defense", roi: (24, 640, 100, 100) },
     ScreenTemplateSpec { stage_key: "raid_weekend_result", roi: (80, 380, 70, 60) },
+    ScreenTemplateSpec { stage_key: "village_edit_mode_bb", roi: (560, 10, 85, 75) },
+    ScreenTemplateSpec { stage_key: "village_edit_mode_main", roi: (300, 675, 100, 70) },
     ScreenTemplateSpec { stage_key: "live_replay", roi: (960, 330, 70, 70) }, //done
     ScreenTemplateSpec { stage_key: "star_bonus_page", roi: (520, 570, 80, 50) },
     ScreenTemplateSpec { stage_key: "builder_menu", roi: (1020, 0, 60, 60) },
     ScreenTemplateSpec { stage_key: "upgrade_window", roi: (980, 60, 60, 60) },
-    ScreenTemplateSpec { stage_key: "upgrade_window_bb_lab", roi: (580, 30, 60, 50) }, //done
+    ScreenTemplateSpec { stage_key: "upgrade_window_bb", roi: (890, 75, 60, 60) },
+    ScreenTemplateSpec { stage_key: "upgrade_window_bb_lab", roi: (925, 615, 70, 60) }, //done
     ScreenTemplateSpec { stage_key: "event_window", roi: (490, 25, 90, 60) },
     ScreenTemplateSpec { stage_key: "dailychallenge_window", roi: (15, 20, 50, 50) }, //done
     ScreenTemplateSpec { stage_key: "multiplayer_window", roi: (15, 40, 60, 60) }, //done
@@ -845,6 +875,8 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ReturnHomeBb => Some("return_home_bb"),
             ScreenStep::PostDefense => Some("post_defense"),
             ScreenStep::RaidWeekendResult => Some("raid_weekend_result"),
+            ScreenStep::VillageEditModeBb => Some("village_edit_mode_bb"),
+            ScreenStep::VillageEditModeMain => Some("village_edit_mode_main"),
             ScreenStep::LiveReplay => Some("live_replay"),
             ScreenStep::StarBonusPage => Some("star_bonus_page"),
             ScreenStep::MiddleBuilderTunnel => Some("middle_builder_tunnel"),
@@ -899,6 +931,8 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::ReturnHomeBb => &cfg.return_home_bb,
         ScreenStep::PostDefense => &cfg.post_defense,
         ScreenStep::RaidWeekendResult => &cfg.raid_weekend_result,
+        ScreenStep::VillageEditModeBb => &cfg.village_edit_mode_bb,
+        ScreenStep::VillageEditModeMain => &cfg.village_edit_mode_main,
         ScreenStep::StarBonusPage => &cfg.star_bonus_page,
         ScreenStep::ForgeWindow
         | ScreenStep::LiveReplay
@@ -1051,6 +1085,8 @@ pub enum ScreenStep {
     PostDefense,
     /// Raid Weekend Result summary popup.
     RaidWeekendResult,
+    VillageEditModeBb,
+    VillageEditModeMain,
     /// Live Replay screen when switching into an account currently under attack.
     LiveReplay,
     /// Star Bonus reward popup.
@@ -1445,6 +1481,8 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "problem_pie", &cfg.problem_pie, cfg.problem_tolerance);
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
     log_stage(analyzer, img, "raid_weekend_result", &cfg.raid_weekend_result, cfg.tolerance);
+    log_stage(analyzer, img, "village_edit_mode_bb", &cfg.village_edit_mode_bb, cfg.tolerance);
+    log_stage(analyzer, img, "village_edit_mode_main", &cfg.village_edit_mode_main, cfg.tolerance);
     log_stage(analyzer, img, "star_bonus_page", &cfg.star_bonus_page, cfg.tolerance);
     log_stage(analyzer, img, "return_home", &cfg.return_home, cfg.tolerance);
     log_stage(analyzer, img, "return_home_lose", &cfg.return_home_lose, cfg.tolerance);
@@ -1459,6 +1497,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "settings", &cfg.settings_modal, cfg.tolerance);
     log_stage(analyzer, img, "magic_item_window", &cfg.magic_item_window, cfg.tolerance);
     log_stage(analyzer, img, "upgrade_window", &cfg.upgrade_window, cfg.tolerance);
+    log_stage(analyzer, img, "upgrade_window_bb", &cfg.upgrade_window_bb, cfg.tolerance);
     log_stage(analyzer, img, "upgrade_window_bb_lab", &cfg.upgrade_window_bb_lab, cfg.tolerance);
     log_stage(analyzer, img, "builder_menu", &cfg.builder_menu, cfg.tolerance);
     log_stage(analyzer, img, "confirm_attack_window", &cfg.confirm_attack_window, cfg.tolerance);
@@ -1703,6 +1742,10 @@ pub fn check_obstacles_in_context(
         ScreenStep::DailyChallengeWindow
     } else if allow_village && is_post_defense_core(analyzer, img, cfg) {
         ScreenStep::PostDefense
+    } else if allow_village && is_village_edit_mode_bb(analyzer, img, cfg) {
+        ScreenStep::VillageEditModeBb
+    } else if allow_village && is_village_edit_mode_main(analyzer, img, cfg) {
+        ScreenStep::VillageEditModeMain
     } else if allow_village && is_raid_weekend_result(analyzer, img, cfg) {
         ScreenStep::RaidWeekendResult
     } else if allow_village && is_star_bonus_page(analyzer, img, cfg) {
@@ -1839,6 +1882,8 @@ pub fn matching_screens(
     if is_return_map_capital(analyzer, img, cfg) { hits.push(ScreenStep::ReturnMapCapital); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
     if is_raid_weekend_result(analyzer, img, cfg) { hits.push(ScreenStep::RaidWeekendResult); }
+    if is_village_edit_mode_bb(analyzer, img, cfg) { hits.push(ScreenStep::VillageEditModeBb); }
+    if is_village_edit_mode_main(analyzer, img, cfg) { hits.push(ScreenStep::VillageEditModeMain); }
     if is_live_replay(img, cfg) { hits.push(ScreenStep::LiveReplay); }
     if is_builder_screen(analyzer, img, cfg) && is_middle_builder_tunnel(img, cfg) { hits.push(ScreenStep::MiddleBuilderTunnel); }
     if is_star_bonus_page(analyzer, img, cfg) { hits.push(ScreenStep::StarBonusPage); }
@@ -2610,10 +2655,29 @@ pub fn is_builder_menu(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCon
 /// Building upgrade detail/confirmation popup.
 pub fn is_upgrade_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     stage_match(analyzer, img, cfg, &cfg.upgrade_window, "upgrade_window")
+        || stage_match(analyzer, img, cfg, &cfg.upgrade_window_bb, "upgrade_window_bb")
         || stage_match(analyzer, img, cfg, &cfg.upgrade_window_bb_lab, "upgrade_window_bb_lab")
 }
 
 /// Events window.
+/// Builder Base Layout Editor / Village Edit Mode screen.
+pub fn is_village_edit_mode_bb(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.village_edit_mode_bb, "village_edit_mode_bb")
+}
+
+/// Main Village Layout Editor / Village Edit Mode screen.
+pub fn is_village_edit_mode_main(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.village_edit_mode_main, "village_edit_mode_main")
+}
+
 pub fn is_event_window(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     stage_match(analyzer, img, cfg, &cfg.event_window, "event_window")
 }
@@ -2856,6 +2920,21 @@ pub async fn dismiss_screen_step_with_image(
                     cfg.upgrade_window_bb_lab_close,
                 )
                 .await
+            } else if img.map_or(false, |im| {
+                stage_match(
+                    &ColorAnalyzer::new(),
+                    im,
+                    cfg,
+                    &cfg.upgrade_window_bb,
+                    "upgrade_window_bb",
+                )
+            }) {
+                tap_if_calibrated(
+                    emulator,
+                    "BB Buildings Upgrade window",
+                    cfg.upgrade_window_bb_close,
+                )
+                .await
             } else {
                 tap_if_calibrated(emulator, "Upgrade window", cfg.upgrade_window_close).await
             }
@@ -3009,6 +3088,12 @@ pub async fn dismiss_screen_step_with_image(
         }
         ScreenStep::RaidWeekendResult => {
             tap_if_calibrated(emulator, "Raid Weekend Result popup", cfg.raid_weekend_result_ok).await
+        }
+        ScreenStep::VillageEditModeBb => {
+            tap_if_calibrated(emulator, "BB Village Edit Mode", cfg.village_edit_mode_bb_close).await
+        }
+        ScreenStep::VillageEditModeMain => {
+            tap_if_calibrated(emulator, "Main Village Edit Mode", cfg.village_edit_mode_main_close).await
         }
         ScreenStep::MiddleBuilderTunnel => {
             if let Some(frame) = img {
@@ -4039,7 +4124,11 @@ mod tests {
         assert_eq!(detect_screen(&analyzer, &img, &cfg), ScreenStep::UpgradeWindow);
         assert_eq!(
             screen_template_roi("upgrade_window_bb_lab"),
-            Some((580, 30, 60, 50))
+            Some((925, 615, 70, 60))
+        );
+        assert_eq!(
+            screen_template_roi("upgrade_window_bb"),
+            Some((890, 75, 60, 60))
         );
     }
 
@@ -4080,6 +4169,22 @@ mod tests {
             screen_template_roi("middle_builder_tunnel"),
             Some((175, 260, 560, 350))
         );
+    }
+
+    #[test]
+    fn detect_village_edit_mode_bb_and_main_and_rois() {
+        let cfg = synthetic_cfg();
+        let analyzer = ColorAnalyzer::new();
+
+        let bb_img = img_with(&cfg.village_edit_mode_bb);
+        assert_eq!(detect_screen(&analyzer, &bb_img, &cfg), ScreenStep::VillageEditModeBb);
+        assert_eq!(screen_template_roi("village_edit_mode_bb"), Some((560, 10, 85, 75)));
+        assert_eq!(cfg.village_edit_mode_bb_close, (1010, 25, 40, 40));
+
+        let main_img = img_with(&cfg.village_edit_mode_main);
+        assert_eq!(detect_screen(&analyzer, &main_img, &cfg), ScreenStep::VillageEditModeMain);
+        assert_eq!(screen_template_roi("village_edit_mode_main"), Some((300, 675, 100, 70)));
+        assert_eq!(cfg.village_edit_mode_main_close, (1010, 25, 40, 40));
     }
 
     #[test]

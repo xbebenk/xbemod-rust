@@ -245,10 +245,14 @@ async fn open_bb_builder_menu(bot: &mut Bot, _bb_roi: &BuilderBaseRoiConfig) -> 
 async fn dismiss_upgrade_modal(bot: &mut Bot, _roi: &AutoUpgradeRoiConfig) -> Result<()> {
     let analyzer = ColorAnalyzer::new();
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::UpgradeWindow {
+    let step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    if step == ScreenStep::UpgradeWindow {
         let _ = dismiss_screen_step_with_image(&*bot.emulator, ScreenStep::UpgradeWindow, Some(&screen), &bot.screen_cfg).await?;
     } else {
-        click_away(&*bot.emulator).await?;
+        tracing::info!(
+            "BB dismiss_upgrade_modal: layar bukan UpgradeWindow (step={:?}); batal click_away",
+            step
+        );
     }
     wait_ms(400).await;
     Ok(())
@@ -266,6 +270,22 @@ async fn tap_bb_upgrade_button(
     is_lab: bool,
 ) -> Result<bool> {
     let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let analyzer = ColorAnalyzer::new();
+    let step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    if step != ScreenStep::UpgradeWindow {
+        let dbg_dir = xbemod_common::logs_path("builderbase_crops");
+        let _ = std::fs::create_dir_all(&dbg_dir);
+        let ov_name = if is_lab { "bb_lab_upgrade_overlay.png" } else { "bb_bld_upgrade_overlay.png" };
+        let _ = screen.save(dbg_dir.join(ov_name));
+        tracing::warn!(
+            "BB {} UpgradeWindow tidak terbuka untuk '{}' (step={:?}); batal klik",
+            if is_lab { "Star Lab" } else { "Buildings" },
+            candidate.name,
+            step
+        );
+        return Ok(false);
+    }
+
     let search_rect = if is_lab {
         (680, 500, 360, 175)
     } else {
@@ -303,7 +323,15 @@ async fn tap_bb_upgrade_button(
         }
     }
 
-    if is_lab {
+    let click_rect = matched.as_ref().map(|(_, m)| {
+        if is_lab {
+            (m.x, m.y, m.w, m.h)
+        } else {
+            (m.x.saturating_sub(150), m.y.saturating_sub(25), 95, 50)
+        }
+    });
+
+    {
         let dbg_dir = xbemod_common::logs_path("builderbase_crops");
         let _ = std::fs::create_dir_all(&dbg_dir);
         let mut ov = screen.clone();
@@ -319,21 +347,29 @@ async fn tap_bb_upgrade_button(
         if let Some((_, ref m)) = matched {
             crate::helpers::pixels::draw_rect(&mut ov, m.x, m.y, m.w, m.h, (0, 255, 90, 255), 2);
         }
-        let _ = ov.save(dbg_dir.join("bb_lab_upgrade_overlay.png"));
+        if let Some(cr) = click_rect {
+            if !is_lab {
+                crate::helpers::pixels::draw_rect(&mut ov, cr.0, cr.1, cr.2, cr.3, (255, 200, 0, 255), 2);
+            }
+        }
+        let ov_name = if is_lab { "bb_lab_upgrade_overlay.png" } else { "bb_bld_upgrade_overlay.png" };
+        let _ = ov.save(dbg_dir.join(ov_name));
     }
 
-    if let Some((matched_path, m)) = matched {
+    if let (Some((matched_path, m)), Some(cr)) = (matched, click_rect) {
         tracing::info!(
-            "BB {} upgrade button ditemukan ({}) di ({},{},{}x{}) conf={:.2}",
+            "BB {} upgrade button ditemukan ({}) di ({},{},{}x{}) conf={:.2} step={:?} -> tap rect {:?}",
             if is_lab { "Star Lab" } else { "Buildings" },
             matched_path,
             m.x,
             m.y,
             m.w,
             m.h,
-            m.confidence
+            m.confidence,
+            step,
+            cr
         );
-        tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
+        tap_rect_random(&*bot.emulator, cr).await?;
         return Ok(true);
     }
 
