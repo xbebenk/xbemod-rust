@@ -200,7 +200,7 @@ pub struct Bot {
     pub main_wall_cache: Option<crate::auto_upgrade::walls::WallCostCache>,
     pub bb_wall_cache: Option<crate::auto_upgrade::walls::WallCostCache>,
     pub switch_accounts: Vec<u32>, // misal: vec![1, 2, 3, 4], kosong = nonaktif
-    account_cursor: usize,
+    pub(crate) account_cursor: usize,
     account_timers: HashMap<u32, AccountState>,
     account_snapshots: std::collections::BTreeMap<u32, AccountRuntimeSnapshot>,
     just_switched_account: bool,

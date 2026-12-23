@@ -87,14 +87,30 @@ pub fn is_cg_runtime_active(bot: &Bot) -> bool {
     ClanGamesRoiConfig::default().calibrated
 }
 
+fn cg_account_label(bot: &Bot) -> String {
+    if let Some(&slot) = bot.switch_accounts.get(bot.account_cursor) {
+        bot.config.general.account_label(slot)
+    } else {
+        bot.profile.name.clone()
+    }
+}
+
+fn cg_challenge_display(id: &str) -> String {
+    match xbemod_common::clan_games::find_cg_challenge(id) {
+        Some(def) => format!("{} ({})", def.name, id),
+        None => id.to_string(),
+    }
+}
+
 pub async fn run_clan_games_routine(bot: &mut Bot, scope: CgRunScope) -> Result<CgRoutineOutcome> {
-    run_clan_games_routine_inner(bot, scope, false).await
+    run_clan_games_routine_inner(bot, scope, false, None).await
 }
 
 async fn run_clan_games_routine_inner(
     bot: &mut Bot,
     scope: CgRunScope,
     already_open: bool,
+    completed_notify: Option<(String, &'static str)>,
 ) -> Result<CgRoutineOutcome> {
     if !bot.config.village.clan_games {
         return Ok(CgRoutineOutcome::Proceed);
@@ -139,6 +155,11 @@ async fn run_clan_games_routine_inner(
         if cfg.force_switch_if_no_event {
             bot.cg_force_switch_requested = true;
         }
+        if let Some((done_id, done_side)) = completed_notify {
+            let acc = cg_account_label(bot);
+            let disp = cg_challenge_display(&done_id);
+            bot.notifier.notify_cg_completed(&acc, &disp, done_side, None, None);
+        }
         bot.record_clan_games_status(None, None, Some("Cooldown".to_string()), None);
         close_with_warn(bot, &roi).await;
         return Ok(CgRoutineOutcome::Proceed);
@@ -152,6 +173,11 @@ async fn run_clan_games_routine_inner(
     };
     if let (Some(s), Some(l)) = (score_opt, limit_opt) {
         tracing::info!("Clan Games: score={}/{} rem_mins={:?}", s, l, rem_mins);
+    }
+    if let Some((done_id, done_side)) = completed_notify {
+        let acc = cg_account_label(bot);
+        let disp = cg_challenge_display(&done_id);
+        bot.notifier.notify_cg_completed(&acc, &disp, done_side, score_opt, limit_opt);
     }
 
     if board::is_slot1_failed(&screen, &roi) {
@@ -452,6 +478,10 @@ async fn run_clan_games_routine_inner(
         bot.cg_force_switch_requested = false;
         let status = format!("{} ({})", started.id, started.score);
         bot.record_clan_games_status(score_opt, limit_opt, Some(status), None);
+        let acc = cg_account_label(bot);
+        let disp = cg_challenge_display(&started.id);
+        let side = if started.is_bb { "BB" } else { "MV" };
+        bot.notifier.notify_cg_started(&acc, &disp, side, started.score, score_opt, limit_opt);
     } else {
         bot.cg_active_bb_challenge = false;
         bot.cg_active_mv_challenge = false;
@@ -558,6 +588,11 @@ pub async fn check_post_attack_progress(
             new_btn_center,
             ..
         } => {
+            let done_id = bot.cg_current_event.take().unwrap_or_else(|| "Unknown".to_string());
+            let done_side = match scope {
+                CgRunScope::MainOnly => "MV",
+                CgRunScope::BbOnly => "BB",
+            };
             match scope {
                 CgRunScope::MainOnly => {
                     bot.cg_mv_missed_progress_count = 0;
@@ -575,8 +610,11 @@ pub async fn check_post_attack_progress(
                 new_btn_center
             );
             if board::open_clan_games_via_new_challenge(bot, new_btn_center, &roi).await? {
-                run_clan_games_routine_inner(bot, scope, true).await
+                run_clan_games_routine_inner(bot, scope, true, Some((done_id, done_side))).await
             } else {
+                let acc = cg_account_label(bot);
+                let disp = cg_challenge_display(&done_id);
+                bot.notifier.notify_cg_completed(&acc, &disp, done_side, None, None);
                 tracing::warn!(
                     "Clan Games [{:?}]: failed to open window via New Challenge; will verify CG window next time",
                     scope

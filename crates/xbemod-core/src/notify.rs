@@ -42,6 +42,8 @@ pub enum NotifyEvent {
     LootSummary,
     UpgradeStarted,
     ManualAction,
+    ClanGamesStarted,
+    ClanGamesCompleted,
 }
 
 impl NotifyEvent {
@@ -55,6 +57,8 @@ impl NotifyEvent {
             Self::LootSummary => "LootSummary",
             Self::UpgradeStarted => "UpgradeStarted",
             Self::ManualAction => "ManualAction",
+            Self::ClanGamesStarted => "ClanGamesStarted",
+            Self::ClanGamesCompleted => "ClanGamesCompleted",
         }
     }
 
@@ -800,6 +804,77 @@ impl Notifier {
     }
 
     /// Fire-and-forget summary after finishing one or more Clan Capital Raid battles.
+    pub fn notify_cg_started(
+        &mut self,
+        account: &str,
+        challenge: &str,
+        side: &str,
+        points: u32,
+        score: Option<u32>,
+        limit: Option<u32>,
+    ) {
+        let score_text = match (score, limit) {
+            (Some(s), Some(l)) => format!("{} / {}", s, l),
+            (Some(s), None) => s.to_string(),
+            _ => "-".to_string(),
+        };
+        self.send(NotifyMessage {
+            event: NotifyEvent::ClanGamesStarted,
+            severity: NotifySeverity::Info,
+            title: xbemod_common::tr("notify.cg_started_title").to_string(),
+            description: xbemod_common::tr_fmt(
+                "notify.cg_started_desc",
+                &[
+                    ("challenge", challenge),
+                    ("points", &points.to_string()),
+                ],
+            ),
+            fields: vec![
+                (xbemod_common::tr("notify.field_account").to_string(), account.to_string(), true),
+                (xbemod_common::tr("notify.field_mode").to_string(), side.to_string(), true),
+                (xbemod_common::tr("notify.field_score").to_string(), score_text, true),
+            ],
+            ping: false,
+            screenshot_path: None,
+            delete_screenshot_after_send: false,
+            cooldown_key: None,
+            cooldown: Duration::ZERO,
+        });
+    }
+
+    pub fn notify_cg_completed(
+        &mut self,
+        account: &str,
+        challenge: &str,
+        side: &str,
+        score: Option<u32>,
+        limit: Option<u32>,
+    ) {
+        let score_text = match (score, limit) {
+            (Some(s), Some(l)) => format!("{} / {}", s, l),
+            (Some(s), None) => s.to_string(),
+            _ => "-".to_string(),
+        };
+        self.send(NotifyMessage {
+            event: NotifyEvent::ClanGamesCompleted,
+            severity: NotifySeverity::Success,
+            title: xbemod_common::tr("notify.cg_completed_title").to_string(),
+            description: xbemod_common::tr_fmt(
+                "notify.cg_completed_desc",
+                &[("challenge", challenge)],
+            ),
+            fields: vec![
+                (xbemod_common::tr("notify.field_account").to_string(), account.to_string(), true),
+                (xbemod_common::tr("notify.field_mode").to_string(), side.to_string(), true),
+                (xbemod_common::tr("notify.field_score").to_string(), score_text, true),
+            ],
+            ping: false,
+            screenshot_path: None,
+            delete_screenshot_after_send: false,
+            cooldown_key: None,
+            cooldown: Duration::ZERO,
+        });
+    }
     pub fn notify_capital_raid_summary(&mut self, title: &str, detail: &str) {
         self.send(NotifyMessage {
             event: NotifyEvent::LootSummary,

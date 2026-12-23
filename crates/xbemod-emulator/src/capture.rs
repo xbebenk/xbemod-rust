@@ -11,6 +11,7 @@ pub struct AdbMemoryCapture {
     serial: Arc<RwLock<String>>,
     pub region: Option<Rect>,
     pub use_png: bool,
+    raw_fail_streak: u8,
 }
 
 impl AdbMemoryCapture {
@@ -27,6 +28,7 @@ impl AdbMemoryCapture {
             serial,
             region: None,
             use_png: false,
+            raw_fail_streak: 0,
         }
     }
 
@@ -140,13 +142,25 @@ impl ScreenCapture for AdbMemoryCapture {
         if !self.use_png {
             let raw = self.run_screencap(false).await?;
             match decode_raw_screencap(&raw) {
-                Ok(img) => return Ok(img),
+                Ok(img) => {
+                    self.raw_fail_streak = 0;
+                    return Ok(img);
+                }
                 Err(e) => {
-                    tracing::warn!(
-                        "raw screencap failed ({}), falling back to PNG in-memory",
-                        e
-                    );
-                    self.use_png = true;
+                    self.raw_fail_streak = self.raw_fail_streak.saturating_add(1);
+                    if self.raw_fail_streak >= 3 {
+                        tracing::warn!(
+                            "raw screencap failed 3x in a row ({}), locking fallback to PNG in-memory",
+                            e
+                        );
+                        self.use_png = true;
+                    } else {
+                        tracing::warn!(
+                            "raw screencap failed ({}/3: {}), using PNG for this frame only",
+                            self.raw_fail_streak,
+                            e
+                        );
+                    }
                 }
             }
         }
