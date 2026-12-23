@@ -39,6 +39,10 @@ struct AccountState {
     last_clock_tower: Option<Instant>,
     last_capital_attack: Option<Instant>,
     capital_disabled_no_miner: bool,
+    last_clan_games_check: Option<Instant>,
+    cg_current_event: Option<String>,
+    cg_force_switch_requested: bool,
+    cg_reward_claimed: bool,
     upgrade_session: crate::auto_upgrade::models::UpgradeSession,
     village_report: Option<crate::village::report::VillageReport>,
     detected_th_level: Option<u8>,
@@ -94,6 +98,7 @@ pub struct AccountRuntimeSnapshot {
     pub donated_items: u64,
     pub last_seen_epoch_secs: Option<u64>,
     pub capital: CapitalAccountReport,
+    pub clan_games: crate::clan_games::ClanGamesAccountReport,
 }
 
 /// Live runtime snapshot shared with the GUI (step status, active slot, throttled preview).
@@ -170,6 +175,15 @@ pub struct Bot {
     pub last_clock_tower: Option<Instant>,
     pub last_capital_attack: Option<Instant>,
     pub capital_disabled_no_miner: bool,
+    pub last_clan_games_check: Option<Instant>,
+    pub cg_active_bb_challenge: bool,
+    pub cg_active_mv_challenge: bool,
+    pub cg_mv_missed_progress_count: u8,
+    pub cg_bb_missed_progress_count: u8,
+    pub cg_purged_this_visit: bool,
+    pub cg_current_event: Option<String>,
+    pub cg_force_switch_requested: bool,
+    pub cg_reward_claimed: bool,
     pub cycle_interval: Duration,
     pub attack_interval: Duration,
     pub collect_interval: Duration,
@@ -217,7 +231,7 @@ impl Bot {
     /// Jika bot sedang Paused/Stopped, kembalikan `Some(should_continue)`
     /// untuk keluar lebih awal dari `main_loop_iteration`.
     #[inline]
-    fn check_abort(&self) -> Option<bool> {
+    pub(crate) fn check_abort(&self) -> Option<bool> {
         match self.run_state() {
             RunState::Running => None,
             RunState::Paused => Some(true),
@@ -409,6 +423,15 @@ impl Bot {
             last_clock_tower: None,
             last_capital_attack: None,
             capital_disabled_no_miner: false,
+            last_clan_games_check: None,
+            cg_active_bb_challenge: false,
+            cg_active_mv_challenge: false,
+            cg_mv_missed_progress_count: 0,
+            cg_bb_missed_progress_count: 0,
+            cg_purged_this_visit: false,
+            cg_current_event: None,
+            cg_force_switch_requested: false,
+            cg_reward_claimed: false,
             cycle_interval,
             attack_interval: Duration::ZERO,
             collect_interval,
@@ -1142,6 +1165,33 @@ impl Bot {
             if self.has_dark_storage.is_none() {
                 let _ = self.inspect_main_storage_status().await;
             }
+            if !self.cg_active_mv_challenge {
+                let cg_out = self
+                    .clan_games_routine(crate::clan_games::CgRunScope::MainOnly)
+                    .await?;
+                if let Some(cont) = self.check_abort() {
+                    return Ok((did_attack, mid_halted, Some(cont)));
+                }
+                if self.cg_force_switch_requested {
+                    self.cg_force_switch_requested = false;
+                    if self.switch_accounts.len() > 1 {
+                        tracing::info!("Clan Games: force_switch_if_no_event -> switching account now");
+                        let cont = self.switch_or_halt_at_end(false).await?;
+                        return Ok((did_attack, mid_halted, cont));
+                    }
+                }
+                if cg_out == crate::clan_games::CgRoutineOutcome::SkipMvGoToBb {
+                    tracing::info!("Clan Games: skipping MV attack, proceeding directly to Builder Base");
+                    break;
+                }
+            } else {
+                tracing::info!(
+                    "Clan Games: skipping CG window before MV attack {}/{} (active MV challenge, missed={}/2)",
+                    idx + 1,
+                    max_attacks,
+                    self.cg_mv_missed_progress_count
+                );
+            }
             self.set_telemetry_step(&xbemod_common::tr_fmt("step.attack", &[("idx", &(idx + 1).to_string()), ("max", &max_attacks.to_string())]));
             let Some(summary) = crate::attack::run_attack_cycle(self).await? else {
                 tracing::info!(
@@ -1195,6 +1245,28 @@ impl Bot {
             self.recover_main_screen(Duration::from_secs(60)).await?;
             if let Some(cont) = self.check_abort() {
                 return Ok((did_attack, mid_halted, Some(cont)));
+            }
+
+            // Check bottom-right `Challenge Progress` popup right after returning Home (before Chat/Donate).
+            let cg_post_out = crate::clan_games::check_post_attack_progress(
+                self,
+                crate::clan_games::CgRunScope::MainOnly,
+            )
+            .await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok((did_attack, mid_halted, Some(cont)));
+            }
+            if self.cg_force_switch_requested {
+                self.cg_force_switch_requested = false;
+                if self.switch_accounts.len() > 1 {
+                    tracing::info!("Clan Games: force_switch_if_no_event after Completed! -> switching account now");
+                    let cont = self.switch_or_halt_at_end(false).await?;
+                    return Ok((did_attack, mid_halted, cont));
+                }
+            }
+            if cg_post_out == crate::clan_games::CgRoutineOutcome::SkipMvGoToBb {
+                tracing::info!("Clan Games: Completed! -> picked BB challenge, skipping remaining MV attacks");
+                break;
             }
 
             if self.config.donate.request_enabled || self.config.donate.donate_enabled {
@@ -1365,6 +1437,39 @@ impl Bot {
         }
         self.last_clear_obstacles_check = Some(Instant::now());
         Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn record_clan_games_status(
+        &mut self,
+        score: Option<u32>,
+        limit: Option<u32>,
+        status: Option<String>,
+        reward_claimed: Option<bool>,
+    ) {
+        let Some(slot) = self.switch_accounts.get(self.account_cursor).copied() else {
+            return;
+        };
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .ok();
+        if let Ok(mut t) = self.telemetry.lock() {
+            if let Some(snap) = t.accounts.iter_mut().find(|a| a.slot == slot) {
+                if score.is_some() { snap.clan_games.last_score = score; }
+                if limit.is_some() { snap.clan_games.score_limit = limit; }
+                if status.is_some() { snap.clan_games.last_status = status; }
+                if let Some(rc) = reward_claimed { snap.clan_games.reward_claimed = rc; }
+                snap.clan_games.last_updated_epoch_secs = now_secs;
+            }
+        }
+    }
+
+    async fn clan_games_routine(
+        &mut self,
+        scope: crate::clan_games::CgRunScope,
+    ) -> Result<crate::clan_games::CgRoutineOutcome> {
+        crate::clan_games::run_clan_games_routine(self, scope).await
     }
 
     async fn builderbase_routine(&mut self) -> Result<()> {
@@ -1581,6 +1686,7 @@ impl Bot {
             );
             return self.apply_switch_to_account(next_account, next_cursor, None).await;
         } else if self.switch_accounts.len() > 1 {
+            self.cg_force_switch_requested = false;
             let current_account = self.switch_accounts[self.account_cursor];
             let next_cursor = (self.account_cursor + 1) % self.switch_accounts.len();
             let next_account = self.switch_accounts[next_cursor];
@@ -1629,6 +1735,10 @@ impl Bot {
                     last_clock_tower: self.last_clock_tower,
                     last_capital_attack: self.last_capital_attack,
                     capital_disabled_no_miner: self.capital_disabled_no_miner,
+                    last_clan_games_check: self.last_clan_games_check,
+                    cg_current_event: self.cg_current_event.clone(),
+                    cg_force_switch_requested: self.cg_force_switch_requested,
+                    cg_reward_claimed: self.cg_reward_claimed,
                     upgrade_session: self.auto_upgrade_session.borrow().clone(),
                     village_report: self.last_village_report.clone(),
                     detected_th_level: cur_th,
@@ -1667,6 +1777,16 @@ impl Bot {
         self.last_clock_tower = next_state.last_clock_tower;
         self.last_capital_attack = next_state.last_capital_attack;
         self.capital_disabled_no_miner = next_state.capital_disabled_no_miner;
+        self.last_clan_games_check = next_state.last_clan_games_check;
+        // Reset per-visit Clan Games state on every account switch.
+        self.cg_active_bb_challenge = false;
+        self.cg_active_mv_challenge = false;
+        self.cg_mv_missed_progress_count = 0;
+        self.cg_bb_missed_progress_count = 0;
+        self.cg_purged_this_visit = false;
+        self.cg_current_event = next_state.cg_current_event;
+        self.cg_force_switch_requested = next_state.cg_force_switch_requested;
+        self.cg_reward_claimed = next_state.cg_reward_claimed;
         *self.auto_upgrade_session.borrow_mut() = next_state.upgrade_session;
         self.last_village_report = next_state.village_report;
         if let Ok(mut t) = self.telemetry.lock() {
@@ -2128,11 +2248,38 @@ impl Bot {
             halted = still_halted;
         }
 
+        // 8b. Clan Games routine (skip reopening if a BB challenge was already started before MV)
+        if !self.cg_active_bb_challenge && !self.cg_active_mv_challenge {
+            let _ = self
+                .clan_games_routine(crate::clan_games::CgRunScope::BbOnly)
+                .await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+            if self.cg_force_switch_requested {
+                self.cg_force_switch_requested = false;
+                if self.switch_accounts.len() > 1 {
+                    tracing::info!("Clan Games: force_switch_if_no_event before BB -> switching account now");
+                    if let Some(cont) = self.switch_or_halt_at_end(false).await? {
+                        return Ok(cont);
+                    }
+                }
+            }
+        }
+
         // 9. Builder Base routine
         self.builderbase_routine().await?;
 
         // 9b. Clan Capital Raid routine
         self.capital_attack_routine().await?;
+
+        // 9c. Best-effort pre-switch Clan Games purge (only when no active challenge & auto_purge enabled)
+        if self.switch_accounts.len() > 1 {
+            let _ = crate::clan_games::try_purge_before_switch(self).await?;
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+        }
 
         // 10. Switch account / eksekusi flag halted di ujung loop
         if let Some(cont) = self.switch_or_halt_at_end(halted).await? {

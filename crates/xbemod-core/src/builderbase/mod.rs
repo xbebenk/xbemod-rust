@@ -508,15 +508,30 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
         }
 
         if bot.config.village.builder_base_attack {
-            bot.set_telemetry_step(xbemod_common::tr("step.bb_attack"));
-            let results = attack::run_builder_base_attack_loop(bot, &roi).await?;
-            let total_runs = results.iter().filter(|r| r.executed).count();
-            let total_stars: u32 = results.iter().map(|r| r.stars as u32).sum();
-            tracing::info!(
-                "BB Attack selesai: {} battle dijalankan, total {} stars",
-                total_runs,
-                total_stars
-            );
+            let cg_bb = crate::clan_games::check_clan_games_for_bb(bot).await?;
+            if cg_bb == crate::clan_games::CgBbCheckOutcome::SkipNoBbChallenge {
+                bot.cg_active_bb_challenge = false;
+                tracing::info!(
+                    "BB Attack skipped: Clan Games active, no matching BB challenge / cooldown / running MV challenge"
+                );
+            } else {
+                bot.cg_active_bb_challenge =
+                    cg_bb == crate::clan_games::CgBbCheckOutcome::ProceedWithBbChallenge;
+                if bot.cg_active_bb_challenge {
+                    tracing::info!("BB Attack: priority on Clan Games challenge");
+                }
+                bot.set_telemetry_step(xbemod_common::tr("step.bb_attack"));
+                let loop_res = attack::run_builder_base_attack_loop(bot, &roi).await;
+                bot.cg_active_bb_challenge = false;
+                let results = loop_res?;
+                let total_runs = results.iter().filter(|r| r.executed).count();
+                let total_stars: u32 = results.iter().map(|r| r.stars as u32).sum();
+                tracing::info!(
+                    "BB Attack selesai: {} battle dijalankan, total {} stars",
+                    total_runs,
+                    total_stars
+                );
+            }
         }
 
         Ok(())

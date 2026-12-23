@@ -748,7 +748,9 @@ pub async fn run_builder_base_attack(
         main_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     }
 
-    if bot.config.village.builder_base_attack_only_star_bonus {
+    if bot.config.village.builder_base_attack_only_star_bonus && bot.cg_active_bb_challenge {
+        tracing::info!("BB Attack: priority on Clan Games challenge (bypassing Star Bonus guard)");
+    } else if bot.config.village.builder_base_attack_only_star_bonus {
         let mut star_avail = {
             let ocr = bot.auto_upgrade_ocr.borrow();
             has_bb_star_bonus_available(&main_img, &ocr, roi)
@@ -1157,10 +1159,14 @@ pub async fn run_builder_base_attack_loop(
     bot: &mut Bot,
     roi: &BuilderBaseRoiConfig,
 ) -> Result<Vec<BbAttackOutcome>> {
-    let max_attacks = if bot.config.village.builder_base_attack_only_star_bonus {
+    let cg_running = crate::clan_games::is_cg_runtime_active(bot);
+    let bb_cfg_max = bot.config.village.builder_base_attacks_per_cycle.clamp(1, 10) as usize;
+    let max_attacks = if bot.cg_active_bb_challenge {
+        bb_cfg_max
+    } else if !cg_running && bot.config.village.builder_base_attack_only_star_bonus {
         8usize
     } else {
-        1usize
+        bb_cfg_max
     };
     let mut outcomes = Vec::new();
     let analyzer = ColorAnalyzer::new();
@@ -1187,6 +1193,33 @@ pub async fn run_builder_base_attack_loop(
                 tracing::info!("BB Attack loop selesai: Star Bonus sudah habis.");
             }
             break;
+        }
+
+        if executed && crate::clan_games::is_cg_runtime_active(bot) && bot.cg_active_bb_challenge {
+            let settled =
+                grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if detect_screen(&analyzer, &settled, &bot.screen_cfg) != ScreenStep::MainScreen {
+                let _ = wait_main_screen_kind(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                    &bot.screen_cfg,
+                    Duration::from_secs(15),
+                )
+                .await;
+            }
+            let cg_was_bb_active = bot.cg_active_bb_challenge;
+            let _ = crate::clan_games::check_post_attack_progress(
+                bot,
+                crate::clan_games::CgRunScope::BbOnly,
+            )
+            .await?;
+            if cg_was_bb_active && !bot.cg_active_bb_challenge {
+                tracing::info!(
+                    "BB Attack loop selesai: BB Clan Games challenge selesai & tidak ada BB challenge baru."
+                );
+                break;
+            }
         }
 
         if idx < max_attacks {

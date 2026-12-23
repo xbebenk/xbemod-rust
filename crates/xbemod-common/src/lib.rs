@@ -5,6 +5,7 @@
 
 //#![warn(missing_docs)]
 
+pub mod clan_games;
 pub mod config;
 pub mod debug;
 pub mod error;
@@ -14,6 +15,7 @@ pub mod log_cleanup;
 pub mod power;
 pub mod profile;
 
+pub use clan_games::*;
 pub use config::*;
 pub use debug::*;
 pub use error::*;

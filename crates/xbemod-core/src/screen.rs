@@ -281,6 +281,11 @@ pub struct CoCScreenConfig {
     /// Rect/coord to close the Daily Challenge window.
     pub dailychallenge_window_close: Rect,
 
+    /// Clan Games board window open.
+    pub clangames_window: [PixelPoint; 2],
+    /// Rect/coord to close the Clan Games window.
+    pub clangames_window_close: Rect,
+
     /// Multiplayer / Attack mode selection window.
     pub multiplayer_window: [PixelPoint; 2],
     /// Outside click-away rect to dismiss Multiplayer window (no close X).
@@ -584,6 +589,12 @@ impl Default for CoCScreenConfig {
             ],
             dailychallenge_window_close: (1035, 45, 0, 0),
 
+            clangames_window: [
+                PixelPoint::rgb(320, 695, 0x4F, 0x86, 0xC6), // bottom blue border left
+                PixelPoint::rgb(1030, 695, 0x4F, 0x86, 0xC6), // bottom blue border right
+            ],
+            clangames_window_close: (1010, 40, 50, 50),
+
             multiplayer_window: [
                 PixelPoint::rgb(275, 555, 0xF9, 0xAE, 0x2B), // find match button
                 PixelPoint::rgb(662, 70, 0x6E, 0x66, 0x5B),  // right border of multiplayer window
@@ -698,6 +709,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "upgrade_window_bb_lab", roi: (925, 615, 70, 60) }, //done
     ScreenTemplateSpec { stage_key: "event_window", roi: (490, 25, 90, 60) },
     ScreenTemplateSpec { stage_key: "dailychallenge_window", roi: (15, 20, 50, 50) }, //done
+    ScreenTemplateSpec { stage_key: "clangames_window", roi: (95, 295, 75, 75) },
     ScreenTemplateSpec { stage_key: "multiplayer_window", roi: (15, 40, 60, 60) }, //done
     ScreenTemplateSpec { stage_key: "start_attack_window", roi: (720, 450, 190, 60) }, //done
     ScreenTemplateSpec { stage_key: "army_overview_window", roi: (970, 130, 50, 50) }, //done
@@ -871,6 +883,7 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ForgeWindow => Some("forge_window"),
             ScreenStep::EventWindow => Some("event_window"),
             ScreenStep::DailyChallengeWindow => Some("dailychallenge_window"),
+            ScreenStep::ClanGamesWindow => Some("clangames_window"),
             ScreenStep::ShopWindow => Some("shop_window"),
             ScreenStep::LeftChatPopup => Some("left_chat_popup"),
             ScreenStep::LeftChatPopupGatcha => Some("left_chat_popup_gatcha"),
@@ -928,6 +941,7 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::MultiplayerWindow => &cfg.multiplayer_window,
         ScreenStep::EventWindow => &cfg.event_window,
         ScreenStep::DailyChallengeWindow => &cfg.dailychallenge_window,
+        ScreenStep::ClanGamesWindow => &cfg.clangames_window,
         ScreenStep::ShopWindow => &cfg.shop_window,
         ScreenStep::LeftChatPopup => &cfg.left_chat_popup,
         ScreenStep::LeftChatPopupGatcha => &cfg.left_chat_popup_gatcha,
@@ -1068,6 +1082,8 @@ pub enum ScreenStep {
     EventWindow,
     /// Daily / Season Challenges window.
     DailyChallengeWindow,
+    /// Clan Games board window.
+    ClanGamesWindow,
     /// Shop window open.
     ShopWindow,
     /// Left chat popup open (dismiss via click-away).
@@ -1523,6 +1539,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
 
     log_stage(analyzer, img, "event_window", &cfg.event_window, cfg.tolerance);
     log_stage(analyzer, img, "dailychallenge_window", &cfg.dailychallenge_window, cfg.tolerance);
+    log_stage(analyzer, img, "clangames_window", &cfg.clangames_window, cfg.tolerance);
     log_stage(analyzer, img, "shop_window", &cfg.shop_window, cfg.tolerance);
     log_stage(analyzer, img, "shop_window_bb", &cfg.shop_window_bb, cfg.tolerance);
     log_stage(analyzer, img, "left_chat_popup", &cfg.left_chat_popup, cfg.tolerance);
@@ -1756,6 +1773,8 @@ pub fn check_obstacles_in_context(
         ScreenStep::ReturnMapCapital
     } else if allow_village && is_dailychallenge_window(analyzer, img, cfg) {
         ScreenStep::DailyChallengeWindow
+    } else if allow_village && is_clangames_window(analyzer, img, cfg) {
+        ScreenStep::ClanGamesWindow
     } else if allow_village && is_post_defense_core(analyzer, img, cfg) {
         ScreenStep::PostDefense
     } else if allow_village && is_village_edit_mode_bb(analyzer, img, cfg) {
@@ -1938,6 +1957,7 @@ pub fn matching_screens(
     if is_forge_window(img, cfg) { hits.push(ScreenStep::ForgeWindow); }
     if is_event_window(analyzer, img, cfg) { hits.push(ScreenStep::EventWindow); }
     if is_dailychallenge_window(analyzer, img, cfg) { hits.push(ScreenStep::DailyChallengeWindow); }
+    if is_clangames_window(analyzer, img, cfg) { hits.push(ScreenStep::ClanGamesWindow); }
     if is_shop_window(analyzer, img, cfg) { hits.push(ScreenStep::ShopWindow); }
     if is_left_chat_popup(analyzer, img, cfg) { hits.push(ScreenStep::LeftChatPopup); }
     if is_left_chat_popup_gatcha(analyzer, img, cfg) { hits.push(ScreenStep::LeftChatPopupGatcha); }
@@ -2719,6 +2739,15 @@ pub fn is_dailychallenge_window(
     stage_match(analyzer, img, cfg, &cfg.dailychallenge_window, "dailychallenge_window")
 }
 
+/// Clan Games board window.
+pub fn is_clangames_window(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.clangames_window, "clangames_window")
+}
+
 /// Multiplayer / Attack mode selection window.
 pub fn is_multiplayer_window(
     analyzer: &ColorAnalyzer,
@@ -2996,6 +3025,9 @@ pub async fn dismiss_screen_step_with_image(
                 cfg.dailychallenge_window_close,
             )
             .await
+        }
+        ScreenStep::ClanGamesWindow => {
+            tap_if_calibrated(emulator, "Clan Games window", cfg.clangames_window_close).await
         }
         ScreenStep::ShopWindow => {
             tap_if_calibrated(emulator, "Shop window", cfg.shop_window_close).await
@@ -3957,6 +3989,10 @@ mod tests {
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.dailychallenge_window), &cfg),
             ScreenStep::DailyChallengeWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.clangames_window), &cfg),
+            ScreenStep::ClanGamesWindow
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.multiplayer_window), &cfg),

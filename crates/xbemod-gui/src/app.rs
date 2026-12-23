@@ -251,6 +251,7 @@ enum VisionTarget {
     Upgrade,
     Donate,
     Capital,
+    ClanGames,
 }
 
 struct VisionTaskResult {
@@ -392,6 +393,10 @@ pub struct ConfigApp {
     pub vision_builderbase_collect_tap: bool,
     pub vision_builderbase_upgrade_dry_run: bool,
     pub vision_capital_status: String,
+    pub vision_clan_games_status: String,
+    pub vision_cg_probe_start: bool,
+    pub vision_cg_auto_trash: bool,
+    pub vision_cg_tap_new_challenge: bool,
     pub vision_capital_pan_before_scan: bool,
     pub vision_capital_raid_dry_run: bool,
     pub vision_screen_status: String,
@@ -441,6 +446,7 @@ pub struct ConfigApp {
     attack_report_filter_account: Option<u32>,
     profile_lock: Option<xbemod_common::InstanceLockGuard>,
     lock_alert_modal: Option<LockAlertModal>,
+    cg_challenge_search: String,
     last_window_title: String,
     rt: tokio::runtime::Runtime,
 }
@@ -619,6 +625,10 @@ impl ConfigApp {
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,
             vision_capital_status: String::new(),
+            vision_clan_games_status: String::new(),
+            vision_cg_probe_start: false,
+            vision_cg_auto_trash: false,
+            vision_cg_tap_new_challenge: false,
             vision_capital_pan_before_scan: true,
             vision_capital_raid_dry_run: true,
             vision_screen_status: String::new(),
@@ -668,6 +678,7 @@ impl ConfigApp {
             attack_report_filter_account: None,
             profile_lock: None,
             lock_alert_modal: None,
+            cg_challenge_search: String::new(),
             last_window_title: String::new(),
             rt: tokio::runtime::Runtime::new().expect("failed to build tokio runtime"),
         };
@@ -918,6 +929,7 @@ impl ConfigApp {
             VisionTarget::Upgrade => self.vision_upgrade_status = status,
             VisionTarget::Donate => self.vision_donate_status = status,
             VisionTarget::Capital => self.vision_capital_status = status,
+            VisionTarget::ClanGames => self.vision_clan_games_status = status,
         }
     }
 
@@ -2818,7 +2830,7 @@ impl ConfigApp {
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             egui::Grid::new("accounts_status_table")
-                                .num_columns(11)
+                                .num_columns(12)
                                 .striped(true)
                                 .spacing([12.0, 6.0])
                                 .show(ui, |ui| {
@@ -2834,6 +2846,7 @@ impl ConfigApp {
                                         xbemod_common::tr("accounts.col_gain"),
                                         xbemod_common::tr("accounts.col_spent"),
                                         xbemod_common::tr("accounts.col_donated_seen"),
+                                        xbemod_common::tr("accounts.col_cg_score"),
                                     ] {
                                         ui.label(RichText::new(h).size(11.5).strong().color(TEXT_MUTED));
                                     }
@@ -2990,6 +3003,26 @@ impl ConfigApp {
                                                 ("ago", &ago),
                                             ],
                                         ));
+
+                                        // CG Score
+                                        let (cg_txt, cg_col) = match (row.clan_games.last_score, row.clan_games.score_limit) {
+                                            (Some(sc), Some(lim)) => {
+                                                let col = if lim > 0 && sc >= lim {
+                                                    SUCCESS
+                                                } else if sc >= 4000 {
+                                                    WARNING
+                                                } else {
+                                                    TEXT_SECONDARY
+                                                };
+                                                (format!("{} / {}", sc, lim), col)
+                                            }
+                                            (Some(sc), None) => (sc.to_string(), TEXT_SECONDARY),
+                                            _ => ("-".to_string(), TEXT_MUTED),
+                                        };
+                                        let cg_resp = ui.label(RichText::new(cg_txt).color(cg_col));
+                                        if let Some(st) = row.clan_games.last_status.as_deref() {
+                                            cg_resp.on_hover_text(st);
+                                        }
 
                                         ui.end_row();
                                     }
@@ -3559,22 +3592,18 @@ impl ConfigApp {
                     ui.add_space(4.0);
                     ui.add_enabled_ui(false, |ui| {
                         s.config.village.clan_capital_contribute = false;
-                        s.config.village.clan_games = false;
                         widgets::toggle_switch(
                             ui,
                             &mut s.config.village.clan_capital_contribute,
                             xbemod_common::tr("village.contribute_cc_gold"),
                         );
-                        ui.add_space(3.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.village.clan_games,
-                            xbemod_common::tr("village.clan_games"),
-                        );
                     });
                 });
             },
         );
+
+        ui.add_space(10.0);
+        self.clan_games_card(ui);
 
         ui.add_space(10.0);
         self.card_with_icon(
@@ -3704,6 +3733,19 @@ impl ConfigApp {
                                     &mut s.config.village.builder_base_attack_only_star_bonus,
                                     xbemod_common::tr("village.bb_attack_star_bonus"),
                                 );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(xbemod_common::tr("village.bb_attacks_per_cycle"))
+                                            .color(TEXT_SECONDARY),
+                                    );
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut s.config.village.builder_base_attacks_per_cycle,
+                                        )
+                                        .range(1..=10),
+                                    );
+                                });
                             });
                         });
                         ui.add_space(10.0);
@@ -3752,6 +3794,338 @@ impl ConfigApp {
         });
     }
 
+    fn clan_games_card(&mut self, ui: &mut egui::Ui) {
+        self.card_with_icon(
+            ui,
+            icons::SPARKLE,
+            xbemod_common::tr("cg.title"),
+            Some(xbemod_common::tr("cg.sub")),
+            |s, ui| {
+                ui.add_enabled_ui(!s.running, |ui| {
+                    let cg = &mut s.config.village.clan_games_config;
+                    cg.normalize_reward_priority();
+
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.clan_games,
+                        xbemod_common::tr("cg.enable"),
+                    );
+
+                    ui.add_space(6.0);
+                    egui::Grid::new("cg_core_settings_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(xbemod_common::tr("cg.stop_score"))
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
+                            )
+                            .on_hover_text(xbemod_common::tr("cg.stop_score_tip"));
+                            ui.add(
+                                egui::DragValue::new(&mut cg.stop_before_purge_score)
+                                    .range(
+                                        xbemod_common::CG_STOP_SCORE_MIN
+                                            ..=xbemod_common::CG_STOP_SCORE_MAX,
+                                    )
+                                    .speed(50.0),
+                            )
+                            .on_hover_text(xbemod_common::tr("cg.stop_score_tip"));
+                            ui.end_row();
+
+                            ui.label(
+                                RichText::new(xbemod_common::tr("cg.purge_until_days"))
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
+                            )
+                            .on_hover_text(xbemod_common::tr("cg.purge_until_tip"));
+                            ui.add(egui::DragValue::new(&mut cg.purge_until_days).range(0..=6))
+                                .on_hover_text(xbemod_common::tr("cg.purge_until_tip"));
+                            ui.end_row();
+
+                            ui.label(
+                                RichText::new(xbemod_common::tr("cg.normal_full_storage"))
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
+                            );
+                            let normal_lbl = match cg.normal_tier_full_storage {
+                                xbemod_common::CgFullStorageAction::TakeGems => {
+                                    xbemod_common::tr("cg.full_take_gems")
+                                }
+                                xbemod_common::CgFullStorageAction::SkipAndPickOther => {
+                                    xbemod_common::tr("cg.full_skip_other")
+                                }
+                            };
+                            egui::ComboBox::from_id_source("cg_normal_full_storage")
+                                .selected_text(normal_lbl)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut cg.normal_tier_full_storage,
+                                        xbemod_common::CgFullStorageAction::TakeGems,
+                                        xbemod_common::tr("cg.full_take_gems"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut cg.normal_tier_full_storage,
+                                        xbemod_common::CgFullStorageAction::SkipAndPickOther,
+                                        xbemod_common::tr("cg.full_skip_other"),
+                                    );
+                                });
+                            ui.end_row();
+
+                            ui.label(
+                                RichText::new(xbemod_common::tr("cg.bonus_full_storage"))
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
+                            );
+                            let bonus_lbl = match cg.bonus_tier_full_storage {
+                                xbemod_common::CgFullStorageAction::TakeGems => {
+                                    xbemod_common::tr("cg.full_take_gems")
+                                }
+                                xbemod_common::CgFullStorageAction::SkipAndPickOther => {
+                                    xbemod_common::tr("cg.full_skip_other")
+                                }
+                            };
+                            egui::ComboBox::from_id_source("cg_bonus_full_storage")
+                                .selected_text(bonus_lbl)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut cg.bonus_tier_full_storage,
+                                        xbemod_common::CgFullStorageAction::TakeGems,
+                                        xbemod_common::tr("cg.full_take_gems"),
+                                    );
+                                    ui.selectable_value(
+                                        &mut cg.bonus_tier_full_storage,
+                                        xbemod_common::CgFullStorageAction::SkipAndPickOther,
+                                        xbemod_common::tr("cg.full_skip_other"),
+                                    );
+                                });
+                            ui.end_row();
+                        });
+
+                    ui.add_space(6.0);
+                    widgets::toggle_switch(ui, &mut cg.auto_purge, xbemod_common::tr("cg.auto_purge"));
+                    ui.add_space(3.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut cg.force_switch_if_no_event,
+                        xbemod_common::tr("cg.force_switch"),
+                    );
+                    ui.add_space(3.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut cg.auto_claim_reward,
+                        xbemod_common::tr("cg.auto_claim"),
+                    );
+
+                    ui.add_space(8.0);
+                    egui::CollapsingHeader::new(
+                        RichText::new(xbemod_common::tr("cg.reward_priority_title"))
+                            .size(12.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    )
+                    .id_source("cg_reward_priority_section")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(xbemod_common::tr("cg.reward_priority_sub"))
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(4.0);
+                        let mut swap: Option<(usize, usize)> = None;
+                        let len = cg.reward_priority.len();
+                        for (idx, item) in cg.reward_priority.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{}.", idx + 1))
+                                        .small()
+                                        .color(TEXT_MUTED),
+                                );
+                                if ui
+                                    .add_enabled(idx > 0, egui::Button::new("▲").small())
+                                    .on_hover_text(xbemod_common::tr("cg.move_up"))
+                                    .clicked()
+                                {
+                                    swap = Some((idx, idx - 1));
+                                }
+                                if ui
+                                    .add_enabled(idx + 1 < len, egui::Button::new("▼").small())
+                                    .on_hover_text(xbemod_common::tr("cg.move_down"))
+                                    .clicked()
+                                {
+                                    swap = Some((idx, idx + 1));
+                                }
+                                ui.label(
+                                    RichText::new(xbemod_common::tr(item.i18n_key()))
+                                        .size(12.0)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            });
+                        }
+                        if let Some((a, b)) = swap {
+                            cg.reward_priority.swap(a, b);
+                        }
+                    });
+
+                    ui.add_space(6.0);
+                    let total_challenges = xbemod_common::CLAN_GAMES_CHALLENGES.len();
+                    let enabled_count = xbemod_common::CLAN_GAMES_CHALLENGES
+                        .iter()
+                        .filter(|c| cg.is_challenge_enabled(c.id))
+                        .count();
+                    let ch_header = format!(
+                        "{} ({})",
+                        xbemod_common::tr("cg.challenges_title"),
+                        xbemod_common::tr_fmt(
+                            "cg.challenges_selected",
+                            &[
+                                ("count", &enabled_count.to_string()),
+                                ("total", &total_challenges.to_string()),
+                            ],
+                        )
+                    );
+                    egui::CollapsingHeader::new(
+                        RichText::new(ch_header)
+                            .size(12.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    )
+                    .id_source("cg_challenges_section")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        if enabled_count == 0 {
+                            ui.label(
+                                RichText::new(xbemod_common::tr("cg.empty_hint"))
+                                    .small()
+                                    .color(WARNING),
+                            );
+                            ui.add_space(4.0);
+                        }
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(icons::MAGNIFYING_GLASS)
+                                    .size(12.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut s.cg_challenge_search)
+                                    .desired_width(240.0)
+                                    .hint_text(xbemod_common::tr("cg.search_placeholder")),
+                            );
+                            if !s.cg_challenge_search.is_empty()
+                                && ui.small_button("×").clicked()
+                            {
+                                s.cg_challenge_search.clear();
+                            }
+                        });
+                        ui.add_space(4.0);
+
+                        let query = s.cg_challenge_search.trim().to_lowercase();
+                        for cat in xbemod_common::CgCategory::ALL {
+                            let items: Vec<&'static xbemod_common::CgChallengeDef> =
+                                xbemod_common::CLAN_GAMES_CHALLENGES
+                                    .iter()
+                                    .filter(|c| c.category == cat)
+                                    .filter(|c| {
+                                        query.is_empty()
+                                            || c.name.to_lowercase().contains(&query)
+                                            || c.id.to_lowercase().contains(&query)
+                                            || c.description.to_lowercase().contains(&query)
+                                    })
+                                    .collect();
+                            if items.is_empty() {
+                                continue;
+                            }
+                            let cat_all_total = xbemod_common::CLAN_GAMES_CHALLENGES
+                                .iter()
+                                .filter(|c| c.category == cat)
+                                .count();
+                            let cat_all_enabled = xbemod_common::CLAN_GAMES_CHALLENGES
+                                .iter()
+                                .filter(|c| c.category == cat && cg.is_challenge_enabled(c.id))
+                                .count();
+                            let cat_hdr = format!(
+                                "{} ({}/{})",
+                                xbemod_common::tr(cat.i18n_key()),
+                                cat_all_enabled,
+                                cat_all_total
+                            );
+                            egui::CollapsingHeader::new(
+                                RichText::new(cat_hdr).size(12.0).color(TEXT_SECONDARY),
+                            )
+                            .id_source(("cg_cat", cat as u8))
+                            .default_open(!query.is_empty())
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .small_button(xbemod_common::tr("cg.select_all"))
+                                        .clicked()
+                                    {
+                                        for c in &items {
+                                            cg.set_challenge_enabled(c.id, true);
+                                        }
+                                    }
+                                    if ui
+                                        .small_button(xbemod_common::tr("cg.clear_all"))
+                                        .clicked()
+                                    {
+                                        for c in &items {
+                                            cg.set_challenge_enabled(c.id, false);
+                                        }
+                                    }
+                                });
+                                ui.add_space(2.0);
+                                let cols = if ui.available_width() >= 680.0 {
+                                    3
+                                } else if ui.available_width() >= 440.0 {
+                                    2
+                                } else {
+                                    1
+                                };
+                                egui::Grid::new(("cg_cat_grid", cat as u8))
+                                    .num_columns(cols)
+                                    .spacing([14.0, 4.0])
+                                    .show(ui, |ui| {
+                                        for (i, c) in items.iter().enumerate() {
+                                            let mut checked = cg.is_challenge_enabled(c.id);
+                                            let mut lbl = format!("{} (TH{})", c.name, c.min_th);
+                                            if c.shared_mv_bb {
+                                                lbl.push_str(&format!(
+                                                    " [{}]",
+                                                    xbemod_common::tr("cg.shared_badge")
+                                                ));
+                                            } else if c.is_bb {
+                                                lbl.push_str(&format!(
+                                                    " [{}]",
+                                                    xbemod_common::tr("cg.bb_badge")
+                                                ));
+                                            }
+                                            let resp = ui
+                                                .checkbox(&mut checked, lbl)
+                                                .on_hover_text(format!(
+                                                    "{}\nID: {}",
+                                                    c.description, c.id
+                                                ));
+                                            if resp.changed() {
+                                                cg.set_challenge_enabled(c.id, checked);
+                                            }
+                                            if (i + 1) % cols == 0 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                        if items.len() % cols != 0 {
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                        }
+                    });
+                });
+            },
+        );
+    }
     fn vision_tab(&mut self, ui: &mut egui::Ui) {
         if self.running {
             ui.horizontal(|ui| {
@@ -3890,6 +4264,7 @@ impl ConfigApp {
                 (5, "Upgrade"),
                 (6, "Donate"),
                 (7, "Clan Capital"),
+                (8, "Clan Games"),
             ] {
                 if widgets::subtab_pill(ui, "", label, self.vision_category == idx).clicked() {
                     self.vision_category = idx;
@@ -5346,6 +5721,198 @@ impl ConfigApp {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&s.vision_capital_status)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    }
+                },
+            );
+
+            }
+            if cat == 0 || cat == 8 {
+            self.card_with_icon(
+                ui,
+                icons::SPARKLE,
+                "Clan Games (clan_games/)",
+                Some("Converge -> caravan.png (200,0,250,180) -> ClanGamesWindow (320,695 & 1030,695 = #4F86C6, ROI 95,295,75,75)"),
+                |s, ui| {
+                    ui.add_enabled_ui(!s.running && !s.vision_pending, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(format!("{}  Test Open Clan Games Window", icons::SCAN))
+                                .on_hover_text("Converge, match caravan.png in (200,0,250,180), tap, delay 1s, wait up to 3s for ClanGamesWindow")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Open Clan Games Window...");
+                                s.spawn_vision_task(
+                                    VisionTarget::ClanGames,
+                                    false,
+                                    false,
+                                    "Opening Clan Games window...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_clan_games_open_window(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::ClanGames, msg))
+                                    },
+                                );
+                            }
+
+                            if ui
+                                .button(format!("{}  Test CG Score OCR (coc-ms)", icons::SCAN))
+                                .on_hover_text("Crop score ROI (69,660,185,20) and test OCR with coc-ms & coc-Builders (raw + white mask)")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test CG Score OCR...");
+                                s.spawn_vision_task(
+                                    VisionTarget::ClanGames,
+                                    false,
+                                    false,
+                                    "Reading Clan Games score OCR...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_clan_games_score_ocr(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::ClanGames, msg))
+                                    },
+                                );
+                            }
+                            if ui
+                                .button(format!("{}  Test FindChallenges", icons::CROSSHAIR))
+                                .on_hover_text("Scan all PNGs in assets/templates/clan_games/challenges/ inside (370,165,620,330) preserving horizontal & vertical duplicates")
+                                .clicked()
+                            {
+                                let probe = s.vision_cg_probe_start;
+                                s.add_log("INFO", "VisionTester: running Test FindChallenges...");
+                                s.spawn_vision_task(
+                                    VisionTarget::ClanGames,
+                                    false,
+                                    false,
+                                    if probe { "Scanning challenges & probing start_btn..." } else { "Scanning Clan Games challenges..." },
+                                    move |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_clan_games_find_challenges(&mut b, probe).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::ClanGames, msg))
+                                    },
+                                );
+                            }
+                            ui.checkbox(&mut s.vision_cg_probe_start, "Probe start_btn");
+                            if ui
+                                .button(format!("{}  CG Status & Capture", icons::MONITOR))
+                                .on_hover_text("Print schedule/template counts and save a 1080x760 capture to Logs/cg_capture_*.png")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running CG Status & Capture...");
+                                s.spawn_vision_task(
+                                    VisionTarget::ClanGames,
+                                    false,
+                                    false,
+                                    "Checking Clan Games status & capturing...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_clan_games_status(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::ClanGames, msg))
+                                    },
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button(format!("{}  Test Event Time (87,580,127,37)", icons::SCAN))
+                                .on_hover_text("Crop remaining event time ROI (87,580,127,37), inspect RGB histogram, and test coc-cgremain OCR if present")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Event Time...");
+                                s.spawn_vision_task(
+                                    VisionTarget::ClanGames,
+                                    false,
+                                    false,
+                                    "Capturing Clan Games event time...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_clan_games_event_time(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::ClanGames, msg))
+                                    },
+                                );
+                            }
+                            if ui
+                                .button(format!("{}  Test Start 1 Challenge", icons::CROSSHAIR))
+                                .on_hover_text("Tap first matched challenge tile, find start_btn, click it, and save cg_after_start_raw.png")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Start 1 Challenge...");
+                                s.spawn_vision_task(
+                                    VisionTarget::ClanGames,
+                                    false,
+                                    false,
+                                    "Starting 1 Clan Games challenge...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_clan_games_start_first(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::ClanGames, msg))
+                                    },
+                                );
+                            }
+                            if ui
+                                .button(format!("{}  Test Active Slot", icons::SCAN))
+                                .on_hover_text("Scan active_slot1_rect (370,165,120,155), disambiguate shared MV/BB via multiplayer.png/builder.png, verify enabled setting, and optionally trash if disabled")
+                                .clicked()
+                            {
+                                let auto_trash = s.vision_cg_auto_trash;
+                                s.add_log("INFO", "VisionTester: running Test Active Slot...");
+                                s.spawn_vision_task(
+                                    VisionTarget::ClanGames,
+                                    false,
+                                    false,
+                                    if auto_trash { "Checking active slot (auto-trash if disabled)..." } else { "Checking active slot (dry-run)..." },
+                                    move |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_clan_games_active_slot(&mut b, auto_trash).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::ClanGames, msg))
+                                    },
+                                );
+                            }
+                            ui.checkbox(&mut s.vision_cg_auto_trash, "Auto-trash if disabled");
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button(format!("{}  Test Challenge Progress", icons::SCAN))
+                                .on_hover_text("Detect bottom-right Challenge Progress popup (InProgress / Completed / NotVisible) inside (705,435,375,185) and save overlay to Logs/cg_crops/cg_progress_overlay.png")
+                                .clicked()
+                            {
+                                let tap_new = s.vision_cg_tap_new_challenge;
+                                s.add_log("INFO", "VisionTester: running Test Challenge Progress...");
+                                s.spawn_vision_task(
+                                    VisionTarget::ClanGames,
+                                    false,
+                                    false,
+                                    if tap_new { "Checking Challenge Progress (tap New Challenge if Completed)..." } else { "Checking Challenge Progress popup (dry-run)..." },
+                                    move |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_clan_games_challenge_progress(&mut b, tap_new).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::ClanGames, msg))
+                                    },
+                                );
+                            }
+                            ui.checkbox(&mut s.vision_cg_tap_new_challenge, "Tap New Challenge");
+                        });
+                    });
+                    if s.vision_pending {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            if widgets::cta_button(ui, icons::STOP, "Stop Vision Test", DANGER_SOLID).clicked() {
+                                s.stop_vision_test();
+                            }
+                        });
+                    }
+                    if !s.vision_clan_games_status.is_empty() {
+                        ui.add_space(6.0);
+                        egui::Frame::none()
+                            .fill(BG_INPUT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&s.vision_clan_games_status)
                                             .monospace()
                                             .color(TEXT_PRIMARY),
                                     )
@@ -7702,6 +8269,10 @@ mod tests {
             vision_builderbase_collect_tap: false,
             vision_builderbase_upgrade_dry_run: true,
             vision_capital_status: String::new(),
+            vision_clan_games_status: String::new(),
+            vision_cg_probe_start: false,
+            vision_cg_auto_trash: false,
+            vision_cg_tap_new_challenge: false,
             vision_capital_pan_before_scan: true,
             vision_capital_raid_dry_run: true,
             vision_screen_status: String::new(),
@@ -7751,6 +8322,7 @@ mod tests {
             attack_report_filter_account: None,
             profile_lock: None,
             lock_alert_modal: None,
+            cg_challenge_search: String::new(),
             last_window_title: String::new(),
             rt: tokio::runtime::Runtime::new().unwrap(),
         }

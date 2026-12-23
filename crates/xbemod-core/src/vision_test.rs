@@ -3216,3 +3216,1466 @@ pub async fn test_capital_scenery(bot: &mut crate::Bot) -> Result<String> {
         res.diamond
     ))
 }
+
+/// Inspect Clan Games schedule/calibration/template counts and save a fresh 1080x760 capture
+/// under `Logs/cg_capture_YYYYMMDD_HHMMSS.png` for template cropping.
+pub async fn test_clan_games_status(bot: &mut crate::Bot) -> Result<String> {
+    let now = crate::clan_games::local_now();
+    let phase = crate::clan_games::classify_cg_phase(now);
+    let roi = crate::clan_games::ClanGamesRoiConfig::default();
+    let counts = crate::clan_games::templates::scan_cg_template_counts(
+        std::path::Path::new("assets/templates/clan_games"),
+    );
+    let enabled = bot.config.village.clan_games_config.enabled_challenges.len();
+
+    let logs_dir = std::path::PathBuf::from("Logs");
+    let _ = std::fs::create_dir_all(&logs_dir);
+    let cap_path = logs_dir.join(format!(
+        "cg_capture_{:04}{:02}{:02}_{:02}{:02}{:02}.png",
+        now.year, now.month, now.day, now.hour, now.minute, 0
+    ));
+    let img = crate::helpers::pixels::grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let (w, h) = (img.width(), img.height());
+    let save_note = match img.save(&cap_path) {
+        Ok(()) => format!("saved={} ({}x{})", cap_path.display(), w, h),
+        Err(e) => format!("save_failed={}", e),
+    };
+
+    Ok(format!(
+        "Clan Games Status (local {:04}-{:02}-{:02} {:02}:{:02})\n\
+         phase={:?} | enabled={} | th={} | calibrated={}\n\
+         enabled_challenges={} | stop_score={} | purge_until_days={}\n\
+         templates: ui={} | challenges={} ({} unique IDs) | rewards={}\n\
+         capture: {}",
+        now.year,
+        now.month,
+        now.day,
+        now.hour,
+        now.minute,
+        phase,
+        bot.config.village.clan_games,
+        bot.auto_upgrade_config.town_hall_level,
+        roi.calibrated,
+        enabled,
+        bot.config.village.clan_games_config.effective_stop_score(),
+        bot.config.village.clan_games_config.purge_until_days,
+        counts.ui_pngs,
+        counts.challenge_pngs,
+        counts.unique_challenge_ids,
+        counts.reward_pngs,
+        save_note
+    ))
+}
+
+/// Vision Tester: converge -> find & tap `caravan.png` in `(200, 0, 250, 180)` -> delay 1s ->
+/// wait up to 3s for `ScreenStep::ClanGamesWindow`.
+pub async fn test_clan_games_open_window(bot: &mut crate::Bot) -> Result<String> {
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let roi = crate::clan_games::ClanGamesRoiConfig::default();
+
+    let pre = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let pre_step = crate::screen::detect_screen(&analyzer, &pre, &bot.screen_cfg);
+    if pre_step == crate::screen::ScreenStep::ClanGamesWindow {
+        return Ok("ClanGamesWindow is already open (no click needed).".to_string());
+    }
+
+    let is_normal = pre_step == crate::screen::ScreenStep::MainScreen
+        && crate::screen::check_main_screen(&analyzer, &pre, &bot.screen_cfg)
+            == Some(crate::screen::MainKind::Normal);
+    if !is_normal {
+        return Ok(format!(
+            "Not on Main Village Normal screen (detected={:?}). Return to Main Village first.",
+            pre_step
+        ));
+    }
+
+    // 1. Converge so the caravan lands inside ROI
+    let _ = crate::village::view::converge_view(bot, 6, 30, 0.9, 1.2, false).await?;
+    bot.needs_converge = false;
+
+    let screen = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+
+    let dbg_dir = xbemod_common::logs_path("cg_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let mut overlay = screen.clone();
+    let bounds = crate::helpers::image_search::rect_bounds(roi.caravan_rect);
+    draw_rect_bounds(&mut overlay, bounds, (255, 220, 0, 255), 2);
+
+    let caravan_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
+        .join("caravan.png");
+    if !caravan_path.exists() {
+        let _ = overlay.save(dbg_dir.join("cg_caravan_overlay.png"));
+        return Ok(format!(
+            "Missing caravan template: {}",
+            caravan_path.display()
+        ));
+    }
+
+    let tmpl = xbemod_vision::Template::load(&caravan_path)?;
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.0,
+        ..Default::default()
+    };
+    let best = matcher.find_best_region(&screen, &tmpl, bounds);
+    let min_conf = 0.75_f32;
+
+    let Some(m) = best else {
+        let _ = overlay.save(dbg_dir.join("cg_caravan_overlay.png"));
+        return Ok(format!(
+            "caravan.png returned no match inside ROI {:?} (overlay saved).",
+            roi.caravan_rect
+        ));
+    };
+
+    let (cx, cy) = m.center();
+    let box_col = if m.confidence >= min_conf {
+        (0, 255, 0, 255)
+    } else {
+        (255, 80, 80, 255)
+    };
+    crate::helpers::pixels::draw_rect(&mut overlay, m.x, m.y, m.w, m.h, box_col, 2);
+    let _ = overlay.save(dbg_dir.join("cg_caravan_overlay.png"));
+
+    if m.confidence < min_conf {
+        return Ok(format!(
+            "caravan.png confidence too low: {:.3} < {:.2} at ({},{}) (overlay saved to Logs/cg_crops/cg_caravan_overlay.png)",
+            m.confidence, min_conf, cx, cy
+        ));
+    }
+
+    // 2. Click caravan, delay 1s
+    crate::helpers::click::tap(&*bot.emulator, cx, cy).await?;
+    crate::helpers::click::wait_ms(1000).await;
+
+    // 3. Poll up to ~3s for ClanGamesWindow (handles CoC lag up to ~2s)
+    let mut opened = false;
+    let mut waited_ms: u64 = 1000;
+    let mut last_step = crate::screen::ScreenStep::Unknown;
+    let mut last_img = screen;
+    for attempt in 1..=10 {
+        last_img = crate::helpers::pixels::grab_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+        )
+        .await?;
+        last_step = crate::screen::detect_screen(&analyzer, &last_img, &bot.screen_cfg);
+        if last_step == crate::screen::ScreenStep::ClanGamesWindow {
+            opened = true;
+            break;
+        }
+        if attempt < 10 {
+            crate::helpers::click::wait_ms(300).await;
+            waited_ms += 300;
+        }
+    }
+
+    let _ = last_img.save(dbg_dir.join("cg_window_raw.png"));
+    let fmt_px = |img: &xbemod_vision::Image, x: u32, y: u32| -> String {
+        if x < img.width() && y < img.height() {
+            let p = img.get_pixel(x, y);
+            format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2])
+        } else {
+            "OOB".to_string()
+        }
+    };
+    let px1 = fmt_px(&last_img, 320, 695);
+    let px2 = fmt_px(&last_img, 1030, 695);
+
+    if opened {
+        Ok(format!(
+            "OPENED ClanGamesWindow!\ncaravan=({},{}) conf={:.3}\nwaited={}ms | px(320,695)={} px(1030,695)={}\nsaved: Logs/cg_crops/cg_caravan_overlay.png, cg_window_raw.png",
+            cx, cy, m.confidence, waited_ms, px1, px2
+        ))
+    } else {
+        Ok(format!(
+            "TIMEOUT waiting ClanGamesWindow after {}ms\ncaravan=({},{}) conf={:.3}\nlast_step={:?} | px(320,695)={} px(1030,695)={} (expected #4F86C6)\nsaved: Logs/cg_crops/cg_caravan_overlay.png, cg_window_raw.png",
+            waited_ms, cx, cy, m.confidence, last_step, px1, px2
+        ))
+    }
+}
+
+/// Vision Tester: crop Clan Games score ROI `(69, 660, 185, 20)` and test OCR with `coc-ms`
+/// (and `coc-Builders` for comparison) on both raw and white-filtered crops.
+pub async fn test_clan_games_score_ocr(bot: &mut crate::Bot) -> Result<String> {
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let roi = crate::clan_games::ClanGamesRoiConfig::default();
+    let (rx, ry, rw, rh) = roi.score_rect;
+
+    let screen = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+
+    let x0 = rx.max(0) as u32;
+    let y0 = ry.max(0) as u32;
+    if x0 + rw > screen.width() || y0 + rh > screen.height() {
+        return Ok(format!(
+            "score_rect {:?} out of bounds for {}x{}",
+            roi.score_rect,
+            screen.width(),
+            screen.height()
+        ));
+    }
+
+    let raw_crop = image::imageops::crop_imm(&screen, x0, y0, rw, rh).to_image();
+    let mut white_crop = image::RgbaImage::from_pixel(rw, rh, image::Rgba([0, 0, 0, 255]));
+    for py in 0..rh {
+        for px in 0..rw {
+            let p = raw_crop.get_pixel(px, py);
+            let mx = p[0].max(p[1]).max(p[2]);
+            let mn = p[0].min(p[1]).min(p[2]);
+            if p[0] >= 190 && p[1] >= 190 && p[2] >= 190 && mx - mn <= 55 {
+                white_crop.put_pixel(px, py, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+    }
+
+    let dbg_dir = xbemod_common::logs_path("cg_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let mut overlay = screen.clone();
+    draw_rect_bounds(
+        &mut overlay,
+        crate::helpers::image_search::rect_bounds(roi.score_rect),
+        (255, 220, 0, 255),
+        2,
+    );
+    let _ = overlay.save(dbg_dir.join("cg_score_overlay.png"));
+    let _ = raw_crop.save(dbg_dir.join("cg_score_raw.png"));
+    let _ = white_crop.save(dbg_dir.join("cg_score_white.png"));
+
+    let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+    let mut lines = vec![format!(
+        "CG Score OCR | screen={:?} | ROI={:?}",
+        step, roi.score_rect
+    )];
+
+    for font_name in ["coc-cgscore", "coc-ms", "coc-Builders"] {
+        if !ocr.fonts.contains_key(font_name) {
+            let dir = std::path::Path::new("assets").join("ocr_symbols").join(font_name);
+            if xbemod_vision::assets::is_dir(&dir) {
+                if let Err(e) = ocr.load_font(font_name, &dir) {
+                    lines.push(format!("[{}] load_font error: {}", font_name, e));
+                    continue;
+                }
+            } else {
+                lines.push(format!("[{}] font dir missing: {}", font_name, dir.display()));
+                continue;
+            }
+        }
+
+        let raw_txt = ocr.recognize(&raw_crop, font_name).map(|r| r.text).unwrap_or_default();
+        let white_txt = ocr.recognize(&white_crop, font_name).map(|r| r.text).unwrap_or_default();
+        let raw_parsed = crate::clan_games::parse_cg_score_pair(&raw_txt);
+        let white_parsed = crate::clan_games::parse_cg_score_pair(&white_txt);
+        lines.push(format!(
+            "[{}] raw={:?} -> {:?} | white={:?} -> {:?}",
+            font_name, raw_txt, raw_parsed, white_txt, white_parsed
+        ));
+    }
+
+    lines.push("saved: Logs/cg_crops/cg_score_raw.png, cg_score_white.png, cg_score_overlay.png".to_string());
+    Ok(lines.join("\n"))
+}
+
+/// Vision Tester: scan all PNGs in `assets/templates/clan_games/challenges/` inside
+/// `(370, 165, 620, 330)` using a single shared `RegionCache` and `find_all_cached`
+/// so duplicate challenges (horizontal and vertical) are all preserved.
+pub async fn test_clan_games_find_challenges(bot: &mut crate::Bot, probe_start_btn: bool) -> Result<String> {
+    use std::collections::HashSet;
+
+    let started = std::time::Instant::now();
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let roi = crate::clan_games::ClanGamesRoiConfig::default();
+    let bounds = crate::helpers::image_search::rect_bounds(roi.board_rect);
+    let min_conf = 0.80_f32;
+
+    let screen = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+
+    let dbg_dir = xbemod_common::logs_path("cg_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("cg_challenges_raw.png"));
+    let mut overlay = screen.clone();
+    draw_rect_bounds(&mut overlay, bounds, (255, 220, 0, 255), 2);
+
+    let dir = std::path::Path::new(crate::clan_games::roi::CG_CHALLENGE_TEMPLATES_DIR);
+    let mut png_paths: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("png"))
+                        .unwrap_or(false)
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    png_paths.sort();
+
+    if png_paths.is_empty() {
+        let _ = overlay.save(dbg_dir.join("cg_challenges_overlay.png"));
+        return Ok(format!(
+            "CG FindChallenges | screen={:?} | ROI={:?}\nNo .png templates found in {}\nsaved: Logs/cg_crops/cg_challenges_raw.png, cg_challenges_overlay.png",
+            step,
+            roi.board_rect,
+            dir.display()
+        ));
+    }
+
+    let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(&screen, bounds) else {
+        return Ok(format!(
+            "board_rect {:?} out of bounds for {}x{}",
+            roi.board_rect,
+            screen.width(),
+            screen.height()
+        ));
+    };
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: min_conf,
+        ..Default::default()
+    };
+
+    struct Hit {
+        id: String,
+        stem: String,
+        m: xbemod_vision::Match,
+        enabled: bool,
+    }
+
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut unique_ids: HashSet<String> = HashSet::new();
+    let mut load_errors = 0usize;
+
+    for path in &png_paths {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let id = crate::clan_games::challenge_id_from_template_stem(stem).to_string();
+        unique_ids.insert(id.clone());
+
+        let tmpl = match xbemod_vision::Template::load(path) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("CG FindChallenges: failed loading {}: {}", path.display(), e);
+                load_errors += 1;
+                continue;
+            }
+        };
+
+        let enabled = bot
+            .config
+            .village
+            .clan_games_config
+            .is_challenge_enabled(&id);
+
+        for m in matcher.find_all_cached(&cache, &tmpl) {
+            let (cx, cy) = m.center();
+            // Deduplicate multi-variant hits on the exact same tile (<40px center distance),
+            // while preserving duplicate tiles located horizontally or vertically in other slots.
+            if let Some(existing) = hits.iter_mut().find(|h| {
+                let (ex, ey) = h.m.center();
+                (ex - cx).abs() < 40 && (ey - cy).abs() < 40
+            }) {
+                if m.confidence > existing.m.confidence {
+                    existing.id = id.clone();
+                    existing.stem = stem.to_string();
+                    existing.m = m;
+                    existing.enabled = enabled;
+                }
+            } else {
+                hits.push(Hit {
+                    id: id.clone(),
+                    stem: stem.to_string(),
+                    m,
+                    enabled,
+                });
+            }
+        }
+    }
+
+    // Sort top-to-bottom, left-to-right
+    hits.sort_by(|a, b| {
+        let (ax, ay) = a.m.center();
+        let (bx, by) = b.m.center();
+        ay.cmp(&by).then_with(|| ax.cmp(&bx))
+    });
+
+    for h in &hits {
+        let col = if h.enabled {
+            (0, 255, 0, 255)
+        } else {
+            (0, 210, 255, 255)
+        };
+        crate::helpers::pixels::draw_rect(&mut overlay, h.m.x, h.m.y, h.m.w, h.m.h, col, 2);
+    }
+    let _ = overlay.save(dbg_dir.join("cg_challenges_overlay.png"));
+
+    let elapsed_ms = started.elapsed().as_millis();
+    let mut lines = vec![format!(
+        "CG FindChallenges | screen={:?} | ROI={:?} | min_conf={:.2} | {}ms",
+        step, roi.board_rect, min_conf, elapsed_ms
+    )];
+    lines.push(format!(
+        "templates={} ({} unique IDs, load_err={}) | matched_tiles={}",
+        png_paths.len(),
+        unique_ids.len(),
+        load_errors,
+        hits.len()
+    ));
+
+    for (i, h) in hits.iter().enumerate() {
+        let (cx, cy) = h.m.center();
+        let flag = if h.enabled { "ENABLED" } else { "disabled" };
+        lines.push(format!(
+            "  #{:02} [{}] {} ({}) @ ({},{}) conf={:.3}",
+            i + 1,
+            flag,
+            h.id,
+            h.stem,
+            cx,
+            cy,
+            h.m.confidence
+        ));
+    }
+    if probe_start_btn && !hits.is_empty() {
+        let start_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
+            .join("start_btn.png");
+        if !start_path.exists() {
+            lines.push(format!(
+                "START_BTN PROBE SKIPPED: missing {}",
+                start_path.display()
+            ));
+        } else {
+            let start_tmpl = xbemod_vision::Template::load(&start_path)?;
+            let start_bounds = crate::helpers::image_search::rect_bounds(roi.start_btn_rect);
+            let start_matcher = xbemod_vision::TemplateMatcher {
+                scales: vec![1.0],
+                min_confidence: 0.75,
+                ..Default::default()
+            };
+            lines.push(format!(
+                "--- start_btn probe (ROI={:?}, min_conf=0.75) ---",
+                roi.start_btn_rect
+            ));
+
+            for (i, h) in hits.iter().enumerate() {
+                let (cx, cy) = h.m.center();
+                crate::helpers::click::tap(&*bot.emulator, cx, cy).await?;
+                crate::helpers::click::wait_ms(1000).await;
+
+                let pop = crate::helpers::pixels::grab_screen(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                )
+                .await?;
+                let mut pop_ov = pop.clone();
+                draw_rect_bounds(&mut pop_ov, start_bounds, (255, 220, 0, 255), 2);
+                crate::helpers::pixels::draw_rect(&mut pop_ov, h.m.x, h.m.y, h.m.w, h.m.h, (0, 255, 0, 255), 2);
+
+                if let Some(sm) = start_matcher.find_best_region(&pop, &start_tmpl, start_bounds) {
+                    let (sx, sy) = sm.center();
+                    crate::helpers::pixels::draw_rect(&mut pop_ov, sm.x, sm.y, sm.w, sm.h, (0, 255, 0, 255), 2);
+
+                    let (pdx, pdy, pw, ph) = roi.start_point_offset;
+                    let (tdx, tdy, tw, th) = roi.start_time_offset;
+                    let (ddx, ddy, dw, dh) = roi.start_desc_offset;
+                    let point_rect = (sx + pdx, sy + pdy, pw, ph);
+                    let time_rect = (sx + tdx, sy + tdy, tw, th);
+                    let desc_rect = (sx + ddx, sy + ddy, dw, dh);
+                    let desc_bounds = crate::helpers::image_search::rect_bounds(desc_rect);
+                    draw_rect_bounds(&mut pop_ov, crate::helpers::image_search::rect_bounds(time_rect), (0, 220, 255, 255), 1);
+                    draw_rect_bounds(&mut pop_ov, crate::helpers::image_search::rect_bounds(point_rect), (255, 0, 220, 255), 1);
+                    draw_rect_bounds(&mut pop_ov, desc_bounds, (255, 180, 0, 255), 1);
+
+                    let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+                    let pt_font = "coc-cgpoint";
+                    let tm_font = "coc-cgtime";
+                    let fonts = [pt_font, tm_font];
+                    for f in fonts {
+                        if !ocr.fonts.contains_key(f) {
+                            let dir = std::path::Path::new("assets").join("ocr_symbols").join(f);
+                            if xbemod_vision::assets::is_dir(&dir) {
+                                if let Err(e) = ocr.load_font(f, &dir) {
+                                    tracing::warn!("CG probe: failed loading {}: {}", f, e);
+                                }
+                            }
+                        }
+                    }
+
+                    let crop_and_save = |img: &xbemod_vision::Image, r: (i32, i32, u32, u32), tag: &str| -> Option<image::RgbaImage> {
+                        let (rx, ry, rw, rh) = r;
+                        if rx < 0 || ry < 0 {
+                            return None;
+                        }
+                        let (x0, y0) = (rx as u32, ry as u32);
+                        if x0 + rw > img.width() || y0 + rh > img.height() {
+                            return None;
+                        }
+                        let crop = image::imageops::crop_imm(img, x0, y0, rw, rh).to_image();
+                        let _ = crop.save(dbg_dir.join(format!("cg_tile_{:02}_{}_raw.png", i + 1, tag)));
+                        Some(crop)
+                    };
+
+                    let pt_crop = crop_and_save(&pop, point_rect, "point");
+                    let tm_crop = crop_and_save(&pop, time_rect, "time");
+
+                    let white_fill_mask = |img: &image::RgbaImage, min_rgb: u8| -> image::RgbaImage {
+                        let (w, h) = img.dimensions();
+                        let mut out = image::RgbaImage::new(w, h);
+                        for (x, y, p) in img.enumerate_pixels() {
+                            let v = if p[0] >= min_rgb && p[1] >= min_rgb && p[2] >= min_rgb { 255u8 } else { 0u8 };
+                            out.put_pixel(x, y, image::Rgba([v, v, v, 255]));
+                        }
+                        out
+                    };
+                    let pt_masked = pt_crop.as_ref().map(|c| {
+                        let m = white_fill_mask(c, 242);
+                        let _ = m.save(dbg_dir.join(format!("cg_tile_{:02}_point_mask.png", i + 1)));
+                        m
+                    });
+                    let tm_masked = tm_crop.as_ref().map(|c| {
+                        let m = white_fill_mask(c, 242);
+                        let _ = m.save(dbg_dir.join(format!("cg_tile_{:02}_time_mask.png", i + 1)));
+                        m
+                    });
+
+                    let mut per_font = Vec::new();
+                    if ocr.fonts.contains_key(pt_font) {
+                        let pt_txt = pt_masked
+                            .as_ref()
+                            .and_then(|c| ocr.recognize(c, pt_font).ok())
+                            .map(|r| r.text)
+                            .unwrap_or_default();
+                        per_font.push(format!("{}:pt={:?}", pt_font, pt_txt));
+                    } else {
+                        per_font.push(format!("{}:not_loaded", pt_font));
+                    }
+                    if ocr.fonts.contains_key(tm_font) {
+                        let tm_txt = tm_masked
+                            .as_ref()
+                            .and_then(|c| ocr.recognize(c, tm_font).ok())
+                            .map(|r| r.text)
+                            .unwrap_or_default();
+                        per_font.push(format!("{}:tm={:?}", tm_font, tm_txt));
+                    } else {
+                        per_font.push(format!("{}:not_loaded", tm_font));
+                    }
+                    drop(ocr);
+
+                    let desc_matcher = xbemod_vision::TemplateMatcher {
+                        scales: vec![1.0],
+                        min_confidence: 0.75,
+                        ..Default::default()
+                    };
+                    let check_desc = |name: &str| -> Option<xbemod_vision::Match> {
+                        let p = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR).join(name);
+                        let t = xbemod_vision::Template::load(&p).ok()?;
+                        desc_matcher.find_best_region(&pop, &t, desc_bounds)
+                    };
+                    let mp_hit = check_desc("multiplayer.png");
+                    let bb_hit = check_desc("builder.png");
+                    if let Some(ref m) = mp_hit {
+                        crate::helpers::pixels::draw_rect(&mut pop_ov, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 2);
+                    }
+                    if let Some(ref m) = bb_hit {
+                        crate::helpers::pixels::draw_rect(&mut pop_ov, m.x, m.y, m.w, m.h, (0, 160, 255, 255), 2);
+                    }
+                    let village_tag = match (mp_hit.as_ref(), bb_hit.as_ref()) {
+                        (Some(m), None) => format!("MV({:.3})", m.confidence),
+                        (None, Some(b)) => format!("BB({:.3})", b.confidence),
+                        (Some(m), Some(b)) => format!("BOTH({:.3}/{:.3})", m.confidence, b.confidence),
+                        (None, None) => "UNKNOWN".to_string(),
+                    };
+                    per_font.push(format!("side={}", village_tag));
+
+                    lines.push(format!(
+                        "  #{:02} {} tile=({},{}) start=({},{}) conf={:.3} | {}",
+                        i + 1,
+                        h.id,
+                        cx,
+                        cy,
+                        sx,
+                        sy,
+                        sm.confidence,
+                        per_font.join(" | ")
+                    ));
+                } else {
+                    lines.push(format!(
+                        "  #{:02} {} tile=({},{}) -> start_btn NOT FOUND",
+                        i + 1,
+                        h.id,
+                        cx,
+                        cy
+                    ));
+                }
+                let _ = pop_ov.save(dbg_dir.join(format!("cg_start_{:02}.png", i + 1)));
+
+                // Click the same tile again to close popup
+                crate::helpers::click::tap(&*bot.emulator, cx, cy).await?;
+                crate::helpers::click::wait_ms(400).await;
+            }
+        }
+    }
+
+    // Optional cooldown popup check before scrolling
+    let cd_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
+        .join("cooldown_title.png");
+    let mut cooldown_open = false;
+    if cd_path.exists() {
+        if let Ok(cd_tmpl) = xbemod_vision::Template::load(&cd_path) {
+            let cd_matcher = xbemod_vision::TemplateMatcher {
+                scales: vec![1.0],
+                min_confidence: 0.80,
+                ..Default::default()
+            };
+            let cd_bounds = crate::helpers::image_search::rect_bounds(roi.cooldown_title_rect);
+            if let Some(m) = cd_matcher.find_best_region(&screen, &cd_tmpl, cd_bounds) {
+                cooldown_open = true;
+                lines.push(format!(
+                    "COOLDOWN POPUP DETECTED (conf={:.3}) -> skipping scroll to row 3",
+                    m.confidence
+                ));
+            }
+        }
+    }
+
+    if !cooldown_open {
+        let (dsx, dsy, dex, dey) = roi.board_scroll_drag;
+        crate::helpers::click::click_drag(bot, dsx, dsy, dex, dey, 500).await;
+        crate::helpers::click::wait_ms(800).await;
+
+        let screen3 = crate::helpers::pixels::grab_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+        )
+        .await?;
+        let _ = screen3.save(dbg_dir.join("cg_challenges_row3_raw.png"));
+        let row3_bounds = crate::helpers::image_search::rect_bounds(roi.row3_rect);
+        let mut overlay3 = screen3.clone();
+        draw_rect_bounds(&mut overlay3, row3_bounds, (255, 220, 0, 255), 2);
+
+        if let Some(cache3) = xbemod_vision::TemplateMatcher::prepare_region_cache(&screen3, row3_bounds) {
+            let mut hits3: Vec<Hit> = Vec::new();
+            for path in &png_paths {
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                let id = crate::clan_games::challenge_id_from_template_stem(stem).to_string();
+                let Ok(tmpl) = xbemod_vision::Template::load(path) else { continue };
+                let enabled = bot.config.village.clan_games_config.is_challenge_enabled(&id);
+                for m in matcher.find_all_cached(&cache3, &tmpl) {
+                    let (cx, cy) = m.center();
+                    if let Some(existing) = hits3.iter_mut().find(|h| {
+                        let (ex, ey) = h.m.center();
+                        (ex - cx).abs() < 40 && (ey - cy).abs() < 40
+                    }) {
+                        if m.confidence > existing.m.confidence {
+                            existing.id = id.clone();
+                            existing.stem = stem.to_string();
+                            existing.m = m;
+                            existing.enabled = enabled;
+                        }
+                    } else {
+                        hits3.push(Hit {
+                            id: id.clone(),
+                            stem: stem.to_string(),
+                            m,
+                            enabled,
+                        });
+                    }
+                }
+            }
+            hits3.sort_by(|a, b| {
+                let (ax, ay) = a.m.center();
+                let (bx, by) = b.m.center();
+                ay.cmp(&by).then_with(|| ax.cmp(&bx))
+            });
+            for h in &hits3 {
+                let col = if h.enabled { (0, 255, 0, 255) } else { (0, 210, 255, 255) };
+                crate::helpers::pixels::draw_rect(&mut overlay3, h.m.x, h.m.y, h.m.w, h.m.h, col, 2);
+            }
+            lines.push(format!(
+                "--- Row 3 after scroll ({},{})->({},{}) | ROI={:?} | matched={} ---",
+                dsx, dsy, dex, dey, roi.row3_rect, hits3.len()
+            ));
+            for (i, h) in hits3.iter().enumerate() {
+                let (cx, cy) = h.m.center();
+                let flag = if h.enabled { "ENABLED" } else { "disabled" };
+                lines.push(format!(
+                    "  #R3-{:02} [{}] {} ({}) @ ({},{}) conf={:.3}",
+                    i + 1, flag, h.id, h.stem, cx, cy, h.m.confidence
+                ));
+            }
+        } else {
+            lines.push(format!(
+                "--- Row 3 skipped: ROI {:?} out of bounds for {}x{} ---",
+                roi.row3_rect, screen3.width(), screen3.height()
+            ));
+        }
+        let _ = overlay3.save(dbg_dir.join("cg_challenges_row3_overlay.png"));
+    }
+
+    lines.push("saved: cg_challenges_raw.png, cg_challenges_overlay.png, cg_challenges_row3_raw.png, cg_challenges_row3_overlay.png".to_string());
+    Ok(lines.join("\n"))
+}
+
+pub async fn test_clan_games_event_time(bot: &mut crate::Bot) -> Result<String> {
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let roi = crate::clan_games::ClanGamesRoiConfig::default();
+    let (rx, ry, rw, rh) = roi.time_remain_rect;
+    let screen = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+
+    let dbg_dir = xbemod_common::logs_path("cg_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let mut overlay = screen.clone();
+    draw_rect_bounds(
+        &mut overlay,
+        crate::helpers::image_search::rect_bounds(roi.time_remain_rect),
+        (0, 220, 255, 255),
+        2,
+    );
+    let _ = overlay.save(dbg_dir.join("cg_event_time_overlay.png"));
+
+    if rx < 0 || ry < 0 || (rx as u32) + rw > screen.width() || (ry as u32) + rh > screen.height() {
+        return Ok(format!(
+            "CG EventTime | screen={:?} | ROI={:?} out of bounds for {}x{}",
+            step,
+            roi.time_remain_rect,
+            screen.width(),
+            screen.height()
+        ));
+    }
+
+    let crop = image::imageops::crop_imm(&screen, rx as u32, ry as u32, rw, rh).to_image();
+    let _ = crop.save(dbg_dir.join("cg_event_time_raw.png"));
+
+    let bg_tl = crop.get_pixel(1, 1);
+    let bg_br = crop.get_pixel(rw.saturating_sub(2), rh.saturating_sub(2));
+    let mut cnt_max_230 = 0u32;
+    let mut cnt_min_240 = 0u32;
+    let mut cnt_min_250 = 0u32;
+    for p in crop.pixels() {
+        let mx = p[0].max(p[1]).max(p[2]);
+        let mn = p[0].min(p[1]).min(p[2]);
+        if mx >= 230 { cnt_max_230 += 1; }
+        if mn >= 240 { cnt_min_240 += 1; }
+        if mn >= 250 { cnt_min_250 += 1; }
+    }
+
+    let font_name = "coc-cgremain";
+    let mut ocr_note = format!("{}:not_loaded", font_name);
+    let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+    if !ocr.fonts.contains_key(font_name) {
+        let dir = std::path::Path::new("assets").join("ocr_symbols").join(font_name);
+        if xbemod_vision::assets::is_dir(&dir) {
+            if let Err(e) = ocr.load_font(font_name, &dir) {
+                ocr_note = format!("{}:load_err={}", font_name, e);
+            }
+        }
+    }
+    if ocr.fonts.contains_key(font_name) {
+        let (cw, ch) = crop.dimensions();
+        let mut masked = image::RgbaImage::new(cw, ch);
+        for (x, y, p) in crop.enumerate_pixels() {
+            let v = if p[0] >= 242 && p[1] >= 242 && p[2] >= 242 { 255u8 } else { 0u8 };
+            masked.put_pixel(x, y, image::Rgba([v, v, v, 255]));
+        }
+        let _ = masked.save(dbg_dir.join("cg_event_time_mask.png"));
+        ocr_note = match ocr.recognize(&masked, font_name) {
+            Ok(r) => format!("{}:masked={:?}", font_name, r.text),
+            Err(e) => format!("{}:err={}", font_name, e),
+        };
+    }
+
+    Ok(format!(
+        "CG EventTime | screen={:?} | ROI={:?}\n\
+         bg_tl=({},{},{}) bg_br=({},{},{}) | px max>=230:{} min>=240:{} min>=250:{}\n\
+         ocr: {}\n\
+         saved: Profiles/.../Logs/cg_crops/cg_event_time_raw.png, cg_event_time_overlay.png",
+        step,
+        roi.time_remain_rect,
+        bg_tl[0], bg_tl[1], bg_tl[2],
+        bg_br[0], bg_br[1], bg_br[2],
+        cnt_max_230, cnt_min_240, cnt_min_250,
+        ocr_note
+    ))
+}
+
+pub async fn test_clan_games_start_first(bot: &mut crate::Bot) -> Result<String> {
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let roi = crate::clan_games::ClanGamesRoiConfig::default();
+    let board_bounds = crate::helpers::image_search::rect_bounds(roi.board_rect);
+    let start_bounds = crate::helpers::image_search::rect_bounds(roi.start_btn_rect);
+
+    let screen = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    if step != crate::screen::ScreenStep::ClanGamesWindow {
+        return Ok(format!(
+            "CG StartFirst | ABORTED: expected ClanGamesWindow, got {:?}",
+            step
+        ));
+    }
+
+    let start_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
+        .join("start_btn.png");
+    if !start_path.exists() {
+        return Ok(format!(
+            "CG StartFirst | ABORTED: missing {}",
+            start_path.display()
+        ));
+    }
+
+    let dir = std::path::Path::new(crate::clan_games::roi::CG_CHALLENGE_TEMPLATES_DIR);
+    let mut png_paths: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("png"))
+                        .unwrap_or(false)
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    png_paths.sort();
+
+    let tile_matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.80,
+        ..Default::default()
+    };
+    let enabled_ids = &bot.config.village.clan_games_config.enabled_challenges;
+    let mut fallback: Option<(String, String, xbemod_vision::Match)> = None;
+    let mut chosen: Option<(String, String, xbemod_vision::Match)> = None;
+
+    for p in png_paths {
+        let Ok(tmpl) = xbemod_vision::Template::load(&p) else { continue };
+        if let Some(m) = tile_matcher.find_best_region(&screen, &tmpl, board_bounds) {
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let id = crate::clan_games::templates::challenge_id_from_template_stem(&stem);
+            if enabled_ids.iter().any(|e| e == id) {
+                chosen = Some((id.to_string(), stem, m));
+                break;
+            }
+            if fallback.is_none() {
+                fallback = Some((id.to_string(), stem, m));
+            }
+        }
+    }
+    let Some((id, stem, tm)) = chosen.or(fallback) else {
+        return Ok("CG StartFirst | NO matching challenge tile found in board_rect".to_string());
+    };
+
+    let (cx, cy) = tm.center();
+    crate::helpers::click::tap(&*bot.emulator, cx, cy).await?;
+    crate::helpers::click::wait_ms(1000).await;
+
+    let pop = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let mut ov = pop.clone();
+    draw_rect_bounds(&mut ov, start_bounds, (255, 220, 0, 255), 2);
+    crate::helpers::pixels::draw_rect(&mut ov, tm.x, tm.y, tm.w, tm.h, (0, 255, 0, 255), 2);
+
+    let start_tmpl = xbemod_vision::Template::load(&start_path)?;
+    let start_matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.75,
+        ..Default::default()
+    };
+
+    let dbg_dir = xbemod_common::logs_path("cg_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+
+    let Some(sm) = start_matcher.find_best_region(&pop, &start_tmpl, start_bounds) else {
+        let _ = ov.save(dbg_dir.join("cg_before_start_overlay.png"));
+        return Ok(format!(
+            "CG StartFirst | tile={} ({}) @ ({},{}) -> start_btn NOT FOUND\nsaved: cg_before_start_overlay.png",
+            id, stem, cx, cy
+        ));
+    };
+
+    let (sx, sy) = sm.center();
+    crate::helpers::pixels::draw_rect(&mut ov, sm.x, sm.y, sm.w, sm.h, (0, 255, 0, 255), 2);
+    let _ = ov.save(dbg_dir.join("cg_before_start_overlay.png"));
+
+    crate::helpers::click::tap(&*bot.emulator, sx, sy).await?;
+    crate::helpers::click::wait_ms(1200).await;
+
+    let after = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let _ = after.save(dbg_dir.join("cg_after_start_raw.png"));
+    let after_step = crate::screen::detect_screen(&analyzer, &after, &bot.screen_cfg);
+
+    Ok(format!(
+        "CG StartFirst | STARTED {} ({})\n\
+         tile=({},{}) conf={:.3} -> start=({},{}) conf={:.3} | after_screen={:?}\n\
+         saved: Profiles/.../Logs/cg_crops/cg_before_start_overlay.png, cg_after_start_raw.png",
+        id, stem, cx, cy, tm.confidence, sx, sy, sm.confidence, after_step
+    ))
+}
+
+pub async fn test_clan_games_active_slot(bot: &mut crate::Bot, auto_trash: bool) -> Result<String> {
+    let started = std::time::Instant::now();
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let roi = crate::clan_games::ClanGamesRoiConfig::default();
+
+    let screen = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let step = crate::screen::detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    if step != crate::screen::ScreenStep::ClanGamesWindow {
+        return Ok(format!(
+            "CG ActiveSlot | ABORTED: expected ClanGamesWindow, got {:?}",
+            step
+        ));
+    }
+
+    let slot_active = crate::clan_games::board::is_slot1_active(&screen, &roi);
+    let slot_failed = crate::clan_games::board::is_slot1_failed(&screen, &roi);
+
+    if slot_failed {
+        let dbg_dir = xbemod_common::logs_path("cg_crops");
+        let _ = std::fs::create_dir_all(&dbg_dir);
+        let (rx, ry, rw, rh) = roi.active_slot1_rect;
+        let cx = rx + (rw as i32) / 2;
+        let cy = ry + (rh as i32) / 2;
+        crate::helpers::click::tap(&*bot.emulator, cx, cy).await?;
+        crate::helpers::click::wait_ms(900).await;
+
+        let trash_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
+            .join("trash_btn.png");
+        let trash_bounds = crate::helpers::image_search::rect_bounds(roi.trash_btn_rect);
+        let trash_matcher = xbemod_vision::TemplateMatcher {
+            scales: vec![1.0],
+            min_confidence: 0.75,
+            ..Default::default()
+        };
+
+        let mut pop = crate::helpers::pixels::grab_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+        )
+        .await?;
+        let _ = pop.save(dbg_dir.join("cg_failed_slot_raw.png"));
+
+        let mut trash_hit = None;
+        if trash_path.exists() {
+            if let Ok(trash_tmpl) = xbemod_vision::Template::load(&trash_path) {
+                for attempt in 0..10 {
+                    if attempt > 0 {
+                        crate::helpers::click::wait_ms(500).await;
+                        pop = crate::helpers::pixels::grab_screen(
+                            &*bot.emulator,
+                            &mut *bot.capture,
+                            &bot.screenshot_path,
+                        )
+                        .await?;
+                    }
+                    if let Some(tm) = trash_matcher.find_best_region(&pop, &trash_tmpl, trash_bounds) {
+                        trash_hit = Some(tm);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut ov = pop.clone();
+        draw_rect_bounds(&mut ov, crate::helpers::image_search::rect_bounds(roi.active_slot1_rect), (255, 60, 60, 255), 2);
+        draw_rect_bounds(&mut ov, trash_bounds, (0, 220, 255, 255), 2);
+        if let Some(ref tm) = trash_hit {
+            crate::helpers::pixels::draw_rect(&mut ov, tm.x, tm.y, tm.w, tm.h, (0, 255, 0, 255), 2);
+        }
+        let _ = ov.save(dbg_dir.join("cg_failed_slot_overlay.png"));
+
+        let Some(tm) = trash_hit else {
+            let _ = crate::helpers::click::tap(&*bot.emulator, cx, cy).await;
+            return Ok(format!(
+                "CG ActiveSlot | slot1_failed=true (#EB2B26) | trash_btn NOT FOUND in {:?}\n\
+                 saved: cg_failed_slot_raw.png, cg_failed_slot_overlay.png (cek template/ROI kanan!)",
+                roi.trash_btn_rect
+            ));
+        };
+
+        let (tx, ty) = tm.center();
+        if !auto_trash {
+            let _ = crate::helpers::click::tap(&*bot.emulator, cx, cy).await;
+            return Ok(format!(
+                "CG ActiveSlot | slot1_failed=true (#EB2B26) | trash_btn=HIT({},{}) conf={:.3} in {:?} | [DRY-RUN]\n\
+                 saved: cg_failed_slot_raw.png, cg_failed_slot_overlay.png",
+                tx, ty, tm.confidence, roi.trash_btn_rect
+            ));
+        }
+
+        crate::helpers::click::tap(&*bot.emulator, tx, ty).await?;
+        let mut saw_screens: Vec<String> = Vec::new();
+        let mut confirm_note = "no ConfirmAttackWindow within 3.5s".to_string();
+        for idx in 0..7 {
+            crate::helpers::click::wait_ms(500).await;
+            let s = crate::helpers::pixels::grab_screen(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+            )
+            .await?;
+            if idx == 0 {
+                let _ = s.save(dbg_dir.join("cg_failed_after_trash.png"));
+            }
+            let st = crate::screen::detect_screen(&analyzer, &s, &bot.screen_cfg);
+            saw_screens.push(format!("{:?}", st));
+            if st == crate::screen::ScreenStep::ConfirmAttackWindow {
+                let (ox, oy) = roi.confirm_ok_btn;
+                crate::helpers::click::tap(&*bot.emulator, ox, oy).await?;
+                confirm_note = format!("ConfirmAttackWindow -> clicked OK ({},{})", ox, oy);
+                break;
+            }
+            if st == crate::screen::ScreenStep::ClanGamesWindow
+                && !crate::clan_games::board::is_slot1_failed(&s, &roi)
+            {
+                confirm_note = "Failed slot cleared directly (no confirm popup)".to_string();
+                break;
+            }
+        }
+
+        crate::helpers::click::wait_ms(1200).await;
+        let after = crate::helpers::pixels::grab_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+        )
+        .await?;
+        let after_step = crate::screen::detect_screen(&analyzer, &after, &bot.screen_cfg);
+        let cooldown = crate::clan_games::board::is_cooldown_popup_open(&after, &roi);
+
+        return Ok(format!(
+            "CG ActiveSlot | slot1_failed=true | clicked trash ({},{}) conf={:.3}\n\
+             poll_screens=[{}] | {}\n\
+             after_screen={:?} | cooldown_popup={} | {}ms\n\
+             saved: cg_failed_slot_raw.png, cg_failed_slot_overlay.png, cg_failed_after_trash.png",
+            tx, ty, tm.confidence,
+            saw_screens.join(", "),
+            confirm_note,
+            after_step,
+            cooldown,
+            started.elapsed().as_millis()
+        ));
+    }
+
+    if !slot_active {
+        return Ok("CG ActiveSlot | slot1_yellow=false, slot1_failed=false".to_string());
+    }
+
+    let dbg_dir = xbemod_common::logs_path("cg_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let slot_bounds = crate::helpers::image_search::rect_bounds(roi.active_slot1_rect);
+
+    // Step 1: Scan all challenge templates inside active_slot1_rect (370,165,120,155).
+    let png_paths = crate::clan_games::board::list_challenge_template_paths();
+    let tile_matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.80,
+        ..Default::default()
+    };
+    let mut best: Option<(String, String, xbemod_vision::Match)> = None;
+    if let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(&screen, slot_bounds) {
+        for p in &png_paths {
+            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+            let Ok(tmpl) = xbemod_vision::Template::load(p) else { continue };
+            for m in tile_matcher.find_all_cached(&cache, &tmpl) {
+                let replace = best
+                    .as_ref()
+                    .map(|(_, _, bm)| m.confidence > bm.confidence)
+                    .unwrap_or(true);
+                if replace {
+                    let id = crate::clan_games::templates::challenge_id_from_template_stem(stem).to_string();
+                    best = Some((id, stem.to_string(), m));
+                }
+            }
+        }
+    }
+
+    let Some((raw_id, stem, tile_m)) = best else {
+        let mut ov = screen.clone();
+        draw_rect_bounds(&mut ov, slot_bounds, (255, 220, 0, 255), 2);
+        let _ = ov.save(dbg_dir.join("cg_active_slot_overlay.png"));
+        return Ok(format!(
+            "CG ActiveSlot | slot1_yellow=true | NO challenge template matched in {:?} (safe skip)\nsaved: cg_active_slot_overlay.png",
+            roi.active_slot1_rect
+        ));
+    };
+
+    let twin = match raw_id.as_str() {
+        "D-WallWhacker" | "BBD-WallDes" => Some(("D-WallWhacker", "BBD-WallDes")),
+        "D-BBreakdown" | "BBD-BuildingDes" => Some(("D-BBreakdown", "BBD-BuildingDes")),
+        _ => None,
+    };
+
+    let (rx, ry, rw, rh) = roi.active_slot1_rect;
+    let cx = rx + (rw as i32) / 2;
+    let cy = ry + (rh as i32) / 2;
+
+    let trash_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
+        .join("trash_btn.png");
+    let trash_bounds = crate::helpers::image_search::rect_bounds(roi.trash_btn_rect);
+    let trash_matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.75,
+        ..Default::default()
+    };
+
+    let mut popup_open = false;
+    let mut pop_img: Option<xbemod_vision::Image> = None;
+    let mut trash_hit: Option<xbemod_vision::Match> = None;
+
+    let mut resolved_id = raw_id.clone();
+    let mut marker_note = "non-shared (no tap needed)".to_string();
+
+    if let Some((mv_id, bb_id)) = twin {
+        if !trash_path.exists() {
+            return Ok(format!(
+                "CG ActiveSlot | matched shared {} ({}) conf={:.3} | ABORTED: missing {}",
+                raw_id, stem, tile_m.confidence, trash_path.display()
+            ));
+        }
+        let trash_tmpl = xbemod_vision::Template::load(&trash_path)?;
+        crate::helpers::click::tap(&*bot.emulator, cx, cy).await?;
+        popup_open = true;
+
+        for _ in 0..16 {
+            crate::helpers::click::wait_ms(500).await;
+            let s = crate::helpers::pixels::grab_screen(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+            )
+            .await?;
+            if let Some(tm) = trash_matcher.find_best_region(&s, &trash_tmpl, trash_bounds) {
+                pop_img = Some(s);
+                trash_hit = Some(tm);
+                break;
+            }
+        }
+
+        let (Some(pop), Some(tm)) = (pop_img.as_ref(), trash_hit.as_ref()) else {
+            let last = crate::helpers::pixels::grab_screen(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+            )
+            .await?;
+            let _ = last.save(dbg_dir.join("cg_active_slot_timeout.png"));
+            let _ = crate::helpers::click::tap(&*bot.emulator, cx, cy).await;
+            return Ok(format!(
+                "CG ActiveSlot | matched shared {} ({}) | trash_btn NOT FOUND in {:?} within 8s\nsaved: cg_active_slot_timeout.png",
+                raw_id, stem, roi.trash_btn_rect
+            ));
+        };
+
+        let desc_bounds = crate::helpers::image_search::rect_bounds(roi.desc_village_rect);
+        let desc_matcher = xbemod_vision::TemplateMatcher {
+            scales: vec![1.0],
+            min_confidence: 0.75,
+            ..Default::default()
+        };
+        let check_marker = |name: &str| -> (String, Option<xbemod_vision::Match>) {
+            let p = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR).join(name);
+            if !p.exists() {
+                return (format!("{}=missing", name), None);
+            }
+            let Ok(t) = xbemod_vision::Template::load(&p) else {
+                return (format!("{}=load_err", name), None);
+            };
+            match desc_matcher.find_best_region(pop, &t, desc_bounds) {
+                Some(m) => (format!("{}=HIT({:.3})", name, m.confidence), Some(m)),
+                None => (format!("{}=miss", name), None),
+            }
+        };
+        let (mp_note, mp_hit) = check_marker("multiplayer.png");
+        let (bb_note, bb_hit) = check_marker("builder.png");
+        marker_note = format!("shared -> {} | {}", mp_note, bb_note);
+
+        let mut ov = pop.clone();
+        draw_rect_bounds(&mut ov, slot_bounds, (255, 220, 0, 255), 2);
+        draw_rect_bounds(&mut ov, trash_bounds, (255, 80, 80, 255), 2);
+        draw_rect_bounds(&mut ov, desc_bounds, (0, 220, 255, 255), 2);
+        crate::helpers::pixels::draw_rect(&mut ov, tm.x, tm.y, tm.w, tm.h, (0, 255, 0, 255), 2);
+        if let Some(ref m) = mp_hit {
+            crate::helpers::pixels::draw_rect(&mut ov, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 2);
+        }
+        if let Some(ref m) = bb_hit {
+            crate::helpers::pixels::draw_rect(&mut ov, m.x, m.y, m.w, m.h, (0, 160, 255, 255), 2);
+        }
+        let _ = ov.save(dbg_dir.join("cg_active_slot_overlay.png"));
+
+        match (mp_hit.is_some(), bb_hit.is_some()) {
+            (true, false) => resolved_id = mv_id.to_string(),
+            (false, true) => resolved_id = bb_id.to_string(),
+            _ => {
+                let _ = crate::helpers::click::tap(&*bot.emulator, cx, cy).await;
+                return Ok(format!(
+                    "CG ActiveSlot | shared {} ({}) -> {} | AMBIGUOUS/UNKNOWN (safe skip, no trash)\nsaved: cg_active_slot_overlay.png",
+                    raw_id, stem, marker_note
+                ));
+            }
+        }
+    } else {
+        let mut ov = screen.clone();
+        draw_rect_bounds(&mut ov, slot_bounds, (255, 220, 0, 255), 2);
+        crate::helpers::pixels::draw_rect(&mut ov, tile_m.x, tile_m.y, tile_m.w, tile_m.h, (0, 255, 0, 255), 2);
+        let _ = ov.save(dbg_dir.join("cg_active_slot_overlay.png"));
+    }
+
+    let is_bb = xbemod_common::clan_games::find_cg_challenge(&resolved_id)
+        .map(|d| d.category.is_bb())
+        .unwrap_or(false);
+    let enabled = bot.config.village.clan_games_config.is_challenge_enabled(&resolved_id);
+
+    if enabled {
+        if popup_open {
+            let _ = crate::helpers::click::tap(&*bot.emulator, cx, cy).await;
+        }
+        return Ok(format!(
+            "CG ActiveSlot | id={} ({}) conf={:.3} | is_bb={} | ENABLED | {} | {}ms\nsaved: cg_active_slot_overlay.png",
+            resolved_id, stem, tile_m.confidence, is_bb, marker_note, started.elapsed().as_millis()
+        ));
+    }
+
+    if !auto_trash {
+        if popup_open {
+            let _ = crate::helpers::click::tap(&*bot.emulator, cx, cy).await;
+        }
+        return Ok(format!(
+            "CG ActiveSlot | id={} ({}) conf={:.3} | is_bb={} | DISABLED | [DRY-RUN] would trash | {} | {}ms\nsaved: cg_active_slot_overlay.png",
+            resolved_id, stem, tile_m.confidence, is_bb, marker_note, started.elapsed().as_millis()
+        ));
+    }
+
+    if !popup_open {
+        if !trash_path.exists() {
+            return Ok(format!(
+                "CG ActiveSlot | id={} DISABLED | ABORTED: missing {}",
+                resolved_id, trash_path.display()
+            ));
+        }
+        let trash_tmpl = xbemod_vision::Template::load(&trash_path)?;
+        crate::helpers::click::tap(&*bot.emulator, cx, cy).await?;
+        for _ in 0..16 {
+            crate::helpers::click::wait_ms(500).await;
+            let s = crate::helpers::pixels::grab_screen(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+            )
+            .await?;
+            if let Some(tm) = trash_matcher.find_best_region(&s, &trash_tmpl, trash_bounds) {
+                trash_hit = Some(tm);
+                break;
+            }
+        }
+    }
+
+    let Some(tm) = trash_hit else {
+        let _ = crate::helpers::click::tap(&*bot.emulator, cx, cy).await;
+        return Ok(format!(
+            "CG ActiveSlot | id={} DISABLED | trash_btn NOT FOUND in {:?} within 8s",
+            resolved_id, roi.trash_btn_rect
+        ));
+    };
+
+    let (tx, ty) = tm.center();
+    crate::helpers::click::tap(&*bot.emulator, tx, ty).await?;
+
+    let mut confirmed = false;
+    for _ in 0..9 {
+        crate::helpers::click::wait_ms(350).await;
+        let s = crate::helpers::pixels::grab_screen(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+        )
+        .await?;
+        if crate::screen::detect_screen(&analyzer, &s, &bot.screen_cfg)
+            == crate::screen::ScreenStep::ConfirmAttackWindow
+        {
+            let (ox, oy) = roi.confirm_ok_btn;
+            crate::helpers::click::tap(&*bot.emulator, ox, oy).await?;
+            confirmed = true;
+            break;
+        }
+    }
+
+    if !confirmed {
+        return Ok(format!(
+            "CG ActiveSlot | id={} DISABLED | clicked trash ({},{}) but ConfirmAttackWindow did not appear",
+            resolved_id, tx, ty
+        ));
+    }
+
+    crate::helpers::click::wait_ms(800).await;
+    let after = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let cooldown = crate::clan_games::board::is_cooldown_popup_open(&after, &roi);
+
+    Ok(format!(
+        "CG ActiveSlot | id={} ({}) is_bb={} | DISABLED -> TRASHED (ok={:?}, cooldown_popup={}) | {} | {}ms",
+        resolved_id,
+        stem,
+        is_bb,
+        roi.confirm_ok_btn,
+        cooldown,
+        marker_note,
+        started.elapsed().as_millis()
+    ))
+}
+
+/// Vision Tester: probe bottom-right `Challenge Progress` popup (`NotVisible` / `InProgress` / `Completed`),
+/// save overlay to `Logs/cg_crops/cg_progress_overlay.png`, and optionally tap `New Challenge` to verify
+/// opening `ScreenStep::ClanGamesWindow`.
+pub async fn test_clan_games_challenge_progress(
+    bot: &mut crate::Bot,
+    tap_new_challenge: bool,
+) -> Result<String> {
+    let roi = crate::clan_games::ClanGamesRoiConfig::default();
+    let min_conf = 0.75_f32;
+    let screen = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+
+    let (state, title_best, btn_best) =
+        crate::clan_games::board::inspect_challenge_progress(&screen, &roi, min_conf);
+
+    let dbg_dir = xbemod_common::logs_path("cg_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let mut overlay = screen.clone();
+    let bounds = crate::helpers::image_search::rect_bounds(roi.challenge_progress_rect);
+    draw_rect_bounds(&mut overlay, bounds, (255, 220, 0, 255), 2);
+
+    let title_str = if let Some(ref tm) = title_best {
+        let col = if tm.confidence >= min_conf { (0, 255, 0, 255) } else { (255, 80, 80, 255) };
+        crate::helpers::pixels::draw_rect(&mut overlay, tm.x, tm.y, tm.w, tm.h, col, 2);
+        let (cx, cy) = tm.center();
+        format!("{:.3} @ ({},{})", tm.confidence, cx, cy)
+    } else {
+        "none (missing template?)".to_string()
+    };
+
+    let btn_str = if let Some(ref bm) = btn_best {
+        let col = if bm.confidence >= min_conf { (0, 255, 0, 255) } else { (255, 80, 80, 255) };
+        crate::helpers::pixels::draw_rect(&mut overlay, bm.x, bm.y, bm.w, bm.h, col, 2);
+        let (cx, cy) = bm.center();
+        format!("{:.3} @ ({},{})", bm.confidence, cx, cy)
+    } else {
+        "none (missing template?)".to_string()
+    };
+
+    let _ = overlay.save(dbg_dir.join("cg_progress_overlay.png"));
+
+    let mut report = format!(
+        "Challenge Progress Popup ({}x{}, ROI={:?}, min_conf={:.2})\n\
+         state={:?}\n\
+         title={}\n\
+         new_challenge_btn={}\n\
+         overlay=Logs/cg_crops/cg_progress_overlay.png",
+        screen.width(),
+        screen.height(),
+        roi.challenge_progress_rect,
+        min_conf,
+        state,
+        title_str,
+        btn_str
+    );
+
+    if tap_new_challenge {
+        if let crate::clan_games::board::ChallengeProgressState::Completed {
+            new_btn_center: (cx, cy),
+            ..
+        } = state
+        {
+            let analyzer = xbemod_vision::ColorAnalyzer::new();
+            crate::helpers::click::tap(&*bot.emulator, cx, cy).await?;
+            crate::helpers::click::wait_ms(600).await;
+            let mut waited_ms: u64 = 600;
+            let mut opened = false;
+            let mut last_step = crate::screen::ScreenStep::Unknown;
+            for _ in 0..15 {
+                let s = crate::helpers::pixels::grab_screen(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                )
+                .await?;
+                last_step = crate::screen::detect_screen(&analyzer, &s, &bot.screen_cfg);
+                if last_step == crate::screen::ScreenStep::ClanGamesWindow {
+                    opened = true;
+                    break;
+                }
+                crate::helpers::click::wait_ms(300).await;
+                waited_ms += 300;
+            }
+            report.push_str(&format!(
+                "\ntap_new_challenge=({}, {}) -> opened={} waited={}ms last_step={:?}",
+                cx, cy, opened, waited_ms, last_step
+            ));
+        } else {
+            report.push_str("\ntap_new_challenge skipped (state is not Completed).");
+        }
+    }
+
+    Ok(report)
+}

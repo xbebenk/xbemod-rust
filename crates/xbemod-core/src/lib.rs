@@ -8,6 +8,7 @@ pub mod auto_upgrade;
 pub mod bot;
 pub mod builderbase;
 pub mod capital;
+pub mod clan_games;
 pub mod control;
 pub mod donate;
 pub mod helpers;
@@ -19,6 +20,7 @@ pub mod vision_test;
 
 pub use attack::{AccountLootTotals, AttackReportEntry, SessionLootReport};
 pub use bot::{AccountRuntimeSnapshot, Bot, BotTelemetry, CapitalAccountReport, GameState, RunState};
+pub use clan_games::ClanGamesAccountReport;
 pub use screen::{
     check_main_screen, check_obstacles, check_screen, classify_problem_kind, crop_problem_image, is_obstacle_stuck_xbemod_error,
     detect_screen, dismiss_screen_step, dismiss_screen_step_with_image, inspect_screen,

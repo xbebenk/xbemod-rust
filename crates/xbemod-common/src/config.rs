@@ -713,6 +713,9 @@ pub struct VillageTasksConfig {
     pub clear_obstacles_stone: bool,
     /// Participate in / claim Clan Games when active.
     pub clan_games: bool,
+    /// Detailed Clan Games configuration (challenge whitelist, purge & reward rules).
+    #[serde(default)]
+    pub clan_games_config: crate::clan_games::ClanGamesConfig,
     /// Enable Builder Base routine (switch via boat, collect, clock tower, etc.).
     pub builder_base_enabled: bool,
     /// Collect Builder Gold, Builder Elixir, Gem Mine, and Elixir Cart in Builder Base.
@@ -733,10 +736,15 @@ pub struct VillageTasksConfig {
     pub builder_base_attack: bool,
     /// Only run Builder Base attack when daily Star Bonus is still available.
     pub builder_base_attack_only_star_bonus: bool,
+    /// Maximum number of Builder Base attacks per cycle (1..=10).
+    #[serde(default = "default_bb_attacks_per_cycle")]
+    pub builder_base_attacks_per_cycle: u32,
     /// Minimum interval between Builder Base visits in single-account mode (seconds).
     /// When multi-account switching is active, Builder Base runs once per account cycle.
     pub builder_base_interval_secs: u64,
 }
+
+fn default_bb_attacks_per_cycle() -> u32 { 1 }
 
 impl Default for VillageTasksConfig {
     fn default() -> Self {
@@ -759,6 +767,7 @@ impl Default for VillageTasksConfig {
             clear_obstacles_event: false,
             clear_obstacles_stone: false,
             clan_games: false,
+            clan_games_config: crate::clan_games::ClanGamesConfig::default(),
             builder_base_enabled: false,
             builder_base_collect: true,
             builder_base_upgrade: true,
@@ -769,6 +778,7 @@ impl Default for VillageTasksConfig {
             wallbb_min_elixir: 0,
             builder_base_attack: false,
             builder_base_attack_only_star_bonus: true,
+            builder_base_attacks_per_cycle: default_bb_attacks_per_cycle(),
             builder_base_interval_secs: 1800,
         }
     }

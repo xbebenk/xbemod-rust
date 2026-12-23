@@ -1,0 +1,958 @@
+//! Live Clan Games board scanning, OCR, window navigation, and challenge starting.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+
+use crate::bot::Bot;
+use crate::clan_games::roi::{
+    ClanGamesRoiConfig, CG_CHALLENGE_TEMPLATES_DIR, CG_UI_TEMPLATES_DIR,
+};
+use crate::clan_games::templates::{
+    challenge_id_from_template_stem, parse_cg_remaining_minutes, parse_cg_score_pair,
+    sort_candidates_by_score_desc, CgTileCandidate,
+};
+use crate::helpers::click::{click_drag, tap, wait_ms};
+use crate::helpers::image_search::rect_bounds;
+use crate::helpers::pixels::grab_screen;
+use crate::screen::{detect_screen, ScreenStep};
+
+/// Mask pure-white glyph interiors (`R,G,B >= min_rgb`) onto black for clean OCR segmentation.
+pub fn white_fill_mask(img: &image::RgbaImage, min_rgb: u8) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut out = image::RgbaImage::new(w, h);
+    for (x, y, p) in img.enumerate_pixels() {
+        let v = if p[0] >= min_rgb && p[1] >= min_rgb && p[2] >= min_rgb {
+            255u8
+        } else {
+            0u8
+        };
+        out.put_pixel(x, y, image::Rgba([v, v, v, 255]));
+    }
+    out
+}
+
+/// Return `(mv_id, bb_id)` if `id` belongs to one of the 2 shared MV/BB challenge icon pairs.
+pub fn twin_pair(id: &str) -> Option<(&'static str, &'static str)> {
+    match id {
+        "D-WallWhacker" | "BBD-WallDes" => Some(("D-WallWhacker", "BBD-WallDes")),
+        "D-BBreakdown" | "BBD-BuildingDes" => Some(("D-BBreakdown", "BBD-BuildingDes")),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BoardHit {
+    pub id: String,
+    pub stem: String,
+    pub m: xbemod_vision::Match,
+    pub is_bb: bool,
+    pub is_shared: bool,
+}
+
+impl BoardHit {
+    /// True if this tile could potentially be an enabled MV challenge.
+    pub fn could_be_enabled_mv(&self, cfg: &xbemod_common::clan_games::ClanGamesConfig) -> bool {
+        if let Some((mv_id, _)) = twin_pair(&self.id) {
+            cfg.is_challenge_enabled(mv_id)
+        } else {
+            !self.is_bb && cfg.is_challenge_enabled(&self.id)
+        }
+    }
+
+    /// True if this tile could potentially be an enabled BB challenge.
+    pub fn could_be_enabled_bb(&self, cfg: &xbemod_common::clan_games::ClanGamesConfig) -> bool {
+        if let Some((_, bb_id)) = twin_pair(&self.id) {
+            cfg.is_challenge_enabled(bb_id)
+        } else {
+            self.is_bb && cfg.is_challenge_enabled(&self.id)
+        }
+    }
+}
+
+/// Ensure an OCR symbol font is loaded from `assets/ocr_symbols/<font_name>`.
+pub fn ensure_font_loaded(ocr: &mut xbemod_vision::SymbolOcr, font_name: &str) -> bool {
+    if ocr.fonts.contains_key(font_name) {
+        return true;
+    }
+    let dir = Path::new("assets").join("ocr_symbols").join(font_name);
+    if !xbemod_vision::assets::is_dir(&dir) {
+        return false;
+    }
+    match ocr.load_font(font_name, &dir) {
+        Ok(()) => ocr.fonts.contains_key(font_name),
+        Err(e) => {
+            tracing::warn!("Clan Games: failed loading OCR font {}: {}", font_name, e);
+            false
+        }
+    }
+}
+
+/// Safely crop a rect from `screen`.
+pub fn crop_rect(
+    img: &xbemod_vision::Image,
+    rect: (i32, i32, u32, u32),
+) -> Option<image::RgbaImage> {
+    let (rx, ry, rw, rh) = rect;
+    if rx < 0 || ry < 0 || rw == 0 || rh == 0 {
+        return None;
+    }
+    let (x0, y0) = (rx as u32, ry as u32);
+    if x0 + rw > img.width() || y0 + rh > img.height() {
+        return None;
+    }
+    Some(image::imageops::crop_imm(img, x0, y0, rw, rh).to_image())
+}
+
+/// Open the Clan Games window via the Main Village caravan template.
+pub async fn open_clan_games_window(bot: &mut Bot, roi: &ClanGamesRoiConfig) -> Result<bool> {
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let mut screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
+    if step == ScreenStep::ClanGamesWindow {
+        return Ok(true);
+    }
+    if bot.needs_converge && step == ScreenStep::MainScreen {
+        tracing::info!("Clan Games: converging view before searching caravan...");
+        let _ = crate::village::view::converge_view(bot, 6, 30, 0.9, 1.2, false).await?;
+        bot.needs_converge = false;
+        screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    }
+
+    let caravan_path = Path::new(CG_UI_TEMPLATES_DIR).join("caravan.png");
+    if !caravan_path.exists() {
+        tracing::warn!("Clan Games: missing {}", caravan_path.display());
+        return Ok(false);
+    }
+    let tmpl = xbemod_vision::Template::load(&caravan_path)?;
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.75,
+        ..Default::default()
+    };
+    let bounds = rect_bounds(roi.caravan_rect);
+    let Some(m) = matcher.find_best_region(&screen, &tmpl, bounds) else {
+        tracing::warn!("Clan Games: caravan not found in {:?} (min_conf=0.75)", roi.caravan_rect);
+        return Ok(false);
+    };
+    let (cx, cy) = m.center();
+    tracing::info!(
+        "Clan Games: tapping caravan @ ({},{}) conf={:.3}",
+        cx,
+        cy,
+        m.confidence
+    );
+    tap(&*bot.emulator, cx, cy).await?;
+    wait_ms(1000).await;
+
+    for _ in 0..10 {
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if detect_screen(&analyzer, &s, &bot.screen_cfg) == ScreenStep::ClanGamesWindow {
+            return Ok(true);
+        }
+        wait_ms(300).await;
+    }
+    tracing::warn!("Clan Games: window did not open within 3s");
+    Ok(false)
+}
+
+/// Close the Clan Games window via the calibrated X button.
+pub async fn close_clan_games_window(bot: &mut Bot, roi: &ClanGamesRoiConfig) -> Result<()> {
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let (cx, cy) = roi.close_btn;
+    tap(&*bot.emulator, cx, cy).await?;
+    wait_ms(500).await;
+    let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if detect_screen(&analyzer, &s, &bot.screen_cfg) == ScreenStep::ClanGamesWindow {
+        tap(&*bot.emulator, cx, cy).await?;
+        wait_ms(400).await;
+    }
+    Ok(())
+}
+
+/// Return `true` if the `Challenge Cooldown` popup is currently displayed.
+pub fn is_cooldown_popup_open(img: &xbemod_vision::Image, roi: &ClanGamesRoiConfig) -> bool {
+    let cd_path = Path::new(CG_UI_TEMPLATES_DIR).join("cooldown_title.png");
+    if !cd_path.exists() {
+        return false;
+    }
+    let Ok(cd_tmpl) = xbemod_vision::Template::load(&cd_path) else {
+        return false;
+    };
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.80,
+        ..Default::default()
+    };
+    matcher
+        .find_best_region(img, &cd_tmpl, rect_bounds(roi.cooldown_title_rect))
+        .is_some()
+}
+
+fn match_slot1_pixel(img: &xbemod_vision::Image, spec: (i32, i32, [u8; 3])) -> bool {
+    let (x, y, [er, eg, eb]) = spec;
+    if x < 0 || y < 0 || (x as u32) >= img.width() || (y as u32) >= img.height() {
+        return false;
+    }
+    let p = img.get_pixel(x as u32, y as u32);
+    let tol = 35i16;
+    (p[0] as i16 - er as i16).abs() <= tol
+        && (p[1] as i16 - eg as i16).abs() <= tol
+        && (p[2] as i16 - eb as i16).abs() <= tol
+}
+
+/// Return `true` if slot 1 shows the yellow active-challenge border (`(425, 330) == #EBC841`).
+pub fn is_slot1_active(img: &xbemod_vision::Image, roi: &ClanGamesRoiConfig) -> bool {
+    match_slot1_pixel(img, roi.active_slot1_pixel)
+}
+
+/// Return `true` if slot 1 shows the red failed-challenge border (`(425, 330) == #EB2B26`).
+pub fn is_slot1_failed(img: &xbemod_vision::Image, roi: &ClanGamesRoiConfig) -> bool {
+    match_slot1_pixel(img, roi.failed_slot1_pixel)
+}
+
+/// Outcome of inspecting an already-active challenge on slot 1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveSlotOutcome {
+    Enabled { id: String, is_bb: bool },
+    DisabledKept { id: String, is_bb: bool },
+    Trashed { id: String, cooldown: bool },
+    Unknown,
+}
+
+/// Inspect active slot 1, disambiguate shared MV/BB icons via `multiplayer.png`/`builder.png`,
+/// verify against `enabled_challenges`, and auto-trash if disabled (when `cfg.auto_purge` is on).
+pub async fn handle_active_slot1(
+    bot: &mut Bot,
+    screen: &xbemod_vision::Image,
+    roi: &ClanGamesRoiConfig,
+    cfg: &xbemod_common::clan_games::ClanGamesConfig,
+    png_paths: &[PathBuf],
+) -> Result<ActiveSlotOutcome> {
+    if png_paths.is_empty() {
+        return Ok(ActiveSlotOutcome::Unknown);
+    }
+    let slot_bounds = rect_bounds(roi.active_slot1_rect);
+    let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(screen, slot_bounds) else {
+        return Ok(ActiveSlotOutcome::Unknown);
+    };
+    let tile_matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.80,
+        ..Default::default()
+    };
+
+    let mut best: Option<(String, String, xbemod_vision::Match)> = None;
+    for p in png_paths {
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+        let Ok(tmpl) = xbemod_vision::Template::load(p) else { continue };
+        for m in tile_matcher.find_all_cached(&cache, &tmpl) {
+            let replace = best
+                .as_ref()
+                .map(|(_, _, bm)| m.confidence > bm.confidence)
+                .unwrap_or(true);
+            if replace {
+                let id = challenge_id_from_template_stem(stem).to_string();
+                best = Some((id, stem.to_string(), m));
+            }
+        }
+    }
+
+    let Some((raw_id, _stem, _tile_m)) = best else {
+        return Ok(ActiveSlotOutcome::Unknown);
+    };
+
+    let twin = match raw_id.as_str() {
+        "D-WallWhacker" | "BBD-WallDes" => Some(("D-WallWhacker", "BBD-WallDes")),
+        "D-BBreakdown" | "BBD-BuildingDes" => Some(("D-BBreakdown", "BBD-BuildingDes")),
+        _ => None,
+    };
+
+    let (rx, ry, rw, rh) = roi.active_slot1_rect;
+    let cx = rx + (rw as i32) / 2;
+    let cy = ry + (rh as i32) / 2;
+
+    let trash_path = Path::new(CG_UI_TEMPLATES_DIR).join("trash_btn.png");
+    let trash_bounds = rect_bounds(roi.trash_btn_rect);
+    let trash_matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.75,
+        ..Default::default()
+    };
+
+    let mut popup_open = false;
+    let mut trash_hit: Option<xbemod_vision::Match> = None;
+    let mut resolved_id = raw_id.clone();
+
+    if let Some((mv_id, bb_id)) = twin {
+        if !trash_path.exists() {
+            return Ok(ActiveSlotOutcome::Unknown);
+        }
+        let trash_tmpl = xbemod_vision::Template::load(&trash_path)?;
+        tap(&*bot.emulator, cx, cy).await?;
+        popup_open = true;
+
+        let mut pop_img: Option<xbemod_vision::Image> = None;
+        for _ in 0..16 {
+            wait_ms(500).await;
+            let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if let Some(tm) = trash_matcher.find_best_region(&s, &trash_tmpl, trash_bounds) {
+                pop_img = Some(s);
+                trash_hit = Some(tm);
+                break;
+            }
+        }
+        let Some(pop) = pop_img else {
+            let _ = tap(&*bot.emulator, cx, cy).await;
+            wait_ms(350).await;
+            return Ok(ActiveSlotOutcome::Unknown);
+        };
+
+        let desc_bounds = rect_bounds(roi.desc_village_rect);
+        let desc_matcher = xbemod_vision::TemplateMatcher {
+            scales: vec![1.0],
+            min_confidence: 0.75,
+            ..Default::default()
+        };
+        let has_marker = |name: &str| -> bool {
+            let p = Path::new(CG_UI_TEMPLATES_DIR).join(name);
+            let Ok(t) = xbemod_vision::Template::load(&p) else { return false };
+            desc_matcher.find_best_region(&pop, &t, desc_bounds).is_some()
+        };
+        match (has_marker("multiplayer.png"), has_marker("builder.png")) {
+            (true, false) => resolved_id = mv_id.to_string(),
+            (false, true) => resolved_id = bb_id.to_string(),
+            _ => {
+                let _ = tap(&*bot.emulator, cx, cy).await;
+                wait_ms(350).await;
+                return Ok(ActiveSlotOutcome::Unknown);
+            }
+        }
+    }
+
+    let is_bb = xbemod_common::clan_games::find_cg_challenge(&resolved_id)
+        .map(|d| d.category.is_bb())
+        .unwrap_or(false);
+
+    if cfg.is_challenge_enabled(&resolved_id) {
+        if popup_open {
+            let _ = tap(&*bot.emulator, cx, cy).await;
+            wait_ms(350).await;
+        }
+        return Ok(ActiveSlotOutcome::Enabled {
+            id: resolved_id,
+            is_bb,
+        });
+    }
+
+    if !cfg.auto_purge {
+        if popup_open {
+            let _ = tap(&*bot.emulator, cx, cy).await;
+            wait_ms(350).await;
+        }
+        return Ok(ActiveSlotOutcome::DisabledKept {
+            id: resolved_id,
+            is_bb,
+        });
+    }
+
+    // Disabled active challenge + auto_purge -> Trash via trash_btn -> ConfirmAttackWindow OK
+    if !popup_open {
+        if !trash_path.exists() {
+            return Ok(ActiveSlotOutcome::DisabledKept {
+                id: resolved_id,
+                is_bb,
+            });
+        }
+        let trash_tmpl = xbemod_vision::Template::load(&trash_path)?;
+        tap(&*bot.emulator, cx, cy).await?;
+        for _ in 0..16 {
+            wait_ms(500).await;
+            let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if let Some(tm) = trash_matcher.find_best_region(&s, &trash_tmpl, trash_bounds) {
+                trash_hit = Some(tm);
+                break;
+            }
+        }
+    }
+
+    let Some(tm) = trash_hit else {
+        let _ = tap(&*bot.emulator, cx, cy).await;
+        wait_ms(350).await;
+        return Ok(ActiveSlotOutcome::DisabledKept {
+            id: resolved_id,
+            is_bb,
+        });
+    };
+
+    let (tx, ty) = tm.center();
+    tap(&*bot.emulator, tx, ty).await?;
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let mut confirmed = false;
+    for _ in 0..9 {
+        wait_ms(350).await;
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if detect_screen(&analyzer, &s, &bot.screen_cfg) == ScreenStep::ConfirmAttackWindow {
+            let (ox, oy) = roi.confirm_ok_btn;
+            tap(&*bot.emulator, ox, oy).await?;
+            confirmed = true;
+            break;
+        }
+    }
+    if !confirmed {
+        return Ok(ActiveSlotOutcome::DisabledKept {
+            id: resolved_id,
+            is_bb,
+        });
+    }
+
+    wait_ms(1200).await;
+    let after = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let cooldown = is_cooldown_popup_open(&after, roi);
+    tracing::info!(
+        "Clan Games: trashed disabled active challenge {} (cooldown={})",
+        resolved_id,
+        cooldown
+    );
+    Ok(ActiveSlotOutcome::Trashed {
+        id: resolved_id,
+        cooldown,
+    })
+}
+
+/// Clear a failed (Out of Time) challenge on slot 1 and return the refreshed board screenshot.
+/// Failed challenges clear directly on Trash without a confirmation dialog or cooldown.
+pub async fn clear_failed_slot1(
+    bot: &mut Bot,
+    roi: &ClanGamesRoiConfig,
+) -> Result<Option<xbemod_vision::Image>> {
+    let trash_path = Path::new(CG_UI_TEMPLATES_DIR).join("trash_btn.png");
+    if !trash_path.exists() {
+        tracing::warn!("Clan Games: missing {} for failed slot", trash_path.display());
+        return Ok(None);
+    }
+    let trash_tmpl = xbemod_vision::Template::load(&trash_path)?;
+    let trash_bounds = rect_bounds(roi.trash_btn_rect);
+    let trash_matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.75,
+        ..Default::default()
+    };
+
+    let (rx, ry, rw, rh) = roi.active_slot1_rect;
+    let cx = rx + (rw as i32) / 2;
+    let cy = ry + (rh as i32) / 2;
+    tap(&*bot.emulator, cx, cy).await?;
+    wait_ms(900).await;
+
+    let mut trash_hit = None;
+    for attempt in 0..10 {
+        if attempt > 0 {
+            wait_ms(500).await;
+        }
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if let Some(tm) = trash_matcher.find_best_region(&s, &trash_tmpl, trash_bounds) {
+            trash_hit = Some(tm);
+            break;
+        }
+    }
+    let Some(tm) = trash_hit else {
+        tracing::warn!("Clan Games: trash_btn not found for failed slot 1");
+        let _ = tap(&*bot.emulator, cx, cy).await;
+        wait_ms(350).await;
+        return Ok(None);
+    };
+
+    let (tx, ty) = tm.center();
+    tap(&*bot.emulator, tx, ty).await?;
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    for _ in 0..8 {
+        wait_ms(500).await;
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let st = detect_screen(&analyzer, &s, &bot.screen_cfg);
+        if st == ScreenStep::ConfirmAttackWindow {
+            let (ox, oy) = roi.confirm_ok_btn;
+            tap(&*bot.emulator, ox, oy).await?;
+            wait_ms(800).await;
+            let refreshed = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            return Ok(Some(refreshed));
+        }
+        if st == ScreenStep::ClanGamesWindow && !is_slot1_failed(&s, roi) {
+            tracing::info!("Clan Games: failed challenge cleared -> continuing on refreshed board");
+            return Ok(Some(s));
+        }
+    }
+
+    tracing::warn!("Clan Games: failed slot did not clear cleanly after Trash");
+    Ok(None)
+}
+
+/// Read personal score (`score/limit`) from `roi.score_rect` using `coc-cgscore` on a white-only mask
+/// (strips the yellow progress bar behind digits once score > 0).
+pub fn read_personal_score(
+    bot: &Bot,
+    img: &xbemod_vision::Image,
+    roi: &ClanGamesRoiConfig,
+) -> Option<(u32, u32)> {
+    let crop = crop_rect(img, roi.score_rect)?;
+    let (cw, ch) = crop.dimensions();
+    let mut white_crop = image::RgbaImage::from_pixel(cw, ch, image::Rgba([0, 0, 0, 255]));
+    for (x, y, p) in crop.enumerate_pixels() {
+        let mx = p[0].max(p[1]).max(p[2]);
+        let mn = p[0].min(p[1]).min(p[2]);
+        if p[0] >= 190 && p[1] >= 190 && p[2] >= 190 && mx - mn <= 55 {
+            white_crop.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+        }
+    }
+    let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+    if !ensure_font_loaded(&mut ocr, "coc-cgscore") {
+        return None;
+    }
+    let res = ocr.recognize(&white_crop, "coc-cgscore").ok()?;
+    parse_cg_score_pair(&res.text)
+}
+
+/// Read remaining event time in minutes from `roi.time_remain_rect` using masked `coc-cgremain`.
+pub fn read_event_remaining_minutes(
+    bot: &Bot,
+    img: &xbemod_vision::Image,
+    roi: &ClanGamesRoiConfig,
+) -> Option<u32> {
+    let crop = crop_rect(img, roi.time_remain_rect)?;
+    let masked = white_fill_mask(&crop, 242);
+    let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+    if !ensure_font_loaded(&mut ocr, "coc-cgremain") {
+        return None;
+    }
+    let res = ocr.recognize(&masked, "coc-cgremain").ok()?;
+    parse_cg_remaining_minutes(&res.text)
+}
+
+/// List sorted `.png` template paths under `assets/templates/clan_games/challenges/`.
+pub fn list_challenge_template_paths() -> Vec<PathBuf> {
+    let dir = Path::new(CG_CHALLENGE_TEMPLATES_DIR);
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("png"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Scan a board rect for all matching challenge tiles (preserving horizontal/vertical duplicates).
+pub fn scan_region_hits(
+    img: &xbemod_vision::Image,
+    rect: (i32, i32, u32, u32),
+    png_paths: &[PathBuf],
+) -> Vec<BoardHit> {
+    let bounds = rect_bounds(rect);
+    let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(img, bounds) else {
+        return Vec::new();
+    };
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.80,
+        ..Default::default()
+    };
+
+    let mut hits: Vec<BoardHit> = Vec::new();
+    for path in png_paths {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let id = challenge_id_from_template_stem(stem).to_string();
+        let is_shared = twin_pair(&id).is_some();
+        let is_bb = xbemod_common::clan_games::find_cg_challenge(&id)
+            .map(|d| d.category.is_bb())
+            .unwrap_or(false);
+        let Ok(tmpl) = xbemod_vision::Template::load(path) else {
+            continue;
+        };
+        for m in matcher.find_all_cached(&cache, &tmpl) {
+            let (cx, cy) = m.center();
+            if let Some(existing) = hits.iter_mut().find(|h| {
+                let (ex, ey) = h.m.center();
+                (ex - cx).abs() < 40 && (ey - cy).abs() < 40
+            }) {
+                if m.confidence > existing.m.confidence {
+                    existing.id = id.clone();
+                    existing.stem = stem.to_string();
+                    existing.m = m;
+                    existing.is_bb = is_bb;
+                    existing.is_shared = is_shared;
+                }
+            } else {
+                hits.push(BoardHit {
+                    id: id.clone(),
+                    stem: stem.to_string(),
+                    m,
+                    is_bb,
+                    is_shared,
+                });
+            }
+        }
+    }
+
+    hits.sort_by(|a, b| {
+        let (ax, ay) = a.m.center();
+        let (bx, by) = b.m.center();
+        ay.cmp(&by).then_with(|| ax.cmp(&bx))
+    });
+    hits
+}
+
+/// Find `start_btn.png` inside `roi.start_btn_rect`.
+pub fn find_start_btn(
+    img: &xbemod_vision::Image,
+    roi: &ClanGamesRoiConfig,
+) -> Option<xbemod_vision::Match> {
+    let start_path = Path::new(CG_UI_TEMPLATES_DIR).join("start_btn.png");
+    let start_tmpl = xbemod_vision::Template::load(&start_path).ok()?;
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.75,
+        ..Default::default()
+    };
+    matcher.find_best_region(img, &start_tmpl, rect_bounds(roi.start_btn_rect))
+}
+
+/// Scroll the challenge board down to reveal row 3.
+pub async fn scroll_to_row3(bot: &mut Bot, roi: &ClanGamesRoiConfig) -> Result<xbemod_vision::Image> {
+    let (sx, sy, ex, ey) = roi.board_scroll_drag;
+    click_drag(bot, sx, sy, ex, ey, 500).await;
+    wait_ms(800).await;
+    grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await
+}
+
+/// Scroll the challenge board back up to rows 1-2.
+pub async fn scroll_back_to_top(bot: &mut Bot, roi: &ClanGamesRoiConfig) -> Result<xbemod_vision::Image> {
+    let (sx, sy, ex, ey) = roi.board_scroll_drag;
+    click_drag(bot, ex, ey, sx, sy, 500).await;
+    wait_ms(800).await;
+    grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await
+}
+
+fn resolve_popup_village(
+    pop: &xbemod_vision::Image,
+    sx: i32,
+    sy: i32,
+    roi: &ClanGamesRoiConfig,
+) -> Option<bool> {
+    let (ddx, ddy, dw, dh) = roi.start_desc_offset;
+    let desc_bounds = rect_bounds((sx + ddx, sy + ddy, dw, dh));
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.75,
+        ..Default::default()
+    };
+    let check = |name: &str| -> Option<f32> {
+        let p = Path::new(CG_UI_TEMPLATES_DIR).join(name);
+        let t = xbemod_vision::Template::load(&p).ok()?;
+        matcher.find_best_region(pop, &t, desc_bounds).map(|m| m.confidence)
+    };
+    match (check("multiplayer.png"), check("builder.png")) {
+        (Some(_), None) => Some(false),
+        (None, Some(_)) => Some(true),
+        (Some(mc), Some(bc)) => Some(bc > mc),
+        (None, None) => None,
+    }
+}
+
+/// Probe `hits` (OCR points + resolve shared MV/BB via `multiplayer.png`/`builder.png`),
+/// returning only confirmed enabled candidates.
+/// If `fast_start_if_single_matches_bb` is `Some(want_bb)` and there is only 1 hit that matches
+/// `want_bb` and is enabled, it clicks Start immediately without closing the popup first.
+pub async fn probe_candidates(
+    bot: &mut Bot,
+    hits: &[BoardHit],
+    roi: &ClanGamesRoiConfig,
+    cfg: &xbemod_common::clan_games::ClanGamesConfig,
+    fast_start_if_single_matches_bb: Option<bool>,
+) -> Result<(Vec<CgTileCandidate>, Option<CgTileCandidate>)> {
+    if hits.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+
+    let mut candidates: Vec<CgTileCandidate> = Vec::new();
+    let single = hits.len() == 1;
+
+    for h in hits {
+        let (cx, cy) = h.m.center();
+        tap(&*bot.emulator, cx, cy).await?;
+        wait_ms(900).await;
+        let pop = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let Some(sm) = find_start_btn(&pop, roi) else {
+            let _ = tap(&*bot.emulator, cx, cy).await;
+            wait_ms(350).await;
+            continue;
+        };
+        let (sx, sy) = sm.center();
+
+        let (resolved_id, resolved_bb) = if let Some((mv_id, bb_id)) = twin_pair(&h.id) {
+            match resolve_popup_village(&pop, sx, sy, roi) {
+                Some(false) => (mv_id.to_string(), false),
+                Some(true) => (bb_id.to_string(), true),
+                None => {
+                    tracing::warn!("Clan Games: shared {} MV/BB marker unknown, skipping", h.id);
+                    let _ = tap(&*bot.emulator, cx, cy).await;
+                    wait_ms(350).await;
+                    continue;
+                }
+            }
+        } else {
+            (h.id.clone(), h.is_bb)
+        };
+
+        if !cfg.is_challenge_enabled(&resolved_id) {
+            tracing::debug!("Clan Games: resolved {} is disabled in settings, skipping", resolved_id);
+            let _ = tap(&*bot.emulator, cx, cy).await;
+            wait_ms(350).await;
+            continue;
+        }
+
+        let Some(score) = read_popup_points(bot, &pop, sx, sy, roi) else {
+            tracing::warn!("Clan Games: point OCR failed for {}, skipping", resolved_id);
+            let _ = tap(&*bot.emulator, cx, cy).await;
+            wait_ms(350).await;
+            continue;
+        };
+
+        let cand = CgTileCandidate {
+            id: resolved_id,
+            template_stem: h.stem.clone(),
+            x: cx,
+            y: cy,
+            score,
+            is_bb: resolved_bb,
+        };
+
+        if single && fast_start_if_single_matches_bb == Some(cand.is_bb) {
+            tap(&*bot.emulator, sx, sy).await?;
+            tracing::info!(
+                "Clan Games: started {} ({} pts, is_bb={}) @ ({},{})",
+                cand.id,
+                cand.score,
+                cand.is_bb,
+                cand.x,
+                cand.y
+            );
+            return Ok((vec![cand.clone()], Some(cand)));
+        }
+
+        candidates.push(cand);
+        tap(&*bot.emulator, cx, cy).await?;
+        wait_ms(350).await;
+    }
+
+    Ok((candidates, None))
+}
+
+/// Open and click Start on the highest-scoring candidate from `candidates`.
+pub async fn start_best_candidate(
+    bot: &mut Bot,
+    candidates: &mut [CgTileCandidate],
+    roi: &ClanGamesRoiConfig,
+) -> Result<Option<CgTileCandidate>> {
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    sort_candidates_by_score_desc(candidates);
+    let best = candidates[0].clone();
+
+    tap(&*bot.emulator, best.x, best.y).await?;
+    wait_ms(900).await;
+    let pop = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let Some(sm) = find_start_btn(&pop, roi) else {
+        tracing::warn!("Clan Games: start_btn disappeared for {}", best.id);
+        let _ = tap(&*bot.emulator, best.x, best.y).await;
+        return Ok(None);
+    };
+    let (sx, sy) = sm.center();
+    tap(&*bot.emulator, sx, sy).await?;
+    tracing::info!(
+        "Clan Games: started best {} ({} pts, is_bb={}) @ ({},{})",
+        best.id,
+        best.score,
+        best.is_bb,
+        best.x,
+        best.y
+    );
+    Ok(Some(best))
+}
+
+fn read_popup_points(
+    bot: &Bot,
+    pop: &xbemod_vision::Image,
+    sx: i32,
+    sy: i32,
+    roi: &ClanGamesRoiConfig,
+) -> Option<u32> {
+    let (pdx, pdy, pw, ph) = roi.start_point_offset;
+    let crop = crop_rect(pop, (sx + pdx, sy + pdy, pw, ph))?;
+    let masked = white_fill_mask(&crop, 242);
+    let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+    if !ensure_font_loaded(&mut ocr, "coc-cgpoint") {
+        return None;
+    }
+    let res = ocr.recognize(&masked, "coc-cgpoint").ok()?;
+    let digits: String = res.text.chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok()
+}
+
+/// State of the bottom-right `Challenge Progress` popup on Home / Builder Base.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChallengeProgressState {
+    NotVisible,
+    InProgress {
+        title_conf: f32,
+        title_center: (i32, i32),
+    },
+    Completed {
+        new_btn_conf: f32,
+        new_btn_center: (i32, i32),
+        title_conf: Option<f32>,
+    },
+}
+
+/// Inspect the bottom-right `Challenge Progress` popup on an already captured frame.
+/// Returns `(state, best_title_match, best_new_btn_match)` using raw best scores so
+/// Vision Tester can display confidences even below `min_confidence`.
+pub fn inspect_challenge_progress(
+    screen: &xbemod_vision::Image,
+    roi: &ClanGamesRoiConfig,
+    min_confidence: f32,
+) -> (
+    ChallengeProgressState,
+    Option<xbemod_vision::Match>,
+    Option<xbemod_vision::Match>,
+) {
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.0,
+        ..Default::default()
+    };
+    let bounds = rect_bounds(roi.challenge_progress_rect);
+
+    let title_path = Path::new(CG_UI_TEMPLATES_DIR).join("challenge_progress_title.png");
+    let btn_path = Path::new(CG_UI_TEMPLATES_DIR).join("new_challenge_btn.png");
+
+    let title_best = if title_path.exists() {
+        xbemod_vision::Template::load(&title_path)
+            .ok()
+            .and_then(|t| matcher.find_best_region(screen, &t, bounds))
+    } else {
+        tracing::warn!("Clan Games: missing {}", title_path.display());
+        None
+    };
+
+    let btn_best = if btn_path.exists() {
+        xbemod_vision::Template::load(&btn_path)
+            .ok()
+            .and_then(|t| matcher.find_best_region(screen, &t, bounds))
+    } else {
+        tracing::warn!("Clan Games: missing {}", btn_path.display());
+        None
+    };
+
+    let btn_hit = btn_best.as_ref().filter(|m| m.confidence >= min_confidence);
+    let title_hit = title_best.as_ref().filter(|m| m.confidence >= min_confidence);
+
+    let state = if let Some(bm) = btn_hit {
+        ChallengeProgressState::Completed {
+            new_btn_conf: bm.confidence,
+            new_btn_center: bm.center(),
+            title_conf: title_best.as_ref().map(|m| m.confidence),
+        }
+    } else if let Some(tm) = title_hit {
+        ChallengeProgressState::InProgress {
+            title_conf: tm.confidence,
+            title_center: tm.center(),
+        }
+    } else {
+        ChallengeProgressState::NotVisible
+    };
+
+    (state, title_best, btn_best)
+}
+
+/// Poll the bottom-right `Challenge Progress` popup up to `max_wait_ms`, returning
+/// immediately once `InProgress` or `Completed` is detected (stops cleanly on abort).
+pub async fn poll_challenge_progress(
+    bot: &mut Bot,
+    roi: &ClanGamesRoiConfig,
+    min_confidence: f32,
+    max_wait_ms: u64,
+) -> Result<ChallengeProgressState> {
+    let step_ms: u64 = 400;
+    let mut waited_ms: u64 = 0;
+    loop {
+        if bot.check_abort().is_some() {
+            return Ok(ChallengeProgressState::NotVisible);
+        }
+        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let (state, _, _) = inspect_challenge_progress(&screen, roi, min_confidence);
+        if state != ChallengeProgressState::NotVisible {
+            tracing::debug!(
+                "Clan Games: Challenge Progress settled after {}ms -> {:?}",
+                waited_ms,
+                state
+            );
+            return Ok(state);
+        }
+        if waited_ms >= max_wait_ms {
+            return Ok(ChallengeProgressState::NotVisible);
+        }
+        wait_ms(step_ms).await;
+        waited_ms = waited_ms.saturating_add(step_ms);
+    }
+}
+
+/// Tap the green `New Challenge` button on the `Challenge Progress` popup and wait
+/// for `ScreenStep::ClanGamesWindow` (skips caravan lookup).
+pub async fn open_clan_games_via_new_challenge(
+    bot: &mut Bot,
+    tap_xy: (i32, i32),
+    _roi: &ClanGamesRoiConfig,
+) -> Result<bool> {
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let (cx, cy) = tap_xy;
+    tap(&*bot.emulator, cx, cy).await?;
+    wait_ms(600).await;
+    let mut waited_ms: u64 = 600;
+    for _ in 0..15 {
+        if bot.check_abort().is_some() {
+            return Ok(false);
+        }
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if detect_screen(&analyzer, &s, &bot.screen_cfg) == ScreenStep::ClanGamesWindow {
+            tracing::info!(
+                "Clan Games: New Challenge @ ({},{}) opened ClanGamesWindow in {}ms",
+                cx,
+                cy,
+                waited_ms
+            );
+            return Ok(true);
+        }
+        wait_ms(300).await;
+        waited_ms = waited_ms.saturating_add(300);
+    }
+    tracing::warn!(
+        "Clan Games: New Challenge @ ({},{}) did not open ClanGamesWindow within {}ms",
+        cx,
+        cy,
+        waited_ms
+    );
+    Ok(false)
+}
