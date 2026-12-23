@@ -511,6 +511,7 @@ pub fn read_personal_score(
         return None;
     }
     let res = ocr.recognize(&white_crop, "coc-cgscore").ok()?;
+    dump_unknown_cg_glyphs("coc-cgscore", &res.text, &crop, &white_crop);
     parse_cg_score_pair(&res.text)
 }
 
@@ -527,6 +528,7 @@ pub fn read_event_remaining_minutes(
         return None;
     }
     let res = ocr.recognize(&masked, "coc-cgremain").ok()?;
+    dump_unknown_cg_glyphs("coc-cgremain", &res.text, &crop, &masked);
     parse_cg_remaining_minutes(&res.text)
 }
 
@@ -807,6 +809,7 @@ fn read_popup_points(
         return None;
     }
     let res = ocr.recognize(&masked, "coc-cgpoint").ok()?;
+    dump_unknown_cg_glyphs("coc-cgpoint", &res.text, &crop, &masked);
     let digits: String = res.text.chars().filter(|c| c.is_ascii_digit()).collect();
     digits.parse::<u32>().ok()
 }
@@ -955,4 +958,73 @@ pub async fn open_clan_games_via_new_challenge(
         waited_ms
     );
     Ok(false)
+}
+
+fn fnv1a_rgba(img: &image::RgbaImage) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in img.as_raw() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Dump unknown (`?`) Clan Games OCR crops & tight-cropped white-on-black glyphs to
+/// `Logs/cg_crops/unknown_glyphs/<font_name>/`, deduplicated by FNV-1a pixel hash.
+fn dump_unknown_cg_glyphs(
+    font_name: &str,
+    ocr_text: &str,
+    raw_crop: &image::RgbaImage,
+    masked_crop: &image::RgbaImage,
+) {
+    if !ocr_text.contains('?') {
+        return;
+    }
+    let dir = xbemod_common::logs_path("cg_crops")
+        .join("unknown_glyphs")
+        .join(font_name);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+
+    let ctx_hash = fnv1a_rgba(masked_crop);
+    let raw_path = dir.join(format!("ctx_{:016x}_raw.png", ctx_hash));
+    let mask_path = dir.join(format!("ctx_{:016x}_mask.png", ctx_hash));
+    let mut saved_ctx = false;
+    if !raw_path.exists() {
+        let _ = raw_crop.save(&raw_path);
+        saved_ctx = true;
+    }
+    if !mask_path.exists() {
+        let _ = masked_crop.save(&mask_path);
+        saved_ctx = true;
+    }
+
+    let boxes = crate::village::clan_capital::segment_glyph_boxes(masked_crop);
+    let chars: Vec<char> = ocr_text.chars().collect();
+    let aligned = chars.len() == boxes.len();
+    let mut new_glyphs = 0usize;
+
+    for (idx, &(gx, gy, gw, gh)) in boxes.iter().enumerate() {
+        if aligned && chars[idx] != '?' {
+            continue;
+        }
+        let g = image::imageops::crop_imm(masked_crop, gx, gy, gw, gh).to_image();
+        let gh_hash = fnv1a_rgba(&g);
+        let g_path = dir.join(format!("g_{:016x}.png", gh_hash));
+        if !g_path.exists() && g.save(&g_path).is_ok() {
+            new_glyphs += 1;
+        }
+    }
+
+    if saved_ctx || new_glyphs > 0 {
+        tracing::info!(
+            "Clan Games OCR [{}]: unknown '?' in \"{}\" -> saved {} new glyph(s) (aligned={}) to {}",
+            font_name,
+            ocr_text,
+            new_glyphs,
+            aligned,
+            dir.display()
+        );
+    }
 }

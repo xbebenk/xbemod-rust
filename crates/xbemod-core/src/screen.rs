@@ -112,6 +112,8 @@ pub struct CoCScreenConfig {
     pub problem_pie: [PixelPoint; 2],
     /// Rect/coord of the "Okay" button on the problem popup (fallback tap target).
     pub problem_ok: Rect,
+    /// Rate / Review popup 'Never' button.
+    pub problem_rate_review_never: Rect,
     /// Crop rect `(x, y, w, h)` inside the Problem popup used to classify [`ProblemKind`]
     /// against `assets/templates/problem/*.png`. `(0, 0, 0, 0)` = uncalibrated (`Unknown`).
     pub problem_crop_rect: Rect,
@@ -239,6 +241,8 @@ pub struct CoCScreenConfig {
     pub welcomback_reward: [PixelPoint; 2],
     /// Rect of the close button on Welcome Back Reward popup.
     pub welcomback_reward_close: Rect,
+    /// Search area for `welcomback_reward_claim.png` Claim buttons.
+    pub welcomback_reward_claim_rect: Rect,
     /// Builder Base Layout Editor / Village Edit Mode popup (`X` at top-right).
     pub village_edit_mode_bb: [PixelPoint; 2],
     /// Rect to close the Builder Base Village Edit Mode screen.
@@ -394,6 +398,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(750, 305, 0x42, 0x42, 0x42), // check gray (Android 9 Pie)
             ],
             problem_ok: (355, 430, 0, 0),
+            problem_rate_review_never: (695, 430, 0, 0),
             problem_crop_rect: (325, 310, 380, 75), // (x, y, w, h) area teks/judul popup Problem
 
             problem_another_device_wait_secs: 300,
@@ -538,6 +543,7 @@ impl Default for CoCScreenConfig {
                 PixelPoint::rgb(970, 575, 0x69, 0x34, 0x00),
             ],
             welcomback_reward_close: (935, 120, 40, 40),
+            welcomback_reward_claim_rect: (100, 280, 830, 300),
             village_edit_mode_bb: [
                 PixelPoint::rgb(20, 25, 0x72, 0x71, 0xCE),   // top-left purple header (BB Layout Editor)
                 PixelPoint::rgb(1030, 10, 0x74, 0x73, 0xD3), // top-right purple header (BB Layout Editor)
@@ -1176,6 +1182,8 @@ pub enum ProblemKind {
     OutOfSync,
     /// Generic reloadable popup (`reload*.png` / `try_again*.png` / `dismiss*.png`).
     Dismissible,
+    /// Rate / Review prompt (`review*.png` / `rate_review*.png`) — tap Never (695, 430).
+    RateReview,
     /// Unrecognized popup — save debug crop and tap `problem_ok` (not Update/AnotherDevice).
     Unknown,
 }
@@ -1214,6 +1222,8 @@ pub fn problem_kind_from_template_name(stem: &str) -> Option<ProblemKind> {
         Some(ProblemKind::ConnectionLost)
     } else if s.starts_with("out_of_sync") || s.starts_with("outofsync") {
         Some(ProblemKind::OutOfSync)
+    } else if s.starts_with("review") || s.starts_with("rate_review") {
+        Some(ProblemKind::RateReview)
     } else if s.starts_with("reload") || s.starts_with("try_again") || s.starts_with("dismiss") {
         Some(ProblemKind::Dismissible)
     } else {
@@ -1422,6 +1432,24 @@ async fn handle_problem_popup(
                 cls.confidence
             );
             if tap_if_calibrated(emulator, "Problem popup (reconnect)", cfg.problem_ok).await? {
+                Ok(ProblemAction::Tapped)
+            } else {
+                Ok(ProblemAction::Idle)
+            }
+        }
+        ProblemKind::RateReview => {
+            tracing::warn!(
+                "Problem popup: RateReview (tmpl={:?}, conf={:.2}); tap Never...",
+                cls.matched_template,
+                cls.confidence
+            );
+            if tap_if_calibrated(
+                emulator,
+                "Problem popup (RateReview Never)",
+                cfg.problem_rate_review_never,
+            )
+            .await?
+            {
                 Ok(ProblemAction::Tapped)
             } else {
                 Ok(ProblemAction::Idle)
@@ -2673,6 +2701,45 @@ pub fn is_raid_weekend_result(
     stage_match(analyzer, img, cfg, &cfg.raid_weekend_result, "raid_weekend_result")
 }
 
+const WELCOMBACK_REWARD_CLAIM_TMPL: &str = "assets/templates/screens/welcomback_reward_claim.png";
+
+/// Detect all visible `Claim` buttons on the Welcome Back Reward popup, deduplicated (<40px) left-to-right.
+fn find_welcomback_claim_buttons(img: &Image, roi: Rect) -> Vec<xbemod_vision::Match> {
+    let Ok(tmpl) = xbemod_vision::Template::load(Path::new(WELCOMBACK_REWARD_CLAIM_TMPL)) else {
+        tracing::warn!("Welcome Back Reward: missing template {}", WELCOMBACK_REWARD_CLAIM_TMPL);
+        return Vec::new();
+    };
+    let bounds = crate::helpers::image_search::rect_bounds(roi);
+    let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(img, bounds) else {
+        return Vec::new();
+    };
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.78,
+        ..Default::default()
+    };
+    let mut hits: Vec<xbemod_vision::Match> = Vec::new();
+    for m in matcher.find_all_cached(&cache, &tmpl) {
+        let (cx, cy) = m.center();
+        if let Some(existing) = hits.iter_mut().find(|h| {
+            let (ex, ey) = h.center();
+            (ex - cx).abs() < 40 && (ey - cy).abs() < 40
+        }) {
+            if m.confidence > existing.confidence {
+                *existing = m;
+            }
+        } else {
+            hits.push(m);
+        }
+    }
+    hits.sort_by(|a, b| {
+        let (ax, ay) = a.center();
+        let (bx, by) = b.center();
+        ax.cmp(&bx).then_with(|| ay.cmp(&by))
+    });
+    hits
+}
+
 /// Welcome Back Reward popup.
 pub fn is_welcomback_reward(
     analyzer: &ColorAnalyzer,
@@ -3150,6 +3217,29 @@ pub async fn dismiss_screen_step_with_image(
             tap_if_calibrated(emulator, "Raid Weekend Result popup", cfg.raid_weekend_result_ok).await
         }
         ScreenStep::WelcombackReward => {
+            if let Some(frame) = img {
+                let claims = find_welcomback_claim_buttons(frame, cfg.welcomback_reward_claim_rect);
+                if !claims.is_empty() {
+                    tracing::info!(
+                        "Welcome Back Reward popup: found {} Claim button(s) in {:?} -> claiming all before close",
+                        claims.len(),
+                        cfg.welcomback_reward_claim_rect
+                    );
+                    for (idx, m) in claims.iter().enumerate() {
+                        tracing::info!(
+                            "Welcome Back Reward: tapping Claim {}/{} @ ({},{}) conf={:.3}",
+                            idx + 1,
+                            claims.len(),
+                            m.center().0,
+                            m.center().1,
+                            m.confidence
+                        );
+                        let _ = tap_if_calibrated(emulator, "Welcome Back Reward Claim", (m.x, m.y, m.w, m.h)).await?;
+                        crate::control::sleep_control(Duration::from_millis(350)).await?;
+                    }
+                    crate::control::sleep_control(Duration::from_millis(500)).await?;
+                }
+            }
             tap_if_calibrated(emulator, "Welcome Back Reward popup", cfg.welcomback_reward_close).await
         }
         ScreenStep::VillageEditModeBb => {
@@ -4300,6 +4390,7 @@ mod tests {
             ScreenStep::Unknown
         );
         assert_eq!(cfg.welcomback_reward_close, (935, 120, 40, 40));
+        assert_eq!(cfg.welcomback_reward_claim_rect, (100, 280, 830, 300));
     }
 
     #[test]
@@ -4346,6 +4437,8 @@ mod tests {
         assert_eq!(problem_kind_from_template_name("connection_lost"), Some(ProblemKind::ConnectionLost));
         assert_eq!(problem_kind_from_template_name("out_of_sync"), Some(ProblemKind::OutOfSync));
         assert_eq!(problem_kind_from_template_name("reload"), Some(ProblemKind::Dismissible));
+        assert_eq!(problem_kind_from_template_name("review"), Some(ProblemKind::RateReview));
+        assert_eq!(problem_kind_from_template_name("rate_review"), Some(ProblemKind::RateReview));
         assert_eq!(problem_kind_from_template_name("random_other"), None);
     }
 

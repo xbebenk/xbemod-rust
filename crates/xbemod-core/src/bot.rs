@@ -181,6 +181,7 @@ pub struct Bot {
     pub cg_mv_missed_progress_count: u8,
     pub cg_bb_missed_progress_count: u8,
     pub cg_purged_this_visit: bool,
+    pub force_zoomout_on_converge: bool,
     pub cg_current_event: Option<String>,
     pub cg_force_switch_requested: bool,
     pub cg_reward_claimed: bool,
@@ -429,6 +430,7 @@ impl Bot {
             cg_mv_missed_progress_count: 0,
             cg_bb_missed_progress_count: 0,
             cg_purged_this_visit: false,
+            force_zoomout_on_converge: false,
             cg_current_event: None,
             cg_force_switch_requested: false,
             cg_reward_claimed: false,
@@ -1784,6 +1786,7 @@ impl Bot {
         self.cg_mv_missed_progress_count = 0;
         self.cg_bb_missed_progress_count = 0;
         self.cg_purged_this_visit = false;
+        self.force_zoomout_on_converge = false;
         self.cg_current_event = next_state.cg_current_event;
         self.cg_force_switch_requested = next_state.cg_force_switch_requested;
         self.cg_reward_claimed = next_state.cg_reward_claimed;

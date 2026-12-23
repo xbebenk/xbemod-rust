@@ -565,6 +565,7 @@ pub async fn run_builderbase_routine(bot: &mut Bot) -> Result<()> {
     }
 
     bot.needs_converge = true;
+    bot.force_zoomout_on_converge = true;
     bot.village_diamond = None;
     bot.last_builder_base = Some(Instant::now());
     tracing::info!("=== Builder Base Routine END ===");

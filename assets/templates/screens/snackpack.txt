@@ -1,6 +1,0 @@
-Stage Key   : snackpack
-Target PNG  : assets/templates/screens/snackpack.png
-Scan ROI    : (835, 385, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (865,415) putih knife, (528,248) coklat
-Instruksi   : Potong ~30x30 ikon/ujung pisau putih di layar Snack Pack.
-              Simpan crop (~30x30 px) sebagai snackpack.png di folder ini, lalu HAPUS file .txt ini.

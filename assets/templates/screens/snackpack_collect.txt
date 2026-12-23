@@ -1,6 +1,0 @@
-Stage Key   : snackpack_collect
-Target PNG  : assets/templates/screens/snackpack_collect.png
-Scan ROI    : (490, 580, 60, 60)   (x, y, w, h di resolusi 1080x760)
-Pixel Anchor: (600,266) biru info, (520,610) tombol hijau
-Instruksi   : Potong ~30x30 tengah tombol hijau Collect pada Snack Pack.
-              Simpan crop (~30x30 px) sebagai snackpack_collect.png di folder ini, lalu HAPUS file .txt ini.

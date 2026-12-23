@@ -137,7 +137,7 @@ impl Default for BuilderBaseRoiConfig {
     fn default() -> Self {
         Self {
             main_boat_search_rect: (60, 475, 270, 190),
-            builder_boat_search_rect: (560, 0, 320, 220),
+            builder_boat_search_rect: (560, 0, 320, 330),
             elixir_cart_search_rect: (550, 10, 260, 190),
             elixir_cart_collect_rect: (750, 600, 130, 50),
             modal_click_away_rect: (320, 20, 350, 10),

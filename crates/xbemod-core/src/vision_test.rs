@@ -1780,9 +1780,14 @@ pub async fn test_builderbase_switch_roundtrip(bot: &mut crate::Bot) -> Result<S
             ));
         }
 
+        bot.force_zoomout_on_converge = true;
+        let tc = std::time::Instant::now();
+        let cv = crate::village::view::converge_view(bot, 6, 30, 0.9, 1.2, false).await?;
+        bot.needs_converge = false;
+        let conv_ms = tc.elapsed().as_millis();
         Ok(format!(
-            "Switch Roundtrip OK | Normal->Builder={}ms | Builder->Normal={}ms",
-            bb_ms, main_ms
+            "Switch Roundtrip OK | Normal->Builder={}ms | Builder->Normal={}ms | Converge={}ms ok={} scenery={} zoom={:.3}",
+            bb_ms, main_ms, conv_ms, cv.success, cv.scenery, cv.zoom
         ))
     };
 
@@ -2643,9 +2648,13 @@ pub async fn test_capital_switch_roundtrip(bot: &mut crate::Bot) -> Result<Strin
             ));
         }
 
+        let tc = std::time::Instant::now();
+        let cv = crate::village::view::converge_view(bot, 6, 30, 0.9, 1.2, false).await?;
+        bot.needs_converge = false;
+        let conv_ms = tc.elapsed().as_millis();
         Ok(format!(
-            "Capital Roundtrip OK | Normal->Capital={}ms | Capital->Normal={}ms",
-            cap_ms, main_ms
+            "Capital Roundtrip OK | Normal->Capital={}ms | Capital->Normal={}ms | Converge={}ms ok={} scenery={} zoom={:.3}",
+            cap_ms, main_ms, conv_ms, cv.success, cv.scenery, cv.zoom
         ))
     };
 

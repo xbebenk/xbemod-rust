@@ -587,6 +587,7 @@ pub async fn switch_to_normal_village(bot: &mut Bot, timeout: Duration) -> Resul
                 MAX_RETURN_ATTEMPTS
             );
             bot.needs_converge = true;
+bot.force_zoomout_on_converge = true;
             bot.village_diamond = None;
             return Ok(true);
         }

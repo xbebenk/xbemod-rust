@@ -67,6 +67,12 @@ pub async fn converge_view(
 
             let step = detect_screen(&analyzer, &img, &bot.screen_cfg);
             if step == ScreenStep::MainScreen {
+                if !dry_run && bot.force_zoomout_on_converge {
+                    bot.force_zoomout_on_converge = false;
+                    tracing::info!("converge_view: force zoom-out (Coarse) before checking stone/tree");
+                    run_zoomout(bot, ZoomPreset::Coarse).await;
+                    continue;
+                }
                 break img;
             }
 

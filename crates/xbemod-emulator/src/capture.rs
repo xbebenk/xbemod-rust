@@ -1,4 +1,4 @@
-﻿//! ADB-based screen capture backends.
+//! ADB-based screen capture backends.
 
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -52,10 +52,13 @@ impl AdbMemoryCapture {
             cmd.arg("-p");
         }
 
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| XbeModError::Capture(format!("adb exec-out screencap failed: {}", e)))?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            cmd.output(),
+        )
+        .await
+        .map_err(|_| XbeModError::Capture("adb exec-out screencap timed out after 15s".into()))?
+        .map_err(|e| XbeModError::Capture(format!("adb exec-out screencap failed: {}", e)))?;
 
         if !output.status.success() {
             return Err(XbeModError::Capture(format!(
@@ -174,15 +177,19 @@ impl AdbCapture {
 #[async_trait]
 impl ScreenCapture for AdbCapture {
     async fn capture(&mut self, _region: Option<Rect>) -> Result<ImageBuf> {
-        let output = crate::adb_command(&self.adb_path)
-            .arg("-s")
+        let mut cmd = crate::adb_command(&self.adb_path);
+        cmd.arg("-s")
             .arg(&self.serial)
             .arg("exec-out")
             .arg("screencap")
-            .arg("-p")
-            .output()
-            .await
-            .map_err(|e| XbeModError::Capture(format!("adb screencap failed: {}", e)))?;
+            .arg("-p");
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            cmd.output(),
+        )
+        .await
+        .map_err(|_| XbeModError::Capture("adb screencap timed out after 15s".into()))?
+        .map_err(|e| XbeModError::Capture(format!("adb screencap failed: {}", e)))?;
 
         if !output.status.success() {
             return Err(XbeModError::Capture(format!(

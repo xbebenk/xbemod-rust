@@ -1061,13 +1061,71 @@ pub async fn run_builder_base_attack(
 
         let stars = detect_bb_stars(&img, roi);
         max_stars = max_stars.max(stars);
-        if max_stars >= 2 {
+        if !bot.cg_active_bb_challenge && max_stars >= 2 {
             tracing::info!(
                 "BB Attack: {} Stars tercapai (>= 2) dalam {}s -> Surrender!",
                 max_stars,
                 started.elapsed().as_secs()
             );
             surrender_and_return_home_bb(bot, roi).await?;
+            break;
+        }
+        if bot.cg_active_bb_challenge && max_stars >= 3 {
+            tracing::info!(
+                "BB Attack [CG]: 3 Stars (Stage 1 100%) dalam {}s -> tunggu animasi Stage 2 (~15s), deploy 1 troop/hero, lalu Surrender!",
+                started.elapsed().as_secs()
+            );
+            sleep_control(Duration::from_secs(15)).await?;
+            let mut stage2_img: Option<xbemod_vision::Image> = None;
+            let mut exited_battle = false;
+            for _ in 0..16 {
+                check_control().await?;
+                let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                if check_main_screen(&analyzer, &s, &cfg).is_some() {
+                    exited_battle = true;
+                    break;
+                }
+                if crate::screen::is_return_home_bb(&analyzer, &s, &cfg) {
+                    surrender_and_return_home_bb(bot, roi).await?;
+                    exited_battle = true;
+                    break;
+                }
+                if is_bb_end_battle_visible(&s, roi) || is_bb_scout_timer_visible(&s) {
+                    stage2_img = Some(s);
+                    break;
+                }
+                sleep_control(Duration::from_millis(500)).await?;
+            }
+            if !exited_battle {
+                if let Some(ref s2) = stage2_img {
+                    let pick = slots
+                        .iter()
+                        .filter(|sl| bb_patch_is_colorful(s2, sl.tap_x, sl.tap_y, sl.w.min(64), sl.h.min(64)))
+                        .min_by_key(|sl| if sl.is_hero { 0 } else { 1 })
+                        .or_else(|| slots.first());
+                    if let Some(sl) = pick {
+                        let p1 = safe_bb_point(top_apex, roi.bb_deploy_bounds);
+                        let p2 = safe_bb_point(drop_pts.first().copied().unwrap_or(top_apex), roi.bb_deploy_bounds);
+                        tracing::info!(
+                            "BB Attack [CG Stage 2]: deploy 1 {} ({},{}) -> ({},{}) / ({},{}) sebelum Surrender",
+                            sl.name,
+                            sl.tap_x,
+                            sl.tap_y,
+                            p1.0,
+                            p1.1,
+                            p2.0,
+                            p2.1
+                        );
+                        tap(&*bot.emulator, sl.tap_x, sl.tap_y).await?;
+                        sleep_control(Duration::from_millis(180)).await?;
+                        tap(&*bot.emulator, p1.0, p1.1).await?;
+                        sleep_control(Duration::from_millis(250)).await?;
+                        tap(&*bot.emulator, p2.0, p2.1).await?;
+                        sleep_control(Duration::from_millis(500)).await?;
+                    }
+                }
+                surrender_and_return_home_bb(bot, roi).await?;
+            }
             break;
         }
 
