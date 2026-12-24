@@ -26,6 +26,7 @@ struct AccountState {
     last_attack: Option<Instant>,
     last_collect: Option<Instant>,
     last_gembox_check: Option<Instant>,
+    last_treasury_check: Option<Instant>,
     last_daily_bonus_check: Option<Instant>,
     last_achievements_check: Option<Instant>,
     last_free_magic_check: Option<Instant>,
@@ -117,6 +118,7 @@ pub struct BotTelemetry {
     pub village_report: Option<crate::village::report::VillageReport>,
     pub town_hall_level: Option<u8>,
     pub accounts: Vec<AccountRuntimeSnapshot>,
+    pub account_cc_positions: std::collections::BTreeMap<u32, (f32, f32)>,
 }
 
 /// The main bot struct tying together profile, vision, emulator, and scheduler.
@@ -162,6 +164,7 @@ pub struct Bot {
     pub last_attack: Option<Instant>,
     pub last_collect: Option<Instant>,
     pub last_gembox_check: Option<Instant>,
+    pub last_treasury_check: Option<Instant>,
     pub last_daily_bonus_check: Option<Instant>,
     pub last_achievements_check: Option<Instant>,
     pub last_free_magic_check: Option<Instant>,
@@ -412,6 +415,7 @@ impl Bot {
             last_attack: None,
             last_collect: None,
             last_gembox_check: None,
+            last_treasury_check: None,
             last_daily_bonus_check: None,
             last_achievements_check: None,
             last_free_magic_check: None,
@@ -1055,6 +1059,39 @@ impl Bot {
 
         if let Some(cont) = self.ensure_converged().await? {
             return Ok((false, false, Some(cont)));
+        }
+
+        if self.config.village.collect_treasury
+            && self
+                .last_treasury_check
+                .map(|t| t.elapsed() >= self.collect_interval)
+                .unwrap_or(true)
+        {
+            self.set_telemetry_step(xbemod_common::tr("step.collect_treasury"));
+            match crate::village::treasury::collect_treasury_for_bot(
+                self,
+                xbemod_common::save_debug_images(self.config.advanced.debug_images),
+            )
+            .await
+            {
+                Ok(res) => {
+                    match res {
+                        crate::village::treasury::TreasuryOutcome::Collected { .. }
+                        | crate::village::treasury::TreasuryOutcome::CollectBtnNotFound { .. } => {
+                            self.last_treasury_check = Some(Instant::now());
+                        }
+                        crate::village::treasury::TreasuryOutcome::TreasuryBtnNotFound { .. }
+                        | crate::village::treasury::TreasuryOutcome::CcNotFound { .. }
+                        | crate::village::treasury::TreasuryOutcome::MissingTemplate(_) => {}
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("FirstCheck: collect_treasury gagal ({})", e);
+                }
+            }
+            if let Some(cont) = self.check_abort() {
+                return Ok((false, false, Some(cont)));
+            }
         }
 
         self.set_telemetry_step(xbemod_common::tr("step.first_check_report"));
@@ -1790,6 +1827,7 @@ impl Bot {
                     last_attack: self.last_attack,
                     last_collect: self.last_collect,
                     last_gembox_check: self.last_gembox_check,
+                    last_treasury_check: self.last_treasury_check,
                     last_daily_bonus_check: self.last_daily_bonus_check,
                     last_achievements_check: self.last_achievements_check,
                     last_free_magic_check: self.last_free_magic_check,
@@ -1832,6 +1870,7 @@ impl Bot {
         self.last_attack = next_state.last_attack;
         self.last_collect = next_state.last_collect;
         self.last_gembox_check = next_state.last_gembox_check;
+        self.last_treasury_check = next_state.last_treasury_check;
         self.last_daily_bonus_check = next_state.last_daily_bonus_check;
         self.last_achievements_check = next_state.last_achievements_check;
         self.last_free_magic_check = next_state.last_free_magic_check;

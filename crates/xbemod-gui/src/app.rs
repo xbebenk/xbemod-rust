@@ -612,7 +612,7 @@ impl ConfigApp {
             log_show_debug,
             log_wrap: true,
             log_auto_scroll: true,
-            log_font_size: 13.0,
+            log_font_size: 12.0,
             last_log_seq: 0,
             last_log_max_offset: 0.0,
             hovered_log_row: None,
@@ -2188,14 +2188,20 @@ impl ConfigApp {
         let running = self.running;
         let paused = self.paused;
 
-        let (telemetry, live_vr, live_th) = match self.bot_telemetry.as_ref().and_then(|arc| arc.lock().ok()) {
+        let (telemetry, live_vr, live_th, live_cc_positions) = match self.bot_telemetry.as_ref().and_then(|arc| arc.lock().ok()) {
             Some(t) => (
                 Some((t.active_account, t.account_index, t.account_total, t.adb_serial.clone(), t.step_label.clone())),
                 t.village_report.clone(),
                 t.town_hall_level,
+                t.account_cc_positions.clone(),
             ),
-            None => (None, None, None),
+            None => (None, None, None, std::collections::BTreeMap::new()),
         };
+        for (slot, pos) in live_cc_positions {
+            if self.config.general.account_cc_pos(slot) != Some(pos) {
+                self.config.general.set_account_cc_pos(slot, Some(pos));
+            }
+        }
         if let Some((Some(slot), _, _, _, _)) = &telemetry {
             self.last_active_account = Some(*slot);
             self.last_run_was_single_account = false;
@@ -3495,6 +3501,12 @@ impl ConfigApp {
                         ui,
                         &mut s.config.village.collect_gembox,
                         xbemod_common::tr("village.collect_gembox"),
+                    );
+                    ui.add_space(4.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.collect_treasury,
+                        xbemod_common::tr("village.collect_treasury"),
                     );
                     ui.add_space(4.0);
                     widgets::toggle_switch(
@@ -4858,7 +4870,7 @@ impl ConfigApp {
                         if ui
                             .button(format!("{}  Locate CC", icons::HOUSE))
                             .on_hover_text(
-                                "Converge MainScreen -> scan Clan Castle inside diamond using assets/templates/collect/treasury/clan_castle/*.png (always saves locate_cc_raw.png & locate_cc_overlay.png)",
+                                "Converge -> locate CC -> tap adjusted center (x-15, y+15) -> save Logs/village_crops/locate_cc_overlay.png & cc_modal_raw.png",
                             )
                             .clicked()
                         {
@@ -4869,51 +4881,27 @@ impl ConfigApp {
                                 false,
                                 "Running Locate CC...",
                                 |mut b| async move {
-                                    let outcome = xbemod_core::vision_test::test_locate_clan_castle_with_probe(&mut b).await?;
-                                    match outcome.best {
-                                        Some(hit) => {
-                                            let msg = format!(
-                                                "Locate CC -> FOUND tmpl={} conf={:.2} pos=({},{}) | saved Logs/village_crops/locate_cc_overlay.png",
-                                                hit.template_name,
-                                                hit.confidence,
-                                                hit.center.0,
-                                                hit.center.1
-                                            );
-                                            Ok(VisionTaskResult {
-                                                target: VisionTarget::Village,
-                                                level: "INFO",
-                                                log: Some(format!("VisionTester [Locate CC]: {}", msg)),
-                                                status: msg,
-                                                scenery: None,
-                                                detected_th: None,
-                                            })
-                                        }
-                                        None => {
-                                            let msg = if let Some(nm) = outcome.near_miss {
-                                                format!(
-                                                    "Locate CC -> NOT FOUND (near-miss: {} conf={:.2}@({},{}), {} tmpl) | saved Logs/village_crops/locate_cc_overlay.png",
-                                                    nm.template_name,
-                                                    nm.confidence,
-                                                    nm.center.0,
-                                                    nm.center.1,
-                                                    outcome.template_count
-                                                )
-                                            } else {
-                                                format!(
-                                                    "Locate CC -> NOT FOUND ({} tmpl in assets/templates/collect/treasury/clan_castle/) | saved Logs/village_crops/locate_cc_raw.png",
-                                                    outcome.template_count
-                                                )
-                                            };
-                                            Ok(VisionTaskResult {
-                                                target: VisionTarget::Village,
-                                                level: "INFO",
-                                                log: Some(format!("VisionTester [Locate CC]: {}", msg)),
-                                                status: msg,
-                                                scenery: None,
-                                                detected_th: None,
-                                            })
-                                        }
-                                    }
+                                    let msg = xbemod_core::vision_test::test_tap_clan_castle_modal(&mut b).await?;
+                                    Ok(VisionTaskResult::ok(VisionTarget::Village, msg))
+                                },
+                            );
+                        }
+                        if ui
+                            .button(format!("{}  Test Collect Treasury", icons::COINS))
+                            .on_hover_text(
+                                "Converge -> locate CC -> tap CC -> wait 1s -> click treasury_btn (435,560,425,77) -> wait 1s -> random click collect_btn (475,495,150,60) -> click_away",
+                            )
+                            .clicked()
+                        {
+                            s.add_log("INFO", "VisionTester: running Test Collect Treasury...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Collect Treasury...",
+                                |mut b| async move {
+                                    let msg = xbemod_core::vision_test::test_collect_treasury(&mut b).await?;
+                                    Ok(VisionTaskResult::ok(VisionTarget::Village, msg))
                                 },
                             );
                         }
@@ -6633,17 +6621,25 @@ impl ConfigApp {
                             .size(12.5)
                             .color(TEXT_MUTED),
                     );
-                    let all_on = self.log_show_info && self.log_show_warn && self.log_show_error;
-                    let none_on = !self.log_show_info && !self.log_show_warn && !self.log_show_error;
+                    let all_on = self.log_show_info
+                        && self.log_show_warn
+                        && self.log_show_error
+                        && self.log_show_debug;
+                    let none_on = !self.log_show_info
+                        && !self.log_show_warn
+                        && !self.log_show_error
+                        && !self.log_show_debug;
                     if widgets::subtab_pill(ui, "", xbemod_common::tr("common.all"), all_on).clicked() {
                         self.log_show_info = true;
                         self.log_show_warn = true;
                         self.log_show_error = true;
+                        self.log_show_debug = true;
                     }
                     if widgets::subtab_pill(ui, "", xbemod_common::tr("common.none"), none_on).clicked() {
                         self.log_show_info = false;
                         self.log_show_warn = false;
                         self.log_show_error = false;
+                        self.log_show_debug = false;
                     }
                     if widgets::subtab_pill(ui, "", "INFO", self.log_show_info).clicked() {
                         self.log_show_info = !self.log_show_info;
@@ -6653,6 +6649,9 @@ impl ConfigApp {
                     }
                     if widgets::subtab_pill(ui, "", "ERROR", self.log_show_error).clicked() {
                         self.log_show_error = !self.log_show_error;
+                    }
+                    if widgets::subtab_pill(ui, "", "DEBUG", self.log_show_debug).clicked() {
+                        self.log_show_debug = !self.log_show_debug;
                     }
                     ui.separator();
                     if widgets::subtab_pill(ui, "", xbemod_common::tr("logs.wrap"), self.log_wrap).clicked() {
@@ -6738,7 +6737,7 @@ impl ConfigApp {
             }
         }
         if ctrl_held && ui.input(|i| i.key_pressed(egui::Key::Num0)) {
-            self.log_font_size = 13.0;
+            self.log_font_size = 12.0;
         }
         let log_font_size = self.log_font_size;
         let meta_font_size = (log_font_size - 0.5).max(8.0);
@@ -8522,7 +8521,7 @@ mod tests {
             log_show_debug: false,
             log_wrap: true,
             log_auto_scroll: true,
-            log_font_size: 13.0,
+            log_font_size: 12.0,
             last_log_seq: 0,
             last_log_max_offset: 0.0,
             hovered_log_row: None,

@@ -187,6 +187,8 @@ jobs:
           $notes.Add("- ``xbemod.exe`` — Standalone single-file binary")
           $notes.Add("- ``SHA256SUMS.txt`` — Checksum verification")
           $notes.Add("")
+          $notes.Add("> **Note:** Because this binary is not signed with a paid Code Signing certificate, Windows SmartScreen may show a warning on first launch—click **More info -> Run anyway** to proceed.")
+          $notes.Add("")
 
           if ($prevTag) {
             $notes.Add("**Full Changelog**: https://github.com/$repo/compare/$prevTag...$tag")

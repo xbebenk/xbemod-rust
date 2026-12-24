@@ -84,6 +84,9 @@ pub struct GeneralConfig {
     /// Cached/persisted Town Hall level per Supercell ID slot (`"1".."16"` -> `1..=19`).
     /// Prevents falling back to TH=0 when a hero/animation temporarily blocks the TH.
     pub account_th_levels: std::collections::BTreeMap<String, u8>,
+    /// Cached normalized Clan Castle tap offset [norm_x, norm_y] per account slot.
+    #[serde(default)]
+    pub account_cc_positions: std::collections::BTreeMap<String, [f32; 2]>,
     /// Persist GUI debug log toggle state (`DEBUG` filter + runtime tracing level).
     pub debug_log: bool,
 }
@@ -133,6 +136,28 @@ impl GeneralConfig {
             self.account_th_levels.remove(&key);
         }
     }
+
+    /// Cached normalized Clan Castle tap offset (norm_x, norm_y) for account slot.
+    pub fn account_cc_pos(&self, slot: u32) -> Option<(f32, f32)> {
+        self.account_cc_positions
+            .get(&slot.to_string())
+            .copied()
+            .filter(|&[nx, ny]| nx.is_finite() && ny.is_finite())
+            .map(|[nx, ny]| (nx, ny))
+    }
+
+    /// Store or clear normalized Clan Castle tap offset (norm_x, norm_y) for account slot.
+    pub fn set_account_cc_pos(&mut self, slot: u32, pos: Option<(f32, f32)>) {
+        let key = slot.to_string();
+        match pos {
+            Some((nx, ny)) if nx.is_finite() && ny.is_finite() => {
+                self.account_cc_positions.insert(key, [nx, ny]);
+            }
+            _ => {
+                self.account_cc_positions.remove(&key);
+            }
+        }
+    }
 }
 
 impl Default for GeneralConfig {
@@ -153,6 +178,7 @@ impl Default for GeneralConfig {
             start_account: None,
             account_names: std::collections::BTreeMap::new(),
             account_th_levels: std::collections::BTreeMap::new(),
+            account_cc_positions: std::collections::BTreeMap::new(),
             debug_log: false,
         }
     }
@@ -674,6 +700,9 @@ pub struct VillageTasksConfig {
     /// Collect Gem Box (MainKind::Normal -> converge -> pre-collect -> scan -> remove).
     #[serde(default)]
     pub collect_gembox: bool,
+    /// Collect Gold/Elixir/Dark Elixir from Clan Castle Treasury.
+    #[serde(default)]
+    pub collect_treasury: bool,
     /// Auto-use expiring 24h Free Magic Items (and alert Discord if manual action required).
     #[serde(default)]
     pub free_magic_items: bool,
@@ -751,6 +780,7 @@ impl Default for VillageTasksConfig {
         Self {
             collect_enabled: true,
             collect_gembox: false,
+            collect_treasury: false,
             free_magic_items: false,
             collect_interval_secs: 600,
             upgrade_interval_secs: 300,

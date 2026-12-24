@@ -1626,6 +1626,77 @@ pub async fn test_locate_clan_castle_with_probe(
     crate::village::treasury::locate_clan_castle_with_probe(bot, true).await
 }
 
+/// Vision Tester: converge -> locate CC -> tap adjusted center (x-15, y+15) -> save cc_modal_raw.png.
+pub async fn test_tap_clan_castle_modal(
+    bot: &mut crate::Bot,
+) -> Result<String> {
+    converge_before_own_th_test(bot).await?;
+    let outcome = crate::village::treasury::locate_clan_castle_with_probe(bot, true).await?;
+    let Some(hit) = outcome.best else {
+        return Ok(format!(
+            "Tap CC -> NOT FOUND ({} tmpl)",
+            outcome.template_count
+        ));
+    };
+    let projected = crate::village::treasury::cc_norm_to_screen(hit.norm_pos, hit.diamond, hit.zoom);
+    crate::helpers::click::tap(&*bot.emulator, hit.click_pos.0, hit.click_pos.1).await?;
+    crate::helpers::click::wait_ms(900).await;
+    let modal = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let dbg_dir = xbemod_common::logs_path("village_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = modal.save(dbg_dir.join("cc_modal_raw.png"));
+    Ok(format!(
+        "Tap CC -> tmpl={} conf={:.2} match=({},{}) click=({},{}) norm=({:.1},{:.1}) zoom={:.3} roundtrip=({},{}) | saved Logs/village_crops/cc_modal_raw.png",
+        hit.template_name,
+        hit.confidence,
+        hit.center.0,
+        hit.center.1,
+        hit.click_pos.0,
+        hit.click_pos.1,
+        hit.norm_pos.0,
+        hit.norm_pos.1,
+        hit.zoom,
+        projected.0,
+        projected.1
+    ))
+}
+
+/// Vision Tester: converge -> locate CC -> tap CC -> wait 1s -> click treasury_btn -> wait 1s -> click random collect_btn -> click_away.
+pub async fn test_collect_treasury(bot: &mut crate::Bot) -> Result<String> {
+    converge_before_own_th_test(bot).await?;
+    match crate::village::treasury::locate_and_collect_treasury(bot, true).await? {
+        crate::village::treasury::TreasuryOutcome::Collected {
+            cc_click,
+            treasury_pos,
+            treasury_conf,
+            collect_conf,
+        } => Ok(format!(
+            "Collect Treasury -> COLLECTED cc=({},{}) treasury=({},{})[conf={:.2}] collect_conf={:.2} | saved treasury_btn_overlay.png, treasury_collect_overlay.png",
+            cc_click.0, cc_click.1, treasury_pos.0, treasury_pos.1, treasury_conf, collect_conf
+        )),
+        crate::village::treasury::TreasuryOutcome::TreasuryBtnNotFound { cc_click, best_conf } => Ok(format!(
+            "Collect Treasury -> treasury_btn NOT FOUND after cc=({},{}) (best_conf={:?}) | saved treasury_btn_overlay.png",
+            cc_click.0, cc_click.1, best_conf
+        )),
+        crate::village::treasury::TreasuryOutcome::CollectBtnNotFound { cc_click, treasury_pos, best_conf } => Ok(format!(
+            "Collect Treasury -> collect_btn NOT FOUND (cc=({},{}), treasury=({},{}), best_conf={:?}) | saved treasury_collect_overlay.png",
+            cc_click.0, cc_click.1, treasury_pos.0, treasury_pos.1, best_conf
+        )),
+        crate::village::treasury::TreasuryOutcome::CcNotFound { template_count } => Ok(format!(
+            "Collect Treasury -> CC NOT FOUND ({} tmpl in clan_castle/)",
+            template_count
+        )),
+        crate::village::treasury::TreasuryOutcome::MissingTemplate(p) => Ok(format!(
+            "Collect Treasury -> MISSING TEMPLATE {}",
+            p
+        )),
+    }
+}
 fn draw_rect_bounds(
     img: &mut xbemod_vision::Image,
     bounds: (i32, i32, i32, i32),

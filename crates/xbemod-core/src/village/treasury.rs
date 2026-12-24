@@ -2,7 +2,7 @@
 
 use crate::bot::Bot;
 use crate::helpers::pixels::draw_rect;
-use crate::screen::{capture_screen, check_main_screen, wait_main_screen_kind, MainKind};
+use crate::screen::{capture_screen, check_main_screen, detect_screen, wait_main_screen_kind, MainKind, ScreenStep};
 use crate::village::scenery::{is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
 use anyhow::Result;
@@ -12,15 +12,72 @@ use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
 pub const TREASURY_TEMPLATES_DIR: &str = "assets/templates/collect/treasury";
 pub const CLAN_CASTLE_TEMPLATES_DIR: &str = "assets/templates/collect/treasury/clan_castle";
 pub const CLAN_CASTLE_MIN_CONFIDENCE: f32 = 0.78;
+pub const TREASURY_BTN_ROI: (i32, i32, u32, u32) = (435, 560, 425, 77);
+pub const COLLECT_BTN_ROI: (i32, i32, u32, u32) = (475, 495, 150, 60);
+pub const TREASURY_BTN_MIN_CONF: f32 = 0.78;
+pub const COLLECT_BTN_MIN_CONF: f32 = 0.78;
+pub const TREASURY_CONFIRM_OK_BTN: (i32, i32) = (660, 495);
+/// Offset from the cropped top-right CC corner template center to the building center.
+pub const CC_CLICK_OFFSET_X: i32 = -15;
+pub const CC_CLICK_OFFSET_Y: i32 = 15;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClanCastleMatch {
     pub confidence: f32,
     pub center: (i32, i32),
+    pub click_pos: (i32, i32),
+    pub norm_pos: (f32, f32),
+    pub zoom: f32,
     pub rect: (i32, i32, u32, u32),
     pub template_name: String,
     pub scenery: String,
     pub diamond: (i32, i32, i32, i32),
+}
+
+/// Apply the fixed offset from the CC template center to hit the building center.
+#[inline]
+pub fn cc_click_point(match_center: (i32, i32)) -> (i32, i32) {
+    (
+        match_center.0 + CC_CLICK_OFFSET_X,
+        match_center.1 + CC_CLICK_OFFSET_Y,
+    )
+}
+
+/// Normalize a screen tap point relative to the converged diamond center & zoom factor.
+#[inline]
+pub fn cc_screen_to_norm(click: (i32, i32), diamond: (i32, i32, i32, i32), zoom: f32) -> (f32, f32) {
+    let cx = (diamond.0 + diamond.1) as f32 * 0.5;
+    let cy = (diamond.2 + diamond.3) as f32 * 0.5;
+    let z = if zoom.abs() > 1e-4 { zoom } else { 1.0 };
+    ((click.0 as f32 - cx) / z, (click.1 as f32 - cy) / z)
+}
+
+/// Project a normalized CC offset back to screen coordinates for the current diamond center & zoom.
+#[inline]
+pub fn cc_norm_to_screen(norm: (f32, f32), diamond: (i32, i32, i32, i32), zoom: f32) -> (i32, i32) {
+    let cx = (diamond.0 + diamond.1) as f32 * 0.5;
+    let cy = (diamond.2 + diamond.3) as f32 * 0.5;
+    let z = if zoom.abs() > 1e-4 { zoom } else { 1.0 };
+    (
+        (cx + norm.0 * z).round() as i32,
+        (cy + norm.1 * z).round() as i32,
+    )
+}
+
+fn draw_crosshair(img: &mut Image, cx: i32, cy: i32, radius: i32, color: (u8, u8, u8, u8)) {
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let px = image::Rgba([color.0, color.1, color.2, color.3]);
+    for d in -radius..=radius {
+        let hx = cx + d;
+        if hx >= 0 && hx < w && cy >= 0 && cy < h {
+            img.put_pixel(hx as u32, cy as u32, px);
+        }
+        let vy = cy + d;
+        if cx >= 0 && cx < w && vy >= 0 && vy < h {
+            img.put_pixel(cx as u32, vy as u32, px);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -77,11 +134,12 @@ pub fn detect_clan_castle_with_probe_in_dir(
     save_debug: bool,
     debug_prefix: &str,
 ) -> ClanCastleProbeOutcome {
-    let (diamond, scenery) = match diamond_hint {
-        Some(d) => (d, String::new()),
+    let (diamond, scenery, zoom) = match diamond_hint {
+        Some(d) => (d, String::new(), 1.0_f32),
         None => {
             let vs = get_village_size_with_scope(img, ScanScope::AllSceneries);
-            (vs.diamond.unwrap_or((99, 903, 59, 672)), vs.scenery)
+            let z = if vs.zoom > 0.1 { vs.zoom } else { 1.0 };
+            (vs.diamond.unwrap_or((99, 903, 59, 672)), vs.scenery, z)
         }
     };
     let region = (
@@ -137,9 +195,14 @@ pub fn detect_clan_castle_with_probe_in_dir(
                 continue;
             }
             if best.as_ref().map_or(true, |cur| m.confidence > cur.confidence) {
+                let click_pos = cc_click_point((cx, cy));
+                let norm_pos = cc_screen_to_norm(click_pos, diamond, zoom);
                 best = Some(ClanCastleMatch {
                     confidence: m.confidence,
                     center: (cx, cy),
+                    click_pos,
+                    norm_pos,
+                    zoom,
                     rect: (m.x, m.y, m.w, m.h),
                     template_name: file_name.clone(),
                     scenery: scenery.clone(),
@@ -196,6 +259,9 @@ pub fn detect_clan_castle_with_probe_in_dir(
                 (0, 255, 0, 255),
                 3,
             );
+            // Magenta crosshair at adjusted tap target (match_center + offset).
+            draw_crosshair(&mut ov, hit.click_pos.0, hit.click_pos.1, 10, (255, 0, 255, 255));
+            draw_rect(&mut ov, hit.click_pos.0 - 4, hit.click_pos.1 - 4, 9, 9, (255, 0, 255, 255), 2);
         } else if let Some(ref nm) = near_miss {
             draw_rect(
                 &mut ov,
@@ -247,7 +313,7 @@ pub async fn locate_clan_castle_with_probe(
     }
     let outcome = detect_clan_castle_with_probe_in_dir(
         &img,
-        bot.village_diamond,
+        None,
         Path::new(CLAN_CASTLE_TEMPLATES_DIR),
         CLAN_CASTLE_MIN_CONFIDENCE,
         save_debug,
@@ -258,11 +324,17 @@ pub async fn locate_clan_castle_with_probe(
             bot.village_diamond = Some(h.diamond);
         }
         tracing::info!(
-            "locate_cc: FOUND tmpl={} conf={:.2} pos=({},{})",
+            "locate_cc: FOUND tmpl={} conf={:.2} match=({},{}) click=({},{}) norm=({:.1},{:.1}) zoom={:.3} diamond={:?}",
             h.template_name,
             h.confidence,
             h.center.0,
-            h.center.1
+            h.center.1,
+            h.click_pos.0,
+            h.click_pos.1,
+            h.norm_pos.0,
+            h.norm_pos.1,
+            h.zoom,
+            h.diamond
         );
     } else if let Some(ref nm) = outcome.near_miss {
         tracing::info!(
@@ -281,6 +353,268 @@ pub async fn locate_clan_castle_with_probe(
         );
     }
     Ok(outcome)
+}
+
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TreasuryOutcome {
+    Collected {
+        cc_click: (i32, i32),
+        treasury_pos: (i32, i32),
+        treasury_conf: f32,
+        collect_conf: f32,
+    },
+    TreasuryBtnNotFound {
+        cc_click: (i32, i32),
+        best_conf: Option<f32>,
+    },
+    CollectBtnNotFound {
+        cc_click: (i32, i32),
+        treasury_pos: (i32, i32),
+        best_conf: Option<f32>,
+    },
+    CcNotFound {
+        template_count: usize,
+    },
+    MissingTemplate(String),
+}
+
+fn find_btn_in_roi(
+    img: &Image,
+    tmpl: &Template,
+    roi: (i32, i32, u32, u32),
+    min_conf: f32,
+) -> (Option<xbemod_vision::Match>, Option<f32>) {
+    let bounds = crate::helpers::image_search::rect_bounds(roi);
+    let matcher = TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: min_conf,
+        ..Default::default()
+    };
+    if let Some(m) = matcher.find_best_region(img, tmpl, bounds) {
+        let c = m.confidence;
+        return (Some(m), Some(c));
+    }
+    let probe = TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.0,
+        ..Default::default()
+    };
+    let best_conf = probe.find_best_region(img, tmpl, bounds).map(|m| m.confidence);
+    (None, best_conf)
+}
+
+fn save_roi_overlay(
+    img: &Image,
+    roi: (i32, i32, u32, u32),
+    hit: Option<&xbemod_vision::Match>,
+    file_name: &str,
+) {
+    let dbg_dir = xbemod_common::logs_path("village_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let mut ov = img.clone();
+    draw_rect(&mut ov, roi.0, roi.1, roi.2, roi.3, (255, 220, 0, 255), 2);
+    if let Some(m) = hit {
+        draw_rect(&mut ov, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 3);
+    }
+    let _ = ov.save(dbg_dir.join(file_name));
+}
+
+/// Tap an already-known CC center coordinate -> wait 1s -> find & click `treasury_btn.png`
+/// -> wait 1s -> find `collect_btn.png` & tap randomly inside `COLLECT_BTN_ROI` -> `click_away`.
+pub async fn collect_treasury_from_cc_click(
+    bot: &mut Bot,
+    cc_click: (i32, i32),
+    save_debug: bool,
+) -> Result<TreasuryOutcome> {
+    let treasury_path = Path::new(TREASURY_TEMPLATES_DIR).join("treasury_btn.png");
+    let collect_path = Path::new(TREASURY_TEMPLATES_DIR).join("collect_btn.png");
+    if !xbemod_vision::assets::exists(&treasury_path) {
+        let p = treasury_path.display().to_string();
+        tracing::warn!("treasury: missing template {}", p);
+        return Ok(TreasuryOutcome::MissingTemplate(p));
+    }
+    if !xbemod_vision::assets::exists(&collect_path) {
+        let p = collect_path.display().to_string();
+        tracing::warn!("treasury: missing template {}", p);
+        return Ok(TreasuryOutcome::MissingTemplate(p));
+    }
+    let treasury_tmpl = Template::load(&treasury_path)?.with_scales(vec![1.0]);
+    let collect_tmpl = Template::load(&collect_path)?.with_scales(vec![1.0]);
+
+    tracing::info!("treasury: tapping CC @ ({},{})", cc_click.0, cc_click.1);
+    crate::helpers::click::tap(&*bot.emulator, cc_click.0, cc_click.1).await?;
+    crate::helpers::click::wait_ms(1000).await;
+
+    let modal_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let (t_hit, t_best) = find_btn_in_roi(&modal_img, &treasury_tmpl, TREASURY_BTN_ROI, TREASURY_BTN_MIN_CONF);
+    if save_debug {
+        save_roi_overlay(&modal_img, TREASURY_BTN_ROI, t_hit.as_ref(), "treasury_btn_overlay.png");
+    }
+    let Some(t_m) = t_hit else {
+        tracing::info!(
+            "treasury: treasury_btn not found in ROI {:?} (best_conf={:?}) -> click_away",
+            TREASURY_BTN_ROI,
+            t_best
+        );
+        let _ = crate::helpers::click::click_away(&*bot.emulator).await;
+        return Ok(TreasuryOutcome::TreasuryBtnNotFound {
+            cc_click,
+            best_conf: t_best,
+        });
+    };
+    let treasury_pos = t_m.center();
+    let treasury_conf = t_m.confidence;
+    tracing::info!(
+        "treasury: found treasury_btn conf={:.2} @ ({},{}) -> clicking",
+        treasury_conf,
+        treasury_pos.0,
+        treasury_pos.1
+    );
+    crate::helpers::click::tap(&*bot.emulator, treasury_pos.0, treasury_pos.1).await?;
+    crate::helpers::click::wait_ms(1000).await;
+
+    let win_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let (c_hit, c_best) = find_btn_in_roi(&win_img, &collect_tmpl, COLLECT_BTN_ROI, COLLECT_BTN_MIN_CONF);
+    if save_debug {
+        save_roi_overlay(&win_img, COLLECT_BTN_ROI, c_hit.as_ref(), "treasury_collect_overlay.png");
+    }
+    let Some(c_m) = c_hit else {
+        tracing::info!(
+            "treasury: collect_btn not found in ROI {:?} (best_conf={:?}) -> click_away",
+            COLLECT_BTN_ROI,
+            c_best
+        );
+        let _ = crate::helpers::click::click_away(&*bot.emulator).await;
+        return Ok(TreasuryOutcome::CollectBtnNotFound {
+            cc_click,
+            treasury_pos,
+            best_conf: c_best,
+        });
+    };
+    let collect_conf = c_m.confidence;
+    tracing::info!(
+        "treasury: found collect_btn conf={:.2} -> tapping random inside ROI {:?}",
+        collect_conf,
+        COLLECT_BTN_ROI
+    );
+    crate::helpers::click::tap_rect_random(&*bot.emulator, COLLECT_BTN_ROI).await?;
+    crate::helpers::click::wait_ms(1000).await;
+
+    let after_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let analyzer = ColorAnalyzer::new();
+    if detect_screen(&analyzer, &after_img, &bot.screen_cfg) == ScreenStep::ConfirmAttackWindow {
+        tracing::info!(
+            "treasury: ConfirmAttackWindow detected after Collect -> tapping OK @ ({},{})",
+            TREASURY_CONFIRM_OK_BTN.0,
+            TREASURY_CONFIRM_OK_BTN.1
+        );
+        crate::helpers::click::tap(
+            &*bot.emulator,
+            TREASURY_CONFIRM_OK_BTN.0,
+            TREASURY_CONFIRM_OK_BTN.1,
+        )
+        .await?;
+        crate::helpers::click::wait_ms(1000).await;
+    }
+
+    let _ = crate::helpers::click::click_away(&*bot.emulator).await;
+    crate::helpers::click::wait_ms(700).await;
+    tracing::info!(
+        "treasury: COLLECTED (cc=({},{}), treasury=({},{}), t_conf={:.2}, c_conf={:.2})",
+        cc_click.0,
+        cc_click.1,
+        treasury_pos.0,
+        treasury_pos.1,
+        treasury_conf,
+        collect_conf
+    );
+    Ok(TreasuryOutcome::Collected {
+        cc_click,
+        treasury_pos,
+        treasury_conf,
+        collect_conf,
+    })
+}
+
+/// Locate CC inside diamond and run the full Treasury collection flow.
+pub async fn locate_and_collect_treasury(
+    bot: &mut Bot,
+    save_debug: bool,
+) -> Result<TreasuryOutcome> {
+    let outcome = locate_clan_castle_with_probe(bot, save_debug).await?;
+    let Some(hit) = outcome.best else {
+        return Ok(TreasuryOutcome::CcNotFound {
+            template_count: outcome.template_count,
+        });
+    };
+    collect_treasury_from_cc_click(bot, hit.click_pos, save_debug).await
+}
+
+fn cache_slot_cc_norm(bot: &mut Bot, slot: u32, norm: (f32, f32)) {
+    bot.config.general.set_account_cc_pos(slot, Some(norm));
+    if let Ok(mut t) = bot.telemetry.lock() {
+        t.account_cc_positions.insert(slot, norm);
+    }
+}
+
+/// Main-loop Collect Treasury routine for the active account slot:
+/// 1. If a normalized CC coordinate is cached for this slot, measure current (diamond, zoom),
+///    project cc_norm_to_screen, and tap CC directly.
+/// 2. If missing OR tapping cached pos fails to show 	reasury_btn, auto-locate CC inside diamond,
+///    update the cached normalized coordinate, and collect Treasury.
+pub async fn collect_treasury_for_bot(
+    bot: &mut Bot,
+    save_debug: bool,
+) -> Result<TreasuryOutcome> {
+    let slot = bot.current_snapshot_slot();
+    if let Some(norm) = bot.config.general.account_cc_pos(slot) {
+        let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let vs = crate::village::size::get_village_size(&img);
+        if let Some(diamond) = vs.diamond {
+            let zoom = if vs.zoom > 0.1 { vs.zoom } else { 1.0 };
+            let click_pos = cc_norm_to_screen(norm, diamond, zoom);
+            tracing::info!(
+                "treasury [slot #{}]: using cached CC norm=({:.1},{:.1}) -> click=({},{}) [zoom={:.3}, diamond={:?}]",
+                slot,
+                norm.0,
+                norm.1,
+                click_pos.0,
+                click_pos.1,
+                zoom,
+                diamond
+            );
+            let res = collect_treasury_from_cc_click(bot, click_pos, save_debug).await?;
+            match res {
+                TreasuryOutcome::TreasuryBtnNotFound { .. } => {
+                    tracing::info!(
+                        "treasury [slot #{}]: cached CC tap missed treasury_btn -> re-locating Clan Castle",
+                        slot
+                    );
+                }
+                other => return Ok(other),
+            }
+        } else {
+            tracing::info!(
+                "treasury [slot #{}]: diamond unavailable on cached tap -> falling back to locate_cc",
+                slot
+            );
+        }
+    } else {
+        tracing::info!(
+            "treasury [slot #{}]: no cached CC coordinate -> locating Clan Castle",
+            slot
+        );
+    }
+
+    let probe = locate_clan_castle_with_probe(bot, save_debug).await?;
+    let Some(hit) = probe.best else {
+        return Ok(TreasuryOutcome::CcNotFound {
+            template_count: probe.template_count,
+        });
+    };
+    cache_slot_cc_norm(bot, slot, hit.norm_pos);
+    collect_treasury_from_cc_click(bot, hit.click_pos, save_debug).await
 }
 
 #[cfg(test)]
@@ -382,5 +716,22 @@ mod tests {
         let nm = res.near_miss.expect("near_miss should be recorded");
         assert_eq!(nm.template_name, "castle_partial.png");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cc_click_offset_and_norm_roundtrip_with_zoom_and_shift() {
+        let match_center = (572, 428);
+        let click = cc_click_point(match_center);
+        assert_eq!(click, (557, 443));
+
+        let diamond1 = (99, 903, 59, 672); // center = (501.0, 365.5)
+        let norm = cc_screen_to_norm(click, diamond1, 0.944);
+        assert_eq!(cc_norm_to_screen(norm, diamond1, 0.944), click);
+
+        // Simulate a shifted & slightly zoomed-in converged view (+20px X, -10px Y, zoom=1.0).
+        let diamond2 = (119, 923, 49, 662); // center = (521.0, 355.5)
+        let projected = cc_norm_to_screen(norm, diamond2, 1.0);
+        assert!(projected.0 > click.0 + 18 && projected.0 < click.0 + 30);
+        assert!(projected.1 < click.1 - 3 && projected.1 > click.1 - 12);
     }
 }

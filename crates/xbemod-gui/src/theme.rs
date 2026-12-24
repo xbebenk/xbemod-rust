@@ -118,7 +118,7 @@ pub fn apply_modern_theme(ctx: &egui::Context) {
     style.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
     style.text_styles.insert(TextStyle::Button, FontId::proportional(13.0));
     style.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
-    style.text_styles.insert(TextStyle::Monospace, FontId::monospace(13.0));
+    style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.0));
 
     ctx.set_style(style);
 }
