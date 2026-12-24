@@ -5,6 +5,10 @@ description = "xbeMod Clash of Clans bot - main binary"
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+embed-assets = ["xbemod-vision/embed-assets"]
+
 [dependencies]
 num-format = "0.4"
 serde = { workspace = true }

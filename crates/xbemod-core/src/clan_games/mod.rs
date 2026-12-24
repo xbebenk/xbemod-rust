@@ -63,6 +63,63 @@ pub enum CgRoutineOutcome {
     /// During `MainOnly`: no MV challenge found, but a BB challenge was started ->
     /// skip MV attack and go straight to Builder Base.
     SkipMvGoToBb,
+    /// During `MainOnly`: no matching challenge (or cooldown) while score is below limit ->
+    /// skip MV attack and run normal village routines.
+    SkipMvNoChallenge,
+}
+
+fn is_preferred_purge_hit(
+    cfg: &xbemod_common::clan_games::ClanGamesConfig,
+    h: &board::BoardHit,
+) -> bool {
+    match cfg.challenge_mode {
+        xbemod_common::clan_games::CgChallengeMode::BbOnly => {
+            !h.is_shared && h.is_bb && !h.could_be_enabled_bb(cfg)
+        }
+        xbemod_common::clan_games::CgChallengeMode::MvOnly => {
+            !h.is_shared && !h.is_bb && !h.could_be_enabled_mv(cfg)
+        }
+        xbemod_common::clan_games::CgChallengeMode::All => {
+            !h.could_be_enabled_mv(cfg) && !h.could_be_enabled_bb(cfg)
+        }
+    }
+}
+
+/// Choose a purge target `(x, y, need_scroll_top, label)`.
+/// Prefers a disabled tile matching `cfg.challenge_mode`, then falls back to tile 1.
+fn pick_purge_target(
+    cfg: &xbemod_common::clan_games::ClanGamesConfig,
+    hits_r12: &[board::BoardHit],
+    hits_r3: &[board::BoardHit],
+    currently_on_row3: bool,
+) -> Option<(i32, i32, bool, String)> {
+    if currently_on_row3 {
+        if let Some(h) = hits_r3.iter().find(|h| is_preferred_purge_hit(cfg, h)) {
+            let (x, y) = h.m.center();
+            return Some((x, y, false, h.id.clone()));
+        }
+        if let Some(h) = hits_r12.iter().find(|h| is_preferred_purge_hit(cfg, h)) {
+            let (x, y) = h.m.center();
+            return Some((x, y, true, h.id.clone()));
+        }
+    } else {
+        if let Some(h) = hits_r12.iter().find(|h| is_preferred_purge_hit(cfg, h)) {
+            let (x, y) = h.m.center();
+            return Some((x, y, false, h.id.clone()));
+        }
+        if let Some(h) = hits_r3.iter().find(|h| is_preferred_purge_hit(cfg, h)) {
+            let (x, y) = h.m.center();
+            return Some((x, y, false, h.id.clone()));
+        }
+    }
+    if let Some(h) = hits_r12.first() {
+        let (x, y) = h.m.center();
+        return Some((x, y, currently_on_row3, h.id.clone()));
+    }
+    hits_r3.first().map(|h| {
+        let (x, y) = h.m.center();
+        (x, y, false, h.id.clone())
+    })
 }
 
 async fn close_with_warn(bot: &mut Bot, roi: &ClanGamesRoiConfig) {
@@ -134,6 +191,10 @@ async fn run_clan_games_routine_inner(
     bot.last_clan_games_check = Some(Instant::now());
 
     let cfg = bot.config.village.clan_games_config.clone();
+    if scope == CgRunScope::BbOnly && !cfg.allows_bb() {
+        tracing::info!("Clan Games: challenge_mode == MvOnly -> skipping BbOnly CG check");
+        return Ok(CgRoutineOutcome::Proceed);
+    }
     if cfg.enabled_challenges.is_empty() {
         tracing::warn!("Clan Games: enabled_challenges is empty, skipping start/purge");
         bot.cg_active_bb_challenge = false;
@@ -162,6 +223,9 @@ async fn run_clan_games_routine_inner(
         }
         bot.record_clan_games_status(None, None, Some("Cooldown".to_string()), None);
         close_with_warn(bot, &roi).await;
+        if scope == CgRunScope::MainOnly && !bot.cg_score_halted {
+            return Ok(CgRoutineOutcome::SkipMvNoChallenge);
+        }
         return Ok(CgRoutineOutcome::Proceed);
     }
 
@@ -244,6 +308,9 @@ async fn run_clan_games_routine_inner(
                 let st = "Cooldown".to_string();
                 bot.record_clan_games_status(score_opt, limit_opt, Some(st), None);
                 close_with_warn(bot, &roi).await;
+                if scope == CgRunScope::MainOnly && !bot.cg_score_halted {
+                    return Ok(CgRoutineOutcome::SkipMvNoChallenge);
+                }
                 return Ok(CgRoutineOutcome::Proceed);
             }
             board::ActiveSlotOutcome::Unknown => {
@@ -251,6 +318,9 @@ async fn run_clan_games_routine_inner(
                 tracing::info!("Clan Games: active challenge already running on slot 1");
                 bot.record_clan_games_status(score_opt, limit_opt, Some("Active".to_string()), None);
                 close_with_warn(bot, &roi).await;
+                if scope == CgRunScope::MainOnly && !bot.cg_score_halted {
+                    return Ok(CgRoutineOutcome::SkipMvNoChallenge);
+                }
                 return Ok(CgRoutineOutcome::Proceed);
             }
         }
@@ -265,9 +335,26 @@ async fn run_clan_games_routine_inner(
         return Ok(CgRoutineOutcome::Proceed);
     }
 
+    // Score limit reached (score >= limit) -> stop taking challenges & release halt bypass.
+    if let Some((sc, lim)) = score_pair {
+        if lim > 0 && sc >= lim {
+            tracing::info!("Clan Games: score {}/{} reached limit -> skipping challenges", sc, lim);
+            bot.cg_score_halted = true;
+            bot.cg_active_bb_challenge = false;
+            bot.cg_active_mv_challenge = false;
+            if cfg.force_switch_if_no_event {
+                bot.cg_force_switch_requested = true;
+            }
+            bot.record_clan_games_status(score_opt, limit_opt, Some("Maxed".to_string()), None);
+            close_with_warn(bot, &roi).await;
+            return Ok(CgRoutineOutcome::Proceed);
+        }
+    }
+
     // Purge-only window (reached stop score with more than purge_until_days left).
     if let (Some((sc, lim)), Some(rem)) = (score_pair, rem_mins) {
         if cfg.should_purge_only(sc, lim, rem) {
+            bot.cg_score_halted = true;
             if cfg.auto_purge {
                 let row12 = board::scan_region_hits(&screen, roi.board_rect, &png_paths);
                 if let Some(target) = row12.first() {
@@ -295,174 +382,183 @@ async fn run_clan_games_routine_inner(
 
     let mut outcome = CgRoutineOutcome::Proceed;
     let mut started_opt = None;
-    let mut purge_target: Option<(i32, i32)> = None;
+    let mut purge_target: Option<(i32, i32, bool, String)> = None;
 
-    match scope {
-        CgRunScope::MainOnly => {
-            let mv_cand_hits_r12: Vec<board::BoardHit> = hits_r12
-                .iter()
-                .filter(|h| h.could_be_enabled_mv(&cfg))
-                .cloned()
-                .collect();
-            let (cands_r12, fast_started) =
-                board::probe_candidates(bot, &mv_cand_hits_r12, &roi, &cfg, Some(false)).await?;
-            if fast_started.is_some() {
-                started_opt = fast_started;
+    let effective_bb_only = scope == CgRunScope::BbOnly
+        || cfg.challenge_mode == xbemod_common::clan_games::CgChallengeMode::BbOnly;
+
+    if effective_bb_only {
+        let bb_hits_r12: Vec<board::BoardHit> = hits_r12
+            .iter()
+            .filter(|h| h.could_be_enabled_bb(&cfg))
+            .cloned()
+            .collect();
+        let (cands_r12, fast_r12) =
+            board::probe_candidates(bot, &bb_hits_r12, &roi, &cfg, Some(true)).await?;
+        if fast_r12.is_some() {
+            started_opt = fast_r12;
+        } else {
+            let mut bb_r12: Vec<CgTileCandidate> =
+                cands_r12.into_iter().filter(|c| c.is_bb).collect();
+            if !bb_r12.is_empty() {
+                started_opt = board::start_best_candidate(bot, &mut bb_r12, &roi).await?;
             } else {
-                let mut mv_r12: Vec<CgTileCandidate> =
-                    cands_r12.iter().filter(|c| !c.is_bb).cloned().collect();
-                if !mv_r12.is_empty() {
-                    started_opt = board::start_best_candidate(bot, &mut mv_r12, &roi).await?;
+                tracing::info!("Clan Games: no BB event on rows 1-2, scrolling to row 3");
+                let screen3 = board::scroll_to_row3(bot, &roi).await?;
+                let hits_r3 = board::scan_region_hits(&screen3, roi.row3_rect, &png_paths);
+                let bb_hits_r3: Vec<board::BoardHit> = hits_r3
+                    .iter()
+                    .filter(|h| h.could_be_enabled_bb(&cfg))
+                    .cloned()
+                    .collect();
+                let (cands_r3, fast_r3) =
+                    board::probe_candidates(bot, &bb_hits_r3, &roi, &cfg, Some(true)).await?;
+                if fast_r3.is_some() {
+                    started_opt = fast_r3;
                 } else {
-                    let mut bb_from_shared_r12: Vec<CgTileCandidate> =
-                        cands_r12.into_iter().filter(|c| c.is_bb).collect();
-
-                    tracing::info!("Clan Games: no MV event on rows 1-2, scrolling to row 3");
-                    let screen3 = board::scroll_to_row3(bot, &roi).await?;
-                    let hits_r3 = board::scan_region_hits(&screen3, roi.row3_rect, &png_paths);
-
-                    let mv_cand_hits_r3: Vec<board::BoardHit> = hits_r3
-                        .iter()
-                        .filter(|h| h.could_be_enabled_mv(&cfg))
-                        .cloned()
-                        .collect();
-                    let (cands_r3, fast_mv_r3) =
-                        board::probe_candidates(bot, &mv_cand_hits_r3, &roi, &cfg, Some(false))
-                            .await?;
-                    if fast_mv_r3.is_some() {
-                        started_opt = fast_mv_r3;
+                    let mut bb_r3: Vec<CgTileCandidate> =
+                        cands_r3.into_iter().filter(|c| c.is_bb).collect();
+                    if !bb_r3.is_empty() {
+                        started_opt =
+                            board::start_best_candidate(bot, &mut bb_r3, &roi).await?;
                     } else {
-                        let mut mv_r3: Vec<CgTileCandidate> =
-                            cands_r3.iter().filter(|c| !c.is_bb).cloned().collect();
-                        if !mv_r3.is_empty() {
-                            started_opt =
-                                board::start_best_candidate(bot, &mut mv_r3, &roi).await?;
-                        } else {
-                            // No MV on rows 1-3 -> try BB on row 3 first, then rows 1-2.
-                            let mut bb_r3_cands: Vec<CgTileCandidate> =
-                                cands_r3.into_iter().filter(|c| c.is_bb).collect();
-                            let bb_extra_r3: Vec<board::BoardHit> = hits_r3
-                                .iter()
-                                .filter(|h| {
-                                    h.could_be_enabled_bb(&cfg) && !h.could_be_enabled_mv(&cfg)
-                                })
-                                .cloned()
-                                .collect();
-                            let (extra_cands_r3, fast_bb_r3) = board::probe_candidates(
-                                bot,
-                                &bb_extra_r3,
-                                &roi,
-                                &cfg,
-                                if bb_r3_cands.is_empty() { Some(true) } else { None },
-                            )
-                            .await?;
-                            if fast_bb_r3.is_some() {
-                                started_opt = fast_bb_r3;
-                                outcome = CgRoutineOutcome::SkipMvGoToBb;
-                            } else {
-                                bb_r3_cands.extend(extra_cands_r3.into_iter().filter(|c| c.is_bb));
-                                if !bb_r3_cands.is_empty() {
-                                    started_opt =
-                                        board::start_best_candidate(bot, &mut bb_r3_cands, &roi)
-                                            .await?;
-                                    if started_opt.is_some() {
-                                        outcome = CgRoutineOutcome::SkipMvGoToBb;
-                                    }
-                                } else {
-                                    let has_bb_r12 = !bb_from_shared_r12.is_empty()
-                                        || hits_r12.iter().any(|h| {
-                                            h.could_be_enabled_bb(&cfg)
-                                                && !h.could_be_enabled_mv(&cfg)
-                                        });
-                                    if has_bb_r12 {
-                                        tracing::info!(
-                                            "Clan Games: no MV event, checking BB on rows 1-2 -> scrolling back up"
-                                        );
-                                        let screen_top = board::scroll_back_to_top(bot, &roi).await?;
-                                        let top_hits = board::scan_region_hits(
-                                            &screen_top,
-                                            roi.board_rect,
-                                            &png_paths,
-                                        );
-                                        let bb_top_hits: Vec<board::BoardHit> = top_hits
-                                            .into_iter()
-                                            .filter(|h| h.could_be_enabled_bb(&cfg))
-                                            .collect();
-                                        let (top_cands, fast_top) = board::probe_candidates(
-                                            bot,
-                                            &bb_top_hits,
-                                            &roi,
-                                            &cfg,
-                                            Some(true),
-                                        )
-                                        .await?;
-                                        if fast_top.is_some() {
-                                            started_opt = fast_top;
-                                            outcome = CgRoutineOutcome::SkipMvGoToBb;
-                                        } else {
-                                            let mut bb_top: Vec<CgTileCandidate> = top_cands
-                                                .into_iter()
-                                                .filter(|c| c.is_bb)
-                                                .collect();
-                                            if bb_top.is_empty() && !bb_from_shared_r12.is_empty() {
-                                                bb_top = std::mem::take(&mut bb_from_shared_r12);
-                                            }
-                                            started_opt = board::start_best_candidate(
-                                                bot,
-                                                &mut bb_top,
-                                                &roi,
-                                            )
-                                            .await?;
-                                            if started_opt.is_some() {
-                                                outcome = CgRoutineOutcome::SkipMvGoToBb;
-                                            }
-                                        }
-                                    } else {
-                                        purge_target = hits_r3.first().map(|h| h.m.center());
-                                    }
-                                }
-                            }
-                        }
+                        purge_target = pick_purge_target(&cfg, &hits_r12, &hits_r3, true);
                     }
                 }
             }
         }
-        CgRunScope::BbOnly => {
-            let bb_hits_r12: Vec<board::BoardHit> = hits_r12
-                .iter()
-                .filter(|h| h.could_be_enabled_bb(&cfg))
-                .cloned()
-                .collect();
-            let (cands_r12, fast_r12) =
-                board::probe_candidates(bot, &bb_hits_r12, &roi, &cfg, Some(true)).await?;
-            if fast_r12.is_some() {
-                started_opt = fast_r12;
+        if scope == CgRunScope::MainOnly && started_opt.is_some() {
+            outcome = CgRoutineOutcome::SkipMvGoToBb;
+        }
+    } else {
+        let allow_bb_fallback = cfg.allows_bb();
+        let mv_cand_hits_r12: Vec<board::BoardHit> = hits_r12
+            .iter()
+            .filter(|h| h.could_be_enabled_mv(&cfg))
+            .cloned()
+            .collect();
+        let (cands_r12, fast_started) =
+            board::probe_candidates(bot, &mv_cand_hits_r12, &roi, &cfg, Some(false)).await?;
+        if fast_started.is_some() {
+            started_opt = fast_started;
+        } else {
+            let mut mv_r12: Vec<CgTileCandidate> =
+                cands_r12.iter().filter(|c| !c.is_bb).cloned().collect();
+            if !mv_r12.is_empty() {
+                started_opt = board::start_best_candidate(bot, &mut mv_r12, &roi).await?;
             } else {
-                let mut bb_r12: Vec<CgTileCandidate> =
+                let mut bb_from_shared_r12: Vec<CgTileCandidate> =
                     cands_r12.into_iter().filter(|c| c.is_bb).collect();
-                if !bb_r12.is_empty() {
-                    started_opt = board::start_best_candidate(bot, &mut bb_r12, &roi).await?;
+
+                tracing::info!("Clan Games: no MV event on rows 1-2, scrolling to row 3");
+                let screen3 = board::scroll_to_row3(bot, &roi).await?;
+                let hits_r3 = board::scan_region_hits(&screen3, roi.row3_rect, &png_paths);
+
+                let mv_cand_hits_r3: Vec<board::BoardHit> = hits_r3
+                    .iter()
+                    .filter(|h| h.could_be_enabled_mv(&cfg))
+                    .cloned()
+                    .collect();
+                let (cands_r3, fast_mv_r3) =
+                    board::probe_candidates(bot, &mv_cand_hits_r3, &roi, &cfg, Some(false))
+                        .await?;
+                if fast_mv_r3.is_some() {
+                    started_opt = fast_mv_r3;
                 } else {
-                    tracing::info!("Clan Games: no BB event on rows 1-2, scrolling to row 3");
-                    let screen3 = board::scroll_to_row3(bot, &roi).await?;
-                    let hits_r3 = board::scan_region_hits(&screen3, roi.row3_rect, &png_paths);
-                    let bb_hits_r3: Vec<board::BoardHit> = hits_r3
-                        .iter()
-                        .filter(|h| h.could_be_enabled_bb(&cfg))
-                        .cloned()
-                        .collect();
-                    let (cands_r3, fast_r3) =
-                        board::probe_candidates(bot, &bb_hits_r3, &roi, &cfg, Some(true)).await?;
-                    if fast_r3.is_some() {
-                        started_opt = fast_r3;
+                    let mut mv_r3: Vec<CgTileCandidate> =
+                        cands_r3.iter().filter(|c| !c.is_bb).cloned().collect();
+                    if !mv_r3.is_empty() {
+                        started_opt =
+                            board::start_best_candidate(bot, &mut mv_r3, &roi).await?;
+                    } else if !allow_bb_fallback {
+                        purge_target = pick_purge_target(&cfg, &hits_r12, &hits_r3, true);
                     } else {
-                        let mut bb_r3: Vec<CgTileCandidate> =
+                        // No MV on rows 1-3 -> try BB on row 3 first, then rows 1-2.
+                        let mut bb_r3_cands: Vec<CgTileCandidate> =
                             cands_r3.into_iter().filter(|c| c.is_bb).collect();
-                        if !bb_r3.is_empty() {
-                            started_opt =
-                                board::start_best_candidate(bot, &mut bb_r3, &roi).await?;
+                        let bb_extra_r3: Vec<board::BoardHit> = hits_r3
+                            .iter()
+                            .filter(|h| {
+                                h.could_be_enabled_bb(&cfg) && !h.could_be_enabled_mv(&cfg)
+                            })
+                            .cloned()
+                            .collect();
+                        let (extra_cands_r3, fast_bb_r3) = board::probe_candidates(
+                            bot,
+                            &bb_extra_r3,
+                            &roi,
+                            &cfg,
+                            if bb_r3_cands.is_empty() { Some(true) } else { None },
+                        )
+                        .await?;
+                        if fast_bb_r3.is_some() {
+                            started_opt = fast_bb_r3;
+                            outcome = CgRoutineOutcome::SkipMvGoToBb;
                         } else {
-                            purge_target = hits_r3.first().map(|h| h.m.center());
+                            bb_r3_cands.extend(extra_cands_r3.into_iter().filter(|c| c.is_bb));
+                            if !bb_r3_cands.is_empty() {
+                                started_opt =
+                                    board::start_best_candidate(bot, &mut bb_r3_cands, &roi)
+                                        .await?;
+                                if started_opt.is_some() {
+                                    outcome = CgRoutineOutcome::SkipMvGoToBb;
+                                }
+                            } else {
+                                let has_bb_r12 = !bb_from_shared_r12.is_empty()
+                                    || hits_r12.iter().any(|h| {
+                                        h.could_be_enabled_bb(&cfg)
+                                            && !h.could_be_enabled_mv(&cfg)
+                                    });
+                                if has_bb_r12 {
+                                    tracing::info!(
+                                        "Clan Games: no MV event, checking BB on rows 1-2 -> scrolling back up"
+                                    );
+                                    let screen_top = board::scroll_back_to_top(bot, &roi).await?;
+                                    let top_hits = board::scan_region_hits(
+                                        &screen_top,
+                                        roi.board_rect,
+                                        &png_paths,
+                                    );
+                                    let bb_top_hits: Vec<board::BoardHit> = top_hits
+                                        .iter()
+                                        .filter(|h| h.could_be_enabled_bb(&cfg))
+                                        .cloned()
+                                        .collect();
+                                    let (top_cands, fast_top) = board::probe_candidates(
+                                        bot,
+                                        &bb_top_hits,
+                                        &roi,
+                                        &cfg,
+                                        Some(true),
+                                    )
+                                    .await?;
+                                    if fast_top.is_some() {
+                                        started_opt = fast_top;
+                                        outcome = CgRoutineOutcome::SkipMvGoToBb;
+                                    } else {
+                                        let mut bb_top: Vec<CgTileCandidate> = top_cands
+                                            .into_iter()
+                                            .filter(|c| c.is_bb)
+                                            .collect();
+                                        if bb_top.is_empty() && !bb_from_shared_r12.is_empty() {
+                                            bb_top = std::mem::take(&mut bb_from_shared_r12);
+                                        }
+                                        started_opt = board::start_best_candidate(
+                                            bot,
+                                            &mut bb_top,
+                                            &roi,
+                                        )
+                                        .await?;
+                                        if started_opt.is_some() {
+                                            outcome = CgRoutineOutcome::SkipMvGoToBb;
+                                        } else {
+                                            purge_target = pick_purge_target(&cfg, &top_hits, &[], false);
+                                        }
+                                    }
+                                } else {
+                                    purge_target = pick_purge_target(&cfg, &hits_r12, &hits_r3, true);
+                                }
+                            }
                         }
                     }
                 }
@@ -485,9 +581,16 @@ async fn run_clan_games_routine_inner(
     } else {
         bot.cg_active_bb_challenge = false;
         bot.cg_active_mv_challenge = false;
+        if scope == CgRunScope::MainOnly && !bot.cg_score_halted {
+            outcome = CgRoutineOutcome::SkipMvNoChallenge;
+        }
         let mut status = "No matching event".to_string();
         if cfg.auto_purge {
-            if let Some((px, py)) = purge_target {
+            if let Some((px, py, need_scroll_top, pid)) = purge_target {
+                if need_scroll_top {
+                    let _ = board::scroll_back_to_top(bot, &roi).await?;
+                }
+                tracing::info!("Clan Games: purging {} @ ({},{}) (mode={:?})", pid, px, py, cfg.challenge_mode);
                 match purge::purge_tile(bot, px, py, &roi).await? {
                     purge::PurgeOutcome::Cooldown => {
                         bot.cg_purged_this_visit = true;
@@ -735,4 +838,44 @@ pub async fn try_purge_before_switch(bot: &mut Bot) -> Result<()> {
 
     close_with_warn(bot, &roi).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod mode_purge_tests {
+    use super::*;
+    use xbemod_common::clan_games::{CgChallengeMode, ClanGamesConfig};
+
+    fn mk_hit(id: &str, x: i32, y: i32, is_bb: bool, is_shared: bool) -> board::BoardHit {
+        board::BoardHit {
+            id: id.to_string(),
+            stem: id.to_string(),
+            m: xbemod_vision::Match { x, y, w: 40, h: 40, confidence: 0.99, scale: 1.0 },
+            is_bb,
+            is_shared,
+        }
+    }
+
+    #[test]
+    fn pick_purge_target_respects_mode_and_falls_back_to_tile1() {
+        let mv_dis = mk_hit("D-GoldGrab", 100, 100, false, false);
+        let bb_dis = mk_hit("B-StarC", 200, 100, true, false);
+        let r12 = vec![mv_dis.clone(), bb_dis.clone()];
+
+        let mut cfg = ClanGamesConfig::default();
+        cfg.challenge_mode = CgChallengeMode::BbOnly;
+        let pick_bb = pick_purge_target(&cfg, &r12, &[], false).unwrap();
+        assert_eq!(pick_bb.3, "B-StarC");
+        assert!(!pick_bb.2);
+
+        cfg.challenge_mode = CgChallengeMode::MvOnly;
+        let pick_mv = pick_purge_target(&cfg, &r12, &[], false).unwrap();
+        assert_eq!(pick_mv.3, "D-GoldGrab");
+
+        // No disabled BB tile on board -> fallback to tile 1 (scrolling up if currently on row 3).
+        cfg.challenge_mode = CgChallengeMode::BbOnly;
+        let only_mv = vec![mv_dis];
+        let fb = pick_purge_target(&cfg, &only_mv, &[], true).unwrap();
+        assert_eq!(fb.3, "D-GoldGrab");
+        assert!(fb.2);
+    }
 }

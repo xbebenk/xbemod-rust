@@ -254,6 +254,7 @@ pub fn list_subdirs(dir: impl AsRef<Path>) -> Result<Vec<(String, PathBuf)>> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "embed-assets")]
     #[test]
     fn embedded_assets_are_bundled_and_readable() {
         assert!(is_dir(Path::new("assets/ocr_symbols")));

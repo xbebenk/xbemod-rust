@@ -33,7 +33,7 @@ pub async fn purge_tile(
     roi: &ClanGamesRoiConfig,
 ) -> Result<PurgeOutcome> {
     let trash_path = Path::new(CG_UI_TEMPLATES_DIR).join("trash_btn.png");
-    if !trash_path.exists() {
+    if !xbemod_vision::assets::exists(&trash_path) {
         tracing::warn!("Clan Games purge: missing {}", trash_path.display());
         return Ok(PurgeOutcome::Failed);
     }

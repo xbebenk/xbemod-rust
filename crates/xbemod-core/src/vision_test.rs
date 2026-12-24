@@ -1618,6 +1618,14 @@ pub async fn test_detect_own_th_with_probe(
     crate::village::townhall::detect_own_th_level_with_probe(bot, true).await
 }
 
+/// Vision Tester: locate Main Village Clan Castle inside diamond (saves locate_cc_raw.png & locate_cc_overlay.png).
+pub async fn test_locate_clan_castle_with_probe(
+    bot: &mut crate::Bot,
+) -> Result<crate::village::treasury::ClanCastleProbeOutcome> {
+    converge_before_own_th_test(bot).await?;
+    crate::village::treasury::locate_clan_castle_with_probe(bot, true).await
+}
+
 fn draw_rect_bounds(
     img: &mut xbemod_vision::Image,
     bounds: (i32, i32, i32, i32),
@@ -3322,7 +3330,7 @@ pub async fn test_clan_games_open_window(bot: &mut crate::Bot) -> Result<String>
 
     let caravan_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
         .join("caravan.png");
-    if !caravan_path.exists() {
+    if !xbemod_vision::assets::exists(&caravan_path) {
         let _ = overlay.save(dbg_dir.join("cg_caravan_overlay.png"));
         return Ok(format!(
             "Missing caravan template: {}",
@@ -3528,16 +3536,14 @@ pub async fn test_clan_games_find_challenges(bot: &mut crate::Bot, probe_start_b
     draw_rect_bounds(&mut overlay, bounds, (255, 220, 0, 255), 2);
 
     let dir = std::path::Path::new(crate::clan_games::roi::CG_CHALLENGE_TEMPLATES_DIR);
-    let mut png_paths: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .flatten()
-            .map(|e| e.path())
+    let mut png_paths: Vec<std::path::PathBuf> = match xbemod_vision::assets::list_files(dir) {
+        Ok(entries) => entries
+            .into_iter()
             .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("png"))
-                        .unwrap_or(false)
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("png"))
+                    .unwrap_or(false)
             })
             .collect(),
         Err(_) => Vec::new(),
@@ -3673,7 +3679,7 @@ pub async fn test_clan_games_find_challenges(bot: &mut crate::Bot, probe_start_b
     if probe_start_btn && !hits.is_empty() {
         let start_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
             .join("start_btn.png");
-        if !start_path.exists() {
+        if !xbemod_vision::assets::exists(&start_path) {
             lines.push(format!(
                 "START_BTN PROBE SKIPPED: missing {}",
                 start_path.display()
@@ -3855,7 +3861,7 @@ pub async fn test_clan_games_find_challenges(bot: &mut crate::Bot, probe_start_b
     let cd_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
         .join("cooldown_title.png");
     let mut cooldown_open = false;
-    if cd_path.exists() {
+    if xbemod_vision::assets::exists(&cd_path) {
         if let Ok(cd_tmpl) = xbemod_vision::Template::load(&cd_path) {
             let cd_matcher = xbemod_vision::TemplateMatcher {
                 scales: vec![1.0],
@@ -4062,7 +4068,7 @@ pub async fn test_clan_games_start_first(bot: &mut crate::Bot) -> Result<String>
 
     let start_path = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR)
         .join("start_btn.png");
-    if !start_path.exists() {
+    if !xbemod_vision::assets::exists(&start_path) {
         return Ok(format!(
             "CG StartFirst | ABORTED: missing {}",
             start_path.display()
@@ -4070,16 +4076,14 @@ pub async fn test_clan_games_start_first(bot: &mut crate::Bot) -> Result<String>
     }
 
     let dir = std::path::Path::new(crate::clan_games::roi::CG_CHALLENGE_TEMPLATES_DIR);
-    let mut png_paths: Vec<std::path::PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .flatten()
-            .map(|e| e.path())
+    let mut png_paths: Vec<std::path::PathBuf> = match xbemod_vision::assets::list_files(dir) {
+        Ok(entries) => entries
+            .into_iter()
             .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("png"))
-                        .unwrap_or(false)
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("png"))
+                    .unwrap_or(false)
             })
             .collect(),
         Err(_) => Vec::new(),
@@ -4218,7 +4222,7 @@ pub async fn test_clan_games_active_slot(bot: &mut crate::Bot, auto_trash: bool)
         let _ = pop.save(dbg_dir.join("cg_failed_slot_raw.png"));
 
         let mut trash_hit = None;
-        if trash_path.exists() {
+        if xbemod_vision::assets::exists(&trash_path) {
             if let Ok(trash_tmpl) = xbemod_vision::Template::load(&trash_path) {
                 for attempt in 0..10 {
                     if attempt > 0 {
@@ -4389,7 +4393,7 @@ pub async fn test_clan_games_active_slot(bot: &mut crate::Bot, auto_trash: bool)
     let mut marker_note = "non-shared (no tap needed)".to_string();
 
     if let Some((mv_id, bb_id)) = twin {
-        if !trash_path.exists() {
+        if !xbemod_vision::assets::exists(&trash_path) {
             return Ok(format!(
                 "CG ActiveSlot | matched shared {} ({}) conf={:.3} | ABORTED: missing {}",
                 raw_id, stem, tile_m.confidence, trash_path.display()
@@ -4437,7 +4441,7 @@ pub async fn test_clan_games_active_slot(bot: &mut crate::Bot, auto_trash: bool)
         };
         let check_marker = |name: &str| -> (String, Option<xbemod_vision::Match>) {
             let p = std::path::Path::new(crate::clan_games::roi::CG_UI_TEMPLATES_DIR).join(name);
-            if !p.exists() {
+            if !xbemod_vision::assets::exists(&p) {
                 return (format!("{}=missing", name), None);
             }
             let Ok(t) = xbemod_vision::Template::load(&p) else {
@@ -4509,7 +4513,7 @@ pub async fn test_clan_games_active_slot(bot: &mut crate::Bot, auto_trash: bool)
     }
 
     if !popup_open {
-        if !trash_path.exists() {
+        if !xbemod_vision::assets::exists(&trash_path) {
             return Ok(format!(
                 "CG ActiveSlot | id={} DISABLED | ABORTED: missing {}",
                 resolved_id, trash_path.display()

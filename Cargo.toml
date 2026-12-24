@@ -13,7 +13,7 @@ members = [
 default-members = ["crates/xbemod"]
 
 [workspace.package]
-version = "0.4.6"
+version = "0.4.7"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -34,8 +34,8 @@ egui = "0.28"
 eframe = "0.28"
 
 [profile.release]
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 panic = "abort"
 strip = true
 opt-level = 3

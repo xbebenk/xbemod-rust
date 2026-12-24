@@ -5,6 +5,10 @@ description = "Vision stack: screen capture, template matching, color analysis, 
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+embed-assets = []
+
 [dependencies]
 serde = { workspace = true }
 thiserror = { workspace = true }

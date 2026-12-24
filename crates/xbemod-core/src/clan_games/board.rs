@@ -120,7 +120,7 @@ pub async fn open_clan_games_window(bot: &mut Bot, roi: &ClanGamesRoiConfig) -> 
     }
 
     let caravan_path = Path::new(CG_UI_TEMPLATES_DIR).join("caravan.png");
-    if !caravan_path.exists() {
+    if !xbemod_vision::assets::exists(&caravan_path) {
         tracing::warn!("Clan Games: missing {}", caravan_path.display());
         return Ok(false);
     }
@@ -173,7 +173,7 @@ pub async fn close_clan_games_window(bot: &mut Bot, roi: &ClanGamesRoiConfig) ->
 /// Return `true` if the `Challenge Cooldown` popup is currently displayed.
 pub fn is_cooldown_popup_open(img: &xbemod_vision::Image, roi: &ClanGamesRoiConfig) -> bool {
     let cd_path = Path::new(CG_UI_TEMPLATES_DIR).join("cooldown_title.png");
-    if !cd_path.exists() {
+    if !xbemod_vision::assets::exists(&cd_path) {
         return false;
     }
     let Ok(cd_tmpl) = xbemod_vision::Template::load(&cd_path) else {
@@ -285,7 +285,7 @@ pub async fn handle_active_slot1(
     let mut resolved_id = raw_id.clone();
 
     if let Some((mv_id, bb_id)) = twin {
-        if !trash_path.exists() {
+        if !xbemod_vision::assets::exists(&trash_path) {
             return Ok(ActiveSlotOutcome::Unknown);
         }
         let trash_tmpl = xbemod_vision::Template::load(&trash_path)?;
@@ -358,7 +358,7 @@ pub async fn handle_active_slot1(
 
     // Disabled active challenge + auto_purge -> Trash via trash_btn -> ConfirmAttackWindow OK
     if !popup_open {
-        if !trash_path.exists() {
+        if !xbemod_vision::assets::exists(&trash_path) {
             return Ok(ActiveSlotOutcome::DisabledKept {
                 id: resolved_id,
                 is_bb,
@@ -428,7 +428,7 @@ pub async fn clear_failed_slot1(
     roi: &ClanGamesRoiConfig,
 ) -> Result<Option<xbemod_vision::Image>> {
     let trash_path = Path::new(CG_UI_TEMPLATES_DIR).join("trash_btn.png");
-    if !trash_path.exists() {
+    if !xbemod_vision::assets::exists(&trash_path) {
         tracing::warn!("Clan Games: missing {} for failed slot", trash_path.display());
         return Ok(None);
     }
@@ -535,18 +535,16 @@ pub fn read_event_remaining_minutes(
 /// List sorted `.png` template paths under `assets/templates/clan_games/challenges/`.
 pub fn list_challenge_template_paths() -> Vec<PathBuf> {
     let dir = Path::new(CG_CHALLENGE_TEMPLATES_DIR);
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(entries) = xbemod_vision::assets::list_files(dir) else {
         return Vec::new();
     };
-    let mut paths: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
+    let mut paths: Vec<PathBuf> = entries
+        .into_iter()
         .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("png"))
-                    .unwrap_or(false)
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("png"))
+                .unwrap_or(false)
         })
         .collect();
     paths.sort();
@@ -851,7 +849,7 @@ pub fn inspect_challenge_progress(
     let title_path = Path::new(CG_UI_TEMPLATES_DIR).join("challenge_progress_title.png");
     let btn_path = Path::new(CG_UI_TEMPLATES_DIR).join("new_challenge_btn.png");
 
-    let title_best = if title_path.exists() {
+    let title_best = if xbemod_vision::assets::exists(&title_path) {
         xbemod_vision::Template::load(&title_path)
             .ok()
             .and_then(|t| matcher.find_best_region(screen, &t, bounds))
@@ -860,7 +858,7 @@ pub fn inspect_challenge_progress(
         None
     };
 
-    let btn_best = if btn_path.exists() {
+    let btn_best = if xbemod_vision::assets::exists(&btn_path) {
         xbemod_vision::Template::load(&btn_path)
             .ok()
             .and_then(|t| matcher.find_best_region(screen, &t, bounds))
@@ -927,7 +925,7 @@ pub async fn poll_challenge_progress(
 pub async fn open_clan_games_via_new_challenge(
     bot: &mut Bot,
     tap_xy: (i32, i32),
-    _roi: &ClanGamesRoiConfig,
+    roi: &ClanGamesRoiConfig,
 ) -> Result<bool> {
     let analyzer = xbemod_vision::ColorAnalyzer::new();
     let (cx, cy) = tap_xy;
@@ -946,6 +944,32 @@ pub async fn open_clan_games_via_new_challenge(
                 cy,
                 waited_ms
             );
+            // Wait for the completed challenge's yellow slot-1 border to clear
+            // before reading score / remaining time / slot-1 state.
+            let mut cur = s;
+            let mut yellow_waited_ms: u64 = 0;
+            let yellow_step_ms: u64 = 250;
+            let yellow_max_ms: u64 = 5000;
+            while is_slot1_active(&cur, roi) && yellow_waited_ms < yellow_max_ms {
+                if bot.check_abort().is_some() {
+                    return Ok(false);
+                }
+                wait_ms(yellow_step_ms).await;
+                yellow_waited_ms = yellow_waited_ms.saturating_add(yellow_step_ms);
+                cur = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            }
+            if is_slot1_active(&cur, roi) {
+                tracing::warn!(
+                    "Clan Games: slot 1 yellow border still active after {}ms; waiting 500ms and continuing",
+                    yellow_waited_ms
+                );
+            } else {
+                tracing::info!(
+                    "Clan Games: slot 1 yellow border cleared after {}ms; waiting 500ms for settle",
+                    yellow_waited_ms
+                );
+            }
+            wait_ms(500).await;
             return Ok(true);
         }
         wait_ms(300).await;

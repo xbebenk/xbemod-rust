@@ -81,7 +81,7 @@ pub struct GeneralConfig {
     /// Optional human-readable names per Supercell ID slot (`"1".."16"` -> `"Main TH16"`).
     /// String keys keep TOML serialization compatible and deterministic.
     pub account_names: std::collections::BTreeMap<String, String>,
-    /// Cached/persisted Town Hall level per Supercell ID slot (`"1".."16"` -> `1..=18`).
+    /// Cached/persisted Town Hall level per Supercell ID slot (`"1".."16"` -> `1..=19`).
     /// Prevents falling back to TH=0 when a hero/animation temporarily blocks the TH.
     pub account_th_levels: std::collections::BTreeMap<String, u8>,
     /// Persist GUI debug log toggle state (`DEBUG` filter + runtime tracing level).
@@ -116,18 +116,18 @@ impl GeneralConfig {
         }
     }
 
-    /// Return the persisted Town Hall level (`1..=18`) for a Supercell ID slot (1..=16).
+    /// Return the persisted Town Hall level (`1..=19`) for a Supercell ID slot (1..=16).
     pub fn account_th(&self, slot: u32) -> Option<u8> {
         self.account_th_levels
             .get(&slot.to_string())
             .copied()
-            .filter(|&th| (1..=18).contains(&th))
+            .filter(|&th| (1..=19).contains(&th))
     }
 
-    /// Persist or clear the Town Hall level (`1..=18`, `0` clears) for a Supercell ID slot.
+    /// Persist or clear the Town Hall level (`1..=19`, `0` clears) for a Supercell ID slot.
     pub fn set_account_th(&mut self, slot: u32, th: u8) {
         let key = slot.to_string();
-        if (1..=18).contains(&th) {
+        if (1..=19).contains(&th) {
             self.account_th_levels.insert(key, th);
         } else {
             self.account_th_levels.remove(&key);
@@ -844,22 +844,22 @@ pub fn validate_config(config: &BotConfig) -> anyhow::Result<()> {
     if config.general.emulator.is_empty() {
         anyhow::bail!("emulator must not be empty");
     }
-    if config.upgrade.town_hall_level > 18 {
+    if config.upgrade.town_hall_level > 19 {
         anyhow::bail!(
-            "upgrade.town_hall_level must be between 0 and 18 (got {})",
+            "upgrade.town_hall_level must be between 0 and 19 (got {})",
             config.upgrade.town_hall_level
         );
     }
     if config.upgrade.stay_at_th_level > 18 {
         anyhow::bail!(
-            "upgrade.stay_at_th_level must be between 0 and 18 (got {})",
+            "upgrade.stay_at_th_level must be between 0 and 19 (got {})",
             config.upgrade.stay_at_th_level
         );
     }
     for (slot_key, &th) in &config.general.account_th_levels {
-        if !(1..=18).contains(&th) {
+        if !(1..=19).contains(&th) {
             anyhow::bail!(
-                "general.account_th_levels[{}] must be between 1 and 18 (got {})",
+                "general.account_th_levels[{}] must be between 1 and 19 (got {})",
                 slot_key,
                 th
             );

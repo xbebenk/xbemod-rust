@@ -21,6 +21,7 @@ pub mod objects;
 pub mod obstacles;
 pub mod scenery;
 pub mod townhall;
+pub mod treasury;
 pub mod view;
 
 /// Zoom out the village view using a minitouch pinch-in script.

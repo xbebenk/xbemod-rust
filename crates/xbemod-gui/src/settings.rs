@@ -221,7 +221,7 @@ impl ConfigApp {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(&mut s.config.upgrade.town_hall_level)
-                                    .range(0..=18)
+                                    .range(0..=19)
                                     .prefix("TH "),
                             )
                             .on_hover_text(xbemod_common::tr("settings.upgrades.th_level_hint"));
@@ -240,7 +240,7 @@ impl ConfigApp {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::DragValue::new(&mut s.config.upgrade.stay_at_th_level)
-                                    .range(0..=18)
+                                    .range(0..=19)
                                     .prefix("Max TH "),
                             )
                             .on_hover_text(xbemod_common::tr("settings.upgrades.stay_at_th_hint"));

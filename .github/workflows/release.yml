@@ -54,6 +54,9 @@ jobs:
       - name: Run workspace unit tests
         run: cargo test --workspace
 
+      - name: Run embedded-assets unit test
+        run: cargo test -p xbemod-vision --features embed-assets
+
       - name: Build standalone release binary
         run: cargo build --release
 

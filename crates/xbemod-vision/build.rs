@@ -1,4 +1,4 @@
-//! Build script: embed `<workspace>/assets` into the binary as fallback storage.
+//! Build script: embed `<workspace>/assets` into the binary when `embed-assets` feature is enabled.
 
 use std::env;
 use std::fs;
@@ -25,6 +25,19 @@ fn collect_files(root: &Path, cur: &Path, out: &mut Vec<(String, PathBuf)>) {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_EMBED_ASSETS");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let dest = out_dir.join("embedded_assets.rs");
+
+    if env::var_os("CARGO_FEATURE_EMBED_ASSETS").is_none() {
+        fs::write(
+            dest,
+            "pub static EMBEDDED_ASSETS: &[(&str, &[u8])] = &[];\n",
+        )
+        .expect("write empty embedded_assets.rs");
+        return;
+    }
+
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let assets_dir = manifest_dir.join("..").join("..").join("assets");
     println!("cargo:rerun-if-changed={}", assets_dir.display());
@@ -34,9 +47,6 @@ fn main() {
         collect_files(&assets_dir, &assets_dir, &mut files);
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let dest = out_dir.join("embedded_assets.rs");
 
     let mut src = String::from("pub static EMBEDDED_ASSETS: &[(&str, &[u8])] = &[\n");
     for (rel, abs) in &files {

@@ -112,17 +112,15 @@ pub fn scan_cg_template_counts(root: &std::path::Path) -> CgTemplateCounts {
     use std::collections::HashSet;
 
     fn count_pngs(dir: &std::path::Path) -> Vec<String> {
-        let Ok(rd) = std::fs::read_dir(dir) else {
+        let Ok(entries) = xbemod_vision::assets::list_files(dir) else {
             return Vec::new();
         };
         let mut stems = Vec::new();
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("png"))
-                    .unwrap_or(false)
+        for p in entries {
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("png"))
+                .unwrap_or(false)
             {
                 if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                     stems.push(stem.to_string());

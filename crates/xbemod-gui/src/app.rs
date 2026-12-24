@@ -2203,7 +2203,7 @@ impl ConfigApp {
         if let Some(vr) = live_vr {
             self.last_village_report = Some(vr);
         }
-        if let Some(th) = live_th.filter(|&v| (1..=18).contains(&v)) {
+        if let Some(th) = live_th.filter(|&v| (1..=19).contains(&v)) {
             if let Some((Some(slot), _, _, _, _)) = &telemetry {
                 if self.config.general.account_th(*slot) != Some(th) {
                     self.config.general.set_account_th(*slot, th);
@@ -3903,6 +3903,44 @@ impl ConfigApp {
                         });
 
                     ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(xbemod_common::tr("cg.challenge_mode"))
+                                .size(12.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        let mode_lbl = match cg.challenge_mode {
+                            xbemod_common::clan_games::CgChallengeMode::All => {
+                                xbemod_common::tr("cg.mode_all")
+                            }
+                            xbemod_common::clan_games::CgChallengeMode::MvOnly => {
+                                xbemod_common::tr("cg.mode_mv_only")
+                            }
+                            xbemod_common::clan_games::CgChallengeMode::BbOnly => {
+                                xbemod_common::tr("cg.mode_bb_only")
+                            }
+                        };
+                        egui::ComboBox::from_id_source("cg_challenge_mode")
+                            .selected_text(mode_lbl)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut cg.challenge_mode,
+                                    xbemod_common::clan_games::CgChallengeMode::All,
+                                    xbemod_common::tr("cg.mode_all"),
+                                );
+                                ui.selectable_value(
+                                    &mut cg.challenge_mode,
+                                    xbemod_common::clan_games::CgChallengeMode::MvOnly,
+                                    xbemod_common::tr("cg.mode_mv_only"),
+                                );
+                                ui.selectable_value(
+                                    &mut cg.challenge_mode,
+                                    xbemod_common::clan_games::CgChallengeMode::BbOnly,
+                                    xbemod_common::tr("cg.mode_bb_only"),
+                                );
+                            });
+                    });
+                    ui.add_space(3.0);
                     widgets::toggle_switch(ui, &mut cg.auto_purge, xbemod_common::tr("cg.auto_purge"));
                     ui.add_space(3.0);
                     widgets::toggle_switch(
@@ -4752,6 +4790,68 @@ impl ConfigApp {
                                                 target: VisionTarget::Village,
                                                 level: "INFO",
                                                 log: Some(format!("VisionTester [Detect Own TH]: {}", msg)),
+                                                status: msg,
+                                                scenery: None,
+                                                detected_th: None,
+                                            })
+                                        }
+                                    }
+                                },
+                            );
+                        }
+                        if ui
+                            .button(format!("{}  Locate CC", icons::HOUSE))
+                            .on_hover_text(
+                                "Converge MainScreen -> scan Clan Castle inside diamond using assets/templates/collect/treasury/clan_castle/*.png (always saves locate_cc_raw.png & locate_cc_overlay.png)",
+                            )
+                            .clicked()
+                        {
+                            s.add_log("INFO", "VisionTester: running Locate CC...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Locate CC...",
+                                |mut b| async move {
+                                    let outcome = xbemod_core::vision_test::test_locate_clan_castle_with_probe(&mut b).await?;
+                                    match outcome.best {
+                                        Some(hit) => {
+                                            let msg = format!(
+                                                "Locate CC -> FOUND tmpl={} conf={:.2} pos=({},{}) | saved Logs/village_crops/locate_cc_overlay.png",
+                                                hit.template_name,
+                                                hit.confidence,
+                                                hit.center.0,
+                                                hit.center.1
+                                            );
+                                            Ok(VisionTaskResult {
+                                                target: VisionTarget::Village,
+                                                level: "INFO",
+                                                log: Some(format!("VisionTester [Locate CC]: {}", msg)),
+                                                status: msg,
+                                                scenery: None,
+                                                detected_th: None,
+                                            })
+                                        }
+                                        None => {
+                                            let msg = if let Some(nm) = outcome.near_miss {
+                                                format!(
+                                                    "Locate CC -> NOT FOUND (near-miss: {} conf={:.2}@({},{}), {} tmpl) | saved Logs/village_crops/locate_cc_overlay.png",
+                                                    nm.template_name,
+                                                    nm.confidence,
+                                                    nm.center.0,
+                                                    nm.center.1,
+                                                    outcome.template_count
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Locate CC -> NOT FOUND ({} tmpl in assets/templates/collect/treasury/clan_castle/) | saved Logs/village_crops/locate_cc_raw.png",
+                                                    outcome.template_count
+                                                )
+                                            };
+                                            Ok(VisionTaskResult {
+                                                target: VisionTarget::Village,
+                                                level: "INFO",
+                                                log: Some(format!("VisionTester [Locate CC]: {}", msg)),
                                                 status: msg,
                                                 scenery: None,
                                                 detected_th: None,

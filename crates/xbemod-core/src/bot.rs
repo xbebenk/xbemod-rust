@@ -178,6 +178,7 @@ pub struct Bot {
     pub last_clan_games_check: Option<Instant>,
     pub cg_active_bb_challenge: bool,
     pub cg_active_mv_challenge: bool,
+    pub cg_score_halted: bool,
     pub cg_mv_missed_progress_count: u8,
     pub cg_bb_missed_progress_count: u8,
     pub cg_purged_this_visit: bool,
@@ -427,6 +428,7 @@ impl Bot {
             last_clan_games_check: None,
             cg_active_bb_challenge: false,
             cg_active_mv_challenge: false,
+            cg_score_halted: false,
             cg_mv_missed_progress_count: 0,
             cg_bb_missed_progress_count: 0,
             cg_purged_this_visit: false,
@@ -1153,7 +1155,7 @@ impl Bot {
     /// Attack loop: up to `attacks_per_cycle` (1..=10) iterations of
     /// Search -> Attack -> Request/Donate -> VillageReport -> OwnStorage/Halt check.
     /// Returns `(did_attack, mid_halted, abort_signal)`.
-    async fn attack_loop(&mut self) -> Result<(bool, bool, Option<bool>)> {
+    async fn attack_loop(&mut self, entry_halted: bool) -> Result<(bool, bool, Option<bool>)> {
         let max_attacks = self.config.search.attacks_per_cycle.clamp(1, 10);
         let mut did_attack = false;
         let mut mid_halted = false;
@@ -1175,15 +1177,15 @@ impl Bot {
                     return Ok((did_attack, mid_halted, Some(cont)));
                 }
                 if self.cg_force_switch_requested {
-                    self.cg_force_switch_requested = false;
-                    if self.switch_accounts.len() > 1 {
-                        tracing::info!("Clan Games: force_switch_if_no_event -> switching account now");
-                        let cont = self.switch_or_halt_at_end(false).await?;
-                        return Ok((did_attack, mid_halted, cont));
-                    }
+                    tracing::info!("Clan Games: force_switch_if_no_event -> skipping MV attack; finishing normal routine before switching");
+                    break;
                 }
                 if cg_out == crate::clan_games::CgRoutineOutcome::SkipMvGoToBb {
                     tracing::info!("Clan Games: skipping MV attack, proceeding directly to Builder Base");
+                    break;
+                }
+                if cg_out == crate::clan_games::CgRoutineOutcome::SkipMvNoChallenge {
+                    tracing::info!("Clan Games: no matching challenge (or cooldown) -> skipping MV attack, continuing normal routine");
                     break;
                 }
             } else {
@@ -1193,6 +1195,16 @@ impl Bot {
                     max_attacks,
                     self.cg_mv_missed_progress_count
                 );
+            }
+            if (entry_halted || mid_halted)
+                && !(self.should_bypass_halt_for_cg() && self.cg_active_mv_challenge)
+            {
+                tracing::info!(
+                    "attack_loop: storage penuh & tidak ada MV Clan Games challenge aktif (score_halted={}); hentikan MV attack.",
+                    self.cg_score_halted
+                );
+                mid_halted = true;
+                break;
             }
             self.set_telemetry_step(&xbemod_common::tr_fmt("step.attack", &[("idx", &(idx + 1).to_string()), ("max", &max_attacks.to_string())]));
             let Some(summary) = crate::attack::run_attack_cycle(self).await? else {
@@ -1259,15 +1271,15 @@ impl Bot {
                 return Ok((did_attack, mid_halted, Some(cont)));
             }
             if self.cg_force_switch_requested {
-                self.cg_force_switch_requested = false;
-                if self.switch_accounts.len() > 1 {
-                    tracing::info!("Clan Games: force_switch_if_no_event after Completed! -> switching account now");
-                    let cont = self.switch_or_halt_at_end(false).await?;
-                    return Ok((did_attack, mid_halted, cont));
-                }
+                tracing::info!("Clan Games: force_switch_if_no_event after Completed! -> skipping remaining MV attacks; finishing normal routine before switching");
+                break;
             }
             if cg_post_out == crate::clan_games::CgRoutineOutcome::SkipMvGoToBb {
                 tracing::info!("Clan Games: Completed! -> picked BB challenge, skipping remaining MV attacks");
+                break;
+            }
+            if cg_post_out == crate::clan_games::CgRoutineOutcome::SkipMvNoChallenge {
+                tracing::info!("Clan Games: Completed! -> no matching challenge, skipping remaining MV attacks");
                 break;
             }
 
@@ -1313,14 +1325,24 @@ impl Bot {
                 post_report.total_builders
             );
             if halted_now {
-                tracing::warn!(
-                    "attack_loop: storage penuh ({:?}) setelah attack #{}/{}; hentikan sisa attack pada cycle ini.",
-                    halt_when,
-                    idx + 1,
-                    max_attacks
-                );
-                mid_halted = true;
-                break;
+                if self.should_bypass_halt_for_cg() && self.cg_active_mv_challenge {
+                    tracing::info!(
+                        "attack_loop: storage penuh ({:?}) setelah attack #{}/{}, namun MV Clan Games challenge aktif -> lanjut attack.",
+                        halt_when,
+                        idx + 1,
+                        max_attacks
+                    );
+                    mid_halted = true;
+                } else {
+                    tracing::warn!(
+                        "attack_loop: storage penuh ({:?}) setelah attack #{}/{}; hentikan sisa attack pada cycle ini.",
+                        halt_when,
+                        idx + 1,
+                        max_attacks
+                    );
+                    mid_halted = true;
+                    break;
+                }
             }
         }
 
@@ -1467,6 +1489,10 @@ impl Bot {
         }
     }
 
+    pub(crate) fn should_bypass_halt_for_cg(&self) -> bool {
+        crate::clan_games::is_cg_runtime_active(self) && !self.cg_score_halted
+    }
+
     async fn clan_games_routine(
         &mut self,
         scope: crate::clan_games::CgRunScope,
@@ -1606,16 +1632,23 @@ impl Bot {
                 HaltAttackAction::SkipAttack => {}
                 HaltAttackAction::StopBot => {
                     if self.switch_accounts.len() <= 1 {
-                        tracing::warn!(
-                            "Halt Attack ({:?}): storage penuh pada mode single-account; menghentikan bot di akhir loop.",
-                            halt_when
-                        );
-                        self.stop_reason = Some(format!("Storage penuh (Halt Attack: {:?})", halt_when));
-                        self.stop_is_fatal = false;
-                        if let Ok(mut ctrl) = self.control.lock() {
-                            *ctrl = RunState::Stopped;
+                        if self.should_bypass_halt_for_cg() {
+                            tracing::info!(
+                                "Halt Attack ({:?}): StopBot ditahan sementara karena Clan Games aktif & belum mencapai limit.",
+                                halt_when
+                            );
+                        } else {
+                            tracing::warn!(
+                                "Halt Attack ({:?}): storage penuh pada mode single-account; menghentikan bot di akhir loop.",
+                                halt_when
+                            );
+                            self.stop_reason = Some(format!("Storage penuh (Halt Attack: {:?})", halt_when));
+                            self.stop_is_fatal = false;
+                            if let Ok(mut ctrl) = self.control.lock() {
+                                *ctrl = RunState::Stopped;
+                            }
+                            return Ok(Some(false));
                         }
-                        return Ok(Some(false));
                     }
                     tracing::warn!(
                         "Halt Attack ({:?}): multi-account aktif, StopBot dialihkan ke rotasi normal.",
@@ -1783,6 +1816,7 @@ impl Bot {
         // Reset per-visit Clan Games state on every account switch.
         self.cg_active_bb_challenge = false;
         self.cg_active_mv_challenge = false;
+        self.cg_score_halted = false;
         self.cg_mv_missed_progress_count = 0;
         self.cg_bb_missed_progress_count = 0;
         self.cg_purged_this_visit = false;
@@ -2128,6 +2162,7 @@ impl Bot {
             );
         }
 
+        self.cg_score_halted = false;
         self.maybe_refresh_preview().await;
 
         // 3. FirstCheck routine (MainScreen -> Converge -> VillageReport + TH -> Upgrade-if-halted + Re-converge)
@@ -2147,7 +2182,16 @@ impl Bot {
         }
 
         let mut did_attack = false;
-        if !halted {
+        let cg_bypass_halt = halted
+            && self.config.search.enabled
+            && self.should_bypass_halt_for_cg();
+        if !halted || cg_bypass_halt {
+            if cg_bypass_halt {
+                tracing::info!(
+                    "FirstCheck: halted=true ({:?}), namun Clan Games aktif & belum mencapai limit -> lanjut attack_loop untuk cek/kerjakan MV challenge.",
+                    self.config.search.halt_attack_when
+                );
+            }
             // 5. Attack loop (1..=10x per cycle: Search -> Attack -> Request/Donate)
             let due_attack = self.config.search.enabled
                 && self
@@ -2155,7 +2199,7 @@ impl Bot {
                     .map(|t| t.elapsed() >= self.attack_interval)
                     .unwrap_or(true);
             if due_attack {
-                let (attacked, mid_halted, atk_abort) = self.attack_loop().await?;
+                let (attacked, mid_halted, atk_abort) = self.attack_loop(halted).await?;
                 did_attack = attacked;
                 if mid_halted {
                     halted = true;
@@ -2251,22 +2295,16 @@ impl Bot {
             halted = still_halted;
         }
 
-        // 8b. Clan Games routine (skip reopening if a BB challenge was already started before MV)
-        if !self.cg_active_bb_challenge && !self.cg_active_mv_challenge {
+        // 8b. Clan Games routine (skip reopening if a challenge is active or switch already requested)
+        if !self.cg_active_bb_challenge
+            && !self.cg_active_mv_challenge
+            && !self.cg_force_switch_requested
+        {
             let _ = self
                 .clan_games_routine(crate::clan_games::CgRunScope::BbOnly)
                 .await?;
             if let Some(cont) = self.check_abort() {
                 return Ok(cont);
-            }
-            if self.cg_force_switch_requested {
-                self.cg_force_switch_requested = false;
-                if self.switch_accounts.len() > 1 {
-                    tracing::info!("Clan Games: force_switch_if_no_event before BB -> switching account now");
-                    if let Some(cont) = self.switch_or_halt_at_end(false).await? {
-                        return Ok(cont);
-                    }
-                }
             }
         }
 
@@ -2285,6 +2323,7 @@ impl Bot {
         }
 
         // 10. Switch account / eksekusi flag halted di ujung loop
+        self.cg_force_switch_requested = false;
         if let Some(cont) = self.switch_or_halt_at_end(halted).await? {
             return Ok(cont);
         }
@@ -2306,6 +2345,7 @@ impl Bot {
             );
         }
 
+        self.cg_score_halted = false;
         self.maybe_refresh_preview().await;
         self.set_telemetry_step(xbemod_common::tr("step.waiting_next_cycle"));
         self.last_action = Instant::now();

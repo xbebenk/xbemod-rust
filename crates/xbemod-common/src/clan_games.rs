@@ -303,6 +303,16 @@ fn default_bonus_full_storage() -> CgFullStorageAction {
 }
 
 /// Detailed Clan Games automation configuration stored under `village.clan_games_config`.
+/// Village challenge filter mode for Clan Games automation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CgChallengeMode {
+    #[default]
+    All,
+    MvOnly,
+    BbOnly,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClanGamesConfig {
@@ -330,6 +340,9 @@ pub struct ClanGamesConfig {
     #[serde(default = "CgRewardCategory::default_priority")]
     pub reward_priority: Vec<CgRewardCategory>,
     /// Explicitly enabled challenge IDs. Empty by default so the user opts in per challenge.
+    /// Village challenge filter mode (`all`, `mv_only`, or `bb_only`).
+    #[serde(default)]
+    pub challenge_mode: CgChallengeMode,
     pub enabled_challenges: Vec<String>,
 }
 
@@ -338,6 +351,7 @@ impl Default for ClanGamesConfig {
         Self {
             stop_before_purge_score: default_stop_before_purge_score(),
             purge_until_days: default_purge_until_days(),
+            challenge_mode: CgChallengeMode::default(),
             auto_purge: true,
             force_switch_if_no_event: false,
             auto_claim_reward: true,
@@ -400,6 +414,14 @@ impl ClanGamesConfig {
         }
         let cutoff_mins = (self.purge_until_days as u32).saturating_mul(1440);
         score >= self.effective_stop_score() && remaining_mins > cutoff_mins
+    }
+
+    pub fn allows_mv(&self) -> bool {
+        matches!(self.challenge_mode, CgChallengeMode::All | CgChallengeMode::MvOnly)
+    }
+
+    pub fn allows_bb(&self) -> bool {
+        matches!(self.challenge_mode, CgChallengeMode::All | CgChallengeMode::BbOnly)
     }
 }
 
@@ -473,5 +495,19 @@ mod tests {
         assert!(!parsed.clan_games);
         assert!(parsed.clan_games_config.enabled_challenges.is_empty());
         assert_eq!(parsed.clan_games_config.effective_stop_score(), 4000);
+        assert_eq!(parsed.clan_games_config.challenge_mode, CgChallengeMode::All);
+    }
+
+    #[test]
+    fn challenge_mode_defaults_and_deserializes() {
+        let mut cfg = ClanGamesConfig::default();
+        assert_eq!(cfg.challenge_mode, CgChallengeMode::All);
+        assert!(cfg.allows_mv() && cfg.allows_bb());
+        cfg.challenge_mode = CgChallengeMode::MvOnly;
+        assert!(cfg.allows_mv() && !cfg.allows_bb());
+        cfg.challenge_mode = CgChallengeMode::BbOnly;
+        assert!(!cfg.allows_mv() && cfg.allows_bb());
+        let parsed: ClanGamesConfig = toml::from_str("challenge_mode = \"bb_only\"\n").unwrap();
+        assert_eq!(parsed.challenge_mode, CgChallengeMode::BbOnly);
     }
 }
