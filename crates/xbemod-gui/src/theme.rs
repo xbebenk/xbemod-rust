@@ -1,4 +1,4 @@
-﻿//! Modern egui theme & design tokens for the xbeMod GUI.
+//! Modern egui theme & design tokens for the xbeMod GUI.
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke, TextStyle, Visuals};
 
@@ -45,8 +45,8 @@ fn configure_fonts(ctx: &egui::Context) {
         }
     }
 
-    let mono_font = load_system_font(r"C:\Windows\Fonts\CascadiaMono.ttf")
-        .or_else(|| load_system_font(r"C:\Windows\Fonts\consola.ttf"));
+    let mono_font = load_system_font(r"C:\Windows\Fonts\consola.ttf")
+        .or_else(|| load_system_font(r"C:\Windows\Fonts\CascadiaMono.ttf"));
     if let Some(mono) = mono_font {
         fonts.font_data.insert("ui_mono".into(), mono);
         if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
@@ -118,7 +118,7 @@ pub fn apply_modern_theme(ctx: &egui::Context) {
     style.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
     style.text_styles.insert(TextStyle::Button, FontId::proportional(13.0));
     style.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
-    style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
+    style.text_styles.insert(TextStyle::Monospace, FontId::monospace(13.0));
 
     ctx.set_style(style);
 }

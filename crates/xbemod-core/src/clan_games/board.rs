@@ -48,6 +48,7 @@ pub struct BoardHit {
     pub m: xbemod_vision::Match,
     pub is_bb: bool,
     pub is_shared: bool,
+    pub is_unknown: bool,
 }
 
 impl BoardHit {
@@ -557,6 +558,7 @@ pub struct CachedCgTemplate {
     pub stem: String,
     pub is_bb: bool,
     pub is_shared: bool,
+    pub is_unknown: bool,
     pub tmpl: xbemod_vision::Template,
 }
 
@@ -574,15 +576,16 @@ pub fn cached_challenge_bundle() -> std::sync::Arc<CachedCgBundle> {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
             let id = challenge_id_from_template_stem(stem).to_string();
             let is_shared = twin_pair(&id).is_some();
-            let is_bb = xbemod_common::clan_games::find_cg_challenge(&id)
-                .map(|d| d.category.is_bb())
-                .unwrap_or(false);
+            let def_opt = xbemod_common::clan_games::find_cg_challenge(&id);
+            let is_unknown = def_opt.is_none();
+            let is_bb = def_opt.map(|d| d.category.is_bb()).unwrap_or(false);
             if let Ok(tmpl) = xbemod_vision::Template::load(&path) {
                 loaded.push(CachedCgTemplate {
                     id,
                     stem: stem.to_string(),
                     is_bb,
                     is_shared,
+                    is_unknown,
                     tmpl: tmpl.with_scales(vec![1.0]),
                 });
             }
@@ -623,13 +626,13 @@ pub fn scan_region_hits(
         return Vec::new();
     }
 
-    let raw_hits: Vec<(String, String, bool, bool, xbemod_vision::Match)> = if let Some(ref batch) = bundle.batch {
+    let raw_hits: Vec<(String, String, bool, bool, bool, xbemod_vision::Match)> = if let Some(ref batch) = bundle.batch {
         batch
             .find_all_cached(&cache, 0.80, 0.30)
             .into_iter()
             .filter_map(|(idx, m)| {
                 let item = bundle.templates.get(idx)?;
-                Some((item.id.clone(), item.stem.clone(), item.is_bb, item.is_shared, m))
+                Some((item.id.clone(), item.stem.clone(), item.is_bb, item.is_shared, item.is_unknown, m))
             })
             .collect()
     } else {
@@ -647,7 +650,7 @@ pub fn scan_region_hits(
             let mut out = Vec::new();
             for item in bundle.templates.iter() {
                 for m in matcher.find_all_cached(&cache, &item.tmpl) {
-                    out.push((item.id.clone(), item.stem.clone(), item.is_bb, item.is_shared, m));
+                    out.push((item.id.clone(), item.stem.clone(), item.is_bb, item.is_shared, item.is_unknown, m));
                 }
             }
             out
@@ -662,7 +665,7 @@ pub fn scan_region_hits(
                         let mut chunk_out = Vec::new();
                         for item in chunk {
                             for m in matcher_ref.find_all_cached(cache_ref, &item.tmpl) {
-                                chunk_out.push((item.id.clone(), item.stem.clone(), item.is_bb, item.is_shared, m));
+                                chunk_out.push((item.id.clone(), item.stem.clone(), item.is_bb, item.is_shared, item.is_unknown, m));
                             }
                         }
                         chunk_out
@@ -680,7 +683,7 @@ pub fn scan_region_hits(
     };
 
     let mut hits: Vec<BoardHit> = Vec::new();
-    for (id, stem, is_bb, is_shared, m) in raw_hits {
+    for (id, stem, is_bb, is_shared, is_unknown, m) in raw_hits {
         let (cx, cy) = m.center();
         if let Some(existing) = hits.iter_mut().find(|h| {
             let (ex, ey) = h.m.center();
@@ -692,6 +695,7 @@ pub fn scan_region_hits(
                 existing.m = m;
                 existing.is_bb = is_bb;
                 existing.is_shared = is_shared;
+                existing.is_unknown = is_unknown;
             }
         } else {
             hits.push(BoardHit {
@@ -700,6 +704,7 @@ pub fn scan_region_hits(
                 m,
                 is_bb,
                 is_shared,
+                is_unknown,
             });
         }
     }

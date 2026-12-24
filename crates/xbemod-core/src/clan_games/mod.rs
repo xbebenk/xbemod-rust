@@ -68,60 +68,193 @@ pub enum CgRoutineOutcome {
     SkipMvNoChallenge,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PurgeTier {
+    /// Custom template missing from the built-in challenge ID catalog (highest priority in all modes).
+    Unknown,
+    /// Disabled tile matching the account's `challenge_mode`.
+    ModeDisabled,
+    /// Blind tile-1 fallback (ONLY allowed in `CgChallengeMode::All`).
+    BlindFallback,
+}
+
+impl PurgeTier {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown_priority",
+            Self::ModeDisabled => "mode_disabled",
+            Self::BlindFallback => "blind_fallback",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PurgeTarget {
+    x: i32,
+    y: i32,
+    need_scroll_top: bool,
+    id: String,
+    tier: PurgeTier,
+}
+
 fn is_preferred_purge_hit(
     cfg: &xbemod_common::clan_games::ClanGamesConfig,
     h: &board::BoardHit,
 ) -> bool {
     match cfg.challenge_mode {
         xbemod_common::clan_games::CgChallengeMode::BbOnly => {
-            !h.is_shared && h.is_bb && !h.could_be_enabled_bb(cfg)
+            !h.is_unknown && !h.is_shared && h.is_bb && !h.could_be_enabled_bb(cfg)
         }
         xbemod_common::clan_games::CgChallengeMode::MvOnly => {
-            !h.is_shared && !h.is_bb && !h.could_be_enabled_mv(cfg)
+            !h.is_unknown && !h.is_shared && !h.is_bb && !h.could_be_enabled_mv(cfg)
         }
         xbemod_common::clan_games::CgChallengeMode::All => {
-            !h.could_be_enabled_mv(cfg) && !h.could_be_enabled_bb(cfg)
+            !h.is_unknown && !h.could_be_enabled_mv(cfg) && !h.could_be_enabled_bb(cfg)
         }
     }
 }
 
-/// Choose a purge target `(x, y, need_scroll_top, label)`.
-/// Prefers a disabled tile matching `cfg.challenge_mode`, then falls back to tile 1.
+/// Pick the best purge target within a single scanned page (Tier 1: unknown -> Tier 2: mode disabled).
+fn pick_purge_from_slice(
+    cfg: &xbemod_common::clan_games::ClanGamesConfig,
+    hits: &[board::BoardHit],
+    need_scroll_top: bool,
+) -> Option<PurgeTarget> {
+    if let Some(h) = hits.iter().find(|h| h.is_unknown) {
+        let (x, y) = h.m.center();
+        return Some(PurgeTarget {
+            x,
+            y,
+            need_scroll_top,
+            id: h.id.clone(),
+            tier: PurgeTier::Unknown,
+        });
+    }
+    if let Some(h) = hits.iter().find(|h| is_preferred_purge_hit(cfg, h)) {
+        let (x, y) = h.m.center();
+        return Some(PurgeTarget {
+            x,
+            y,
+            need_scroll_top,
+            id: h.id.clone(),
+            tier: PurgeTier::ModeDisabled,
+        });
+    }
+    None
+}
+
+/// Choose a purge target across Rows 1-2 and Row 3.
+/// - Tier 1: `is_unknown` custom priority template (all modes).
+/// - Tier 2: disabled tile matching `cfg.challenge_mode` (non-shared for MvOnly/BbOnly).
+/// - Tier 3: blind tile-1 fallback ONLY in `CgChallengeMode::All`; `MvOnly`/`BbOnly` skip purge.
 fn pick_purge_target(
     cfg: &xbemod_common::clan_games::ClanGamesConfig,
     hits_r12: &[board::BoardHit],
     hits_r3: &[board::BoardHit],
     currently_on_row3: bool,
-) -> Option<(i32, i32, bool, String)> {
+) -> Option<PurgeTarget> {
     if currently_on_row3 {
-        if let Some(h) = hits_r3.iter().find(|h| is_preferred_purge_hit(cfg, h)) {
-            let (x, y) = h.m.center();
-            return Some((x, y, false, h.id.clone()));
+        if let Some(t) = pick_purge_from_slice(cfg, hits_r3, false) {
+            return Some(t);
         }
-        if let Some(h) = hits_r12.iter().find(|h| is_preferred_purge_hit(cfg, h)) {
-            let (x, y) = h.m.center();
-            return Some((x, y, true, h.id.clone()));
+        if let Some(t) = pick_purge_from_slice(cfg, hits_r12, true) {
+            return Some(t);
         }
     } else {
-        if let Some(h) = hits_r12.iter().find(|h| is_preferred_purge_hit(cfg, h)) {
-            let (x, y) = h.m.center();
-            return Some((x, y, false, h.id.clone()));
+        if let Some(t) = pick_purge_from_slice(cfg, hits_r12, false) {
+            return Some(t);
         }
-        if let Some(h) = hits_r3.iter().find(|h| is_preferred_purge_hit(cfg, h)) {
-            let (x, y) = h.m.center();
-            return Some((x, y, false, h.id.clone()));
+        if let Some(t) = pick_purge_from_slice(cfg, hits_r3, false) {
+            return Some(t);
         }
     }
-    if let Some(h) = hits_r12.first() {
-        let (x, y) = h.m.center();
-        return Some((x, y, currently_on_row3, h.id.clone()));
+
+    if cfg.challenge_mode == xbemod_common::clan_games::CgChallengeMode::All {
+        if let Some(h) = hits_r12.first() {
+            let (x, y) = h.m.center();
+            return Some(PurgeTarget {
+                x,
+                y,
+                need_scroll_top: currently_on_row3,
+                id: h.id.clone(),
+                tier: PurgeTier::BlindFallback,
+            });
+        }
+        if let Some(h) = hits_r3.first() {
+            let (x, y) = h.m.center();
+            return Some(PurgeTarget {
+                x,
+                y,
+                need_scroll_top: false,
+                id: h.id.clone(),
+                tier: PurgeTier::BlindFallback,
+            });
+        }
     }
-    hits_r3.first().map(|h| {
-        let (x, y) = h.m.center();
-        (x, y, false, h.id.clone())
-    })
+    None
 }
 
+async fn execute_purge_target(
+    bot: &mut Bot,
+    roi: &ClanGamesRoiConfig,
+    cfg: &xbemod_common::clan_games::ClanGamesConfig,
+    reason: &str,
+    target: &PurgeTarget,
+) -> Result<(String, purge::PurgeOutcome)> {
+    if target.need_scroll_top {
+        tracing::info!(
+            "Clan Games [{}]: scrolling back to top to purge {} [tier={}]",
+            reason,
+            target.id,
+            target.tier.as_str()
+        );
+        let _ = board::scroll_back_to_top(bot, roi).await?;
+    }
+    tracing::info!(
+        "Clan Games [{}]: purging {} [tier={}] @ ({},{}) (mode={:?}, scroll_top={})",
+        reason,
+        target.id,
+        target.tier.as_str(),
+        target.x,
+        target.y,
+        cfg.challenge_mode,
+        target.need_scroll_top
+    );
+    let res = purge::purge_tile(bot, target.x, target.y, roi).await?;
+    let status = match res {
+        purge::PurgeOutcome::Cooldown => {
+            bot.cg_purged_this_visit = true;
+            tracing::info!("Clan Games [{}]: purge triggered cooldown popup", reason);
+            "Cooldown".to_string()
+        }
+        purge::PurgeOutcome::Purged => {
+            bot.cg_purged_this_visit = true;
+            tracing::info!(
+                "Clan Games [{}]: purged {} [tier={}] successfully",
+                reason,
+                target.id,
+                target.tier.as_str()
+            );
+            if reason == "PreSwitchPurge" {
+                "Purged (pre-switch)".to_string()
+            } else {
+                "Purged".to_string()
+            }
+        }
+        purge::PurgeOutcome::Failed => {
+            tracing::warn!(
+                "Clan Games [{}]: failed purging {} [tier={}] @ ({},{})",
+                reason,
+                target.id,
+                target.tier.as_str(),
+                target.x,
+                target.y
+            );
+            "Purge failed".to_string()
+        }
+    };
+    Ok((status, res))
+}
 async fn close_with_warn(bot: &mut Bot, roi: &ClanGamesRoiConfig) {
     if let Err(e) = board::close_clan_games_window(bot, roi).await {
         tracing::warn!("Clan Games: failed closing window: {}", e);
@@ -354,24 +487,60 @@ async fn run_clan_games_routine_inner(
     // Purge-only window (reached stop score with more than purge_until_days left).
     if let (Some((sc, lim)), Some(rem)) = (score_pair, rem_mins) {
         if cfg.should_purge_only(sc, lim, rem) {
+            let cutoff_mins = (cfg.purge_until_days as u32).saturating_mul(1440);
+            tracing::info!(
+                "Clan Games [PurgeOnly]: entered purge-only mode (score={}/{} >= stop_score={}, rem_mins={} > cutoff={} [{}d], mode={:?}, auto_purge={})",
+                sc,
+                lim,
+                cfg.effective_stop_score(),
+                rem,
+                cutoff_mins,
+                cfg.purge_until_days,
+                cfg.challenge_mode,
+                cfg.auto_purge
+            );
             bot.cg_score_halted = true;
+            let mut status = "Purge only".to_string();
             if cfg.auto_purge {
-                let row12 = board::scan_region_hits(&screen, roi.board_rect, &png_paths);
-                if let Some(target) = row12.first() {
-                    let (tx, ty) = target.m.center();
-                    if let Ok(res) = purge::purge_tile(bot, tx, ty, &roi).await {
-                        if matches!(res, purge::PurgeOutcome::Purged | purge::PurgeOutcome::Cooldown) {
-                            bot.cg_purged_this_visit = true;
+                let hits_r12 = board::scan_region_hits(&screen, roi.board_rect, &png_paths);
+                if let Some(target) = pick_purge_from_slice(&cfg, &hits_r12, false) {
+                    tracing::info!(
+                        "Clan Games [PurgeOnly]: found {} [tier={}] on rows 1-2 -> purging directly without scrolling",
+                        target.id,
+                        target.tier.as_str()
+                    );
+                    if let Ok((st, _)) = execute_purge_target(bot, &roi, &cfg, "PurgeOnly", &target).await {
+                        status = format!("Purge only ({})", st);
+                    }
+                } else {
+                    tracing::info!(
+                        "Clan Games [PurgeOnly]: no unknown/mode-disabled tile on rows 1-2 (matched={}, mode={:?}) -> scrolling to row 3",
+                        hits_r12.len(),
+                        cfg.challenge_mode
+                    );
+                    let screen3 = board::scroll_to_row3(bot, &roi).await?;
+                    let hits_r3 = board::scan_region_hits(&screen3, roi.row3_rect, &png_paths);
+                    if let Some(target) = pick_purge_target(&cfg, &hits_r12, &hits_r3, true) {
+                        if let Ok((st, _)) = execute_purge_target(bot, &roi, &cfg, "PurgeOnly", &target).await {
+                            status = format!("Purge only ({})", st);
                         }
+                    } else {
+                        tracing::info!(
+                            "Clan Games [PurgeOnly]: skipped purge (no unknown/mode-disabled tile on rows 1-3 for mode={:?}; leaving board untouched for other accounts)",
+                            cfg.challenge_mode
+                        );
+                        status = "Purge only (skipped)".to_string();
                     }
                 }
+            } else {
+                tracing::info!("Clan Games [PurgeOnly]: auto_purge is disabled -> skipping purge");
             }
             bot.cg_active_bb_challenge = false;
             bot.cg_active_mv_challenge = false;
             if cfg.force_switch_if_no_event {
                 bot.cg_force_switch_requested = true;
             }
-            bot.record_clan_games_status(score_opt, limit_opt, Some("Purge only".to_string()), None);
+            bot.record_clan_games_status(score_opt, limit_opt, Some(status), None);
             close_with_warn(bot, &roi).await;
             return Ok(CgRoutineOutcome::Proceed);
         }
@@ -382,7 +551,7 @@ async fn run_clan_games_routine_inner(
 
     let mut outcome = CgRoutineOutcome::Proceed;
     let mut started_opt = None;
-    let mut purge_target: Option<(i32, i32, bool, String)> = None;
+    let mut purge_target: Option<PurgeTarget> = None;
 
     let effective_bb_only = scope == CgRunScope::BbOnly
         || cfg.challenge_mode == xbemod_common::clan_games::CgChallengeMode::BbOnly;
@@ -586,22 +755,14 @@ async fn run_clan_games_routine_inner(
         }
         let mut status = "No matching event".to_string();
         if cfg.auto_purge {
-            if let Some((px, py, need_scroll_top, pid)) = purge_target {
-                if need_scroll_top {
-                    let _ = board::scroll_back_to_top(bot, &roi).await?;
-                }
-                tracing::info!("Clan Games: purging {} @ ({},{}) (mode={:?})", pid, px, py, cfg.challenge_mode);
-                match purge::purge_tile(bot, px, py, &roi).await? {
-                    purge::PurgeOutcome::Cooldown => {
-                        bot.cg_purged_this_visit = true;
-                        status = "Cooldown".to_string();
-                    }
-                    purge::PurgeOutcome::Purged => {
-                        bot.cg_purged_this_visit = true;
-                        status = "Purged".to_string();
-                    }
-                    purge::PurgeOutcome::Failed => status = "Purge failed".to_string(),
-                }
+            if let Some(target) = purge_target {
+                let (st, _) = execute_purge_target(bot, &roi, &cfg, "NoMatch", &target).await?;
+                status = st;
+            } else {
+                tracing::info!(
+                    "Clan Games [NoMatch]: skipped purge (no unknown/mode-disabled tile on rows 1-3 for mode={:?}; leaving board untouched for other accounts)",
+                    cfg.challenge_mode
+                );
             }
         }
         if cfg.force_switch_if_no_event {
@@ -794,46 +955,36 @@ pub async fn try_purge_before_switch(bot: &mut Bot) -> Result<()> {
         return Ok(());
     }
 
-    let mut target: Option<(i32, i32, String)> =
-        board::scan_region_hits(&screen, roi.board_rect, &png_paths)
-            .into_iter()
-            .find(|h| !h.could_be_enabled_mv(&cfg) && !h.could_be_enabled_bb(&cfg))
-            .map(|h| {
-                let (cx, cy) = h.m.center();
-                (cx, cy, h.id)
-            });
+    let hits_r12 = board::scan_region_hits(&screen, roi.board_rect, &png_paths);
+    let mut target = pick_purge_from_slice(&cfg, &hits_r12, false);
 
-    if target.is_none() {
+    if target.is_some() {
+        if let Some(ref t) = target {
+            tracing::info!(
+                "Clan Games [PreSwitchPurge]: found {} [tier={}] on rows 1-2 -> purging without scrolling",
+                t.id,
+                t.tier.as_str()
+            );
+        }
+    } else {
+        tracing::info!(
+            "Clan Games [PreSwitchPurge]: no unknown/mode-disabled tile on rows 1-2 (matched={}, mode={:?}) -> scrolling to row 3",
+            hits_r12.len(),
+            cfg.challenge_mode
+        );
         let screen3 = board::scroll_to_row3(bot, &roi).await?;
-        target = board::scan_region_hits(&screen3, roi.row3_rect, &png_paths)
-            .into_iter()
-            .find(|h| !h.could_be_enabled_mv(&cfg) && !h.could_be_enabled_bb(&cfg))
-            .map(|h| {
-                let (cx, cy) = h.m.center();
-                (cx, cy, h.id)
-            });
+        let hits_r3 = board::scan_region_hits(&screen3, roi.row3_rect, &png_paths);
+        target = pick_purge_from_slice(&cfg, &hits_r3, false);
     }
 
-    if let Some((px, py, id)) = target {
-        tracing::info!(
-            "Clan Games [PreSwitchPurge]: purging disabled tile {} @ ({},{}) before switch",
-            id,
-            px,
-            py
-        );
-        let res = purge::purge_tile(bot, px, py, &roi).await?;
-        bot.cg_purged_this_visit = matches!(
-            res,
-            purge::PurgeOutcome::Purged | purge::PurgeOutcome::Cooldown
-        );
-        let st = match res {
-            purge::PurgeOutcome::Cooldown => "Cooldown",
-            purge::PurgeOutcome::Purged => "Purged (pre-switch)",
-            purge::PurgeOutcome::Failed => "Purge failed",
-        };
-        bot.record_clan_games_status(None, None, Some(st.to_string()), None);
+    if let Some(target) = target {
+        let (st, _) = execute_purge_target(bot, &roi, &cfg, "PreSwitchPurge", &target).await?;
+        bot.record_clan_games_status(None, None, Some(st), None);
     } else {
-        tracing::info!("Clan Games [PreSwitchPurge]: no disabled matched tile found on board");
+        tracing::info!(
+            "Clan Games [PreSwitchPurge]: skipped purge (no unknown/mode-disabled tile on rows 1-3 for mode={:?}; leaving board untouched for other accounts)",
+            cfg.challenge_mode
+        );
     }
 
     close_with_warn(bot, &roi).await;
@@ -845,37 +996,68 @@ mod mode_purge_tests {
     use super::*;
     use xbemod_common::clan_games::{CgChallengeMode, ClanGamesConfig};
 
-    fn mk_hit(id: &str, x: i32, y: i32, is_bb: bool, is_shared: bool) -> board::BoardHit {
+    fn mk_hit(id: &str, x: i32, y: i32, is_bb: bool, is_shared: bool, is_unknown: bool) -> board::BoardHit {
         board::BoardHit {
             id: id.to_string(),
             stem: id.to_string(),
             m: xbemod_vision::Match { x, y, w: 40, h: 40, confidence: 0.99, scale: 1.0 },
             is_bb,
             is_shared,
+            is_unknown,
         }
     }
 
     #[test]
-    fn pick_purge_target_respects_mode_and_falls_back_to_tile1() {
-        let mv_dis = mk_hit("D-GoldGrab", 100, 100, false, false);
-        let bb_dis = mk_hit("B-StarC", 200, 100, true, false);
+    fn pick_purge_target_respects_mode_unknown_priority_and_blind_fallback_only_in_all() {
+        let mv_dis = mk_hit("D-GoldGrab", 100, 100, false, false, false);
+        let bb_dis = mk_hit("B-StarC", 200, 100, true, false, false);
+        let unk = mk_hit("Custom-Trash", 300, 100, false, false, true);
         let r12 = vec![mv_dis.clone(), bb_dis.clone()];
 
         let mut cfg = ClanGamesConfig::default();
         cfg.challenge_mode = CgChallengeMode::BbOnly;
         let pick_bb = pick_purge_target(&cfg, &r12, &[], false).unwrap();
-        assert_eq!(pick_bb.3, "B-StarC");
-        assert!(!pick_bb.2);
+        assert_eq!(pick_bb.id, "B-StarC");
+        assert_eq!(pick_bb.tier, PurgeTier::ModeDisabled);
+        assert!(!pick_bb.need_scroll_top);
 
         cfg.challenge_mode = CgChallengeMode::MvOnly;
         let pick_mv = pick_purge_target(&cfg, &r12, &[], false).unwrap();
-        assert_eq!(pick_mv.3, "D-GoldGrab");
+        assert_eq!(pick_mv.id, "D-GoldGrab");
+        assert_eq!(pick_mv.tier, PurgeTier::ModeDisabled);
 
-        // No disabled BB tile on board -> fallback to tile 1 (scrolling up if currently on row 3).
-        cfg.challenge_mode = CgChallengeMode::BbOnly;
+        // Unknown custom template beats normal disabled tiles in ALL modes (including BbOnly).
+        let with_unk = vec![mv_dis.clone(), bb_dis, unk];
+        for mode in [CgChallengeMode::All, CgChallengeMode::MvOnly, CgChallengeMode::BbOnly] {
+            cfg.challenge_mode = mode;
+            let pick_unk = pick_purge_target(&cfg, &with_unk, &[], false).unwrap();
+            assert_eq!(pick_unk.id, "Custom-Trash");
+            assert_eq!(pick_unk.tier, PurgeTier::Unknown);
+        }
+
+        // No disabled BB/unknown tile -> BbOnly & MvOnly skip purge (None) instead of blind fallback.
         let only_mv = vec![mv_dis];
+        cfg.challenge_mode = CgChallengeMode::BbOnly;
+        assert!(pick_purge_target(&cfg, &only_mv, &[], true).is_none());
+
+        // In All mode, a disabled MV tile is picked as ModeDisabled.
+        cfg.challenge_mode = CgChallengeMode::All;
+        let dis_all = pick_purge_target(&cfg, &only_mv, &[], true).unwrap();
+        assert_eq!(dis_all.id, "D-GoldGrab");
+        assert_eq!(dis_all.tier, PurgeTier::ModeDisabled);
+        assert!(dis_all.need_scroll_top);
+
+        // When ALL tiles are enabled (no unknown, no disabled):
+        // - MvOnly skips purge (None).
+        // - Only All mode allows blind tile-1 fallback (scrolling up if currently on row 3).
+        cfg.enabled_challenges = vec!["D-GoldGrab".to_string()];
+        cfg.challenge_mode = CgChallengeMode::MvOnly;
+        assert!(pick_purge_target(&cfg, &only_mv, &[], true).is_none());
+
+        cfg.challenge_mode = CgChallengeMode::All;
         let fb = pick_purge_target(&cfg, &only_mv, &[], true).unwrap();
-        assert_eq!(fb.3, "D-GoldGrab");
-        assert!(fb.2);
+        assert_eq!(fb.id, "D-GoldGrab");
+        assert_eq!(fb.tier, PurgeTier::BlindFallback);
+        assert!(fb.need_scroll_top);
     }
 }

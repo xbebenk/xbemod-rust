@@ -29,8 +29,8 @@ pub struct LogEntry {
     pub time: String,
 }
 
-fn build_colored_log_job(msg: &str, base_color: egui::Color32) -> egui::text::LayoutJob {
-    let font = egui::FontId::monospace(12.0);
+fn build_colored_log_job(msg: &str, base_color: egui::Color32, font_size: f32) -> egui::text::LayoutJob {
+    let font = egui::FontId::monospace(font_size);
     let tokens: &[(&str, egui::Color32)] = &[
         ("[MISS]", DANGER),
         ("match=false", DANGER),
@@ -378,6 +378,7 @@ pub struct ConfigApp {
     pub log_show_debug: bool,
     pub log_wrap: bool,
     pub log_auto_scroll: bool,
+    pub log_font_size: f32,
     last_log_seq: u64,
     last_log_max_offset: f32,
     hovered_log_row: Option<usize>,
@@ -610,6 +611,7 @@ impl ConfigApp {
             log_show_debug,
             log_wrap: true,
             log_auto_scroll: true,
+            log_font_size: 13.0,
             last_log_seq: 0,
             last_log_max_offset: 0.0,
             hovered_log_row: None,
@@ -6615,6 +6617,14 @@ impl ConfigApp {
                             self.last_log_seq = u64::MAX;
                         }
                     }
+                    ui.add(
+                        egui::DragValue::new(&mut self.log_font_size)
+                            .range(8.0..=22.0)
+                            .speed(0.25)
+                            .max_decimals(1)
+                            .suffix("px"),
+                    )
+                    .on_hover_text(xbemod_common::tr("logs.zoom_tip"));
                     ui.separator();
                     ui.label(RichText::new(icons::MAGNIFYING_GLASS).color(TEXT_MUTED));
                     ui.add(
@@ -6665,7 +6675,21 @@ impl ConfigApp {
         let seq = global_log_seq();
         let has_new_logs = seq != self.last_log_seq;
         let hovered_log_box = ui.rect_contains_pointer(ui.available_rect_before_wrap());
+        let ctrl_held = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        if hovered_log_box && ctrl_held {
+            let raw_y = ui.input(|i| i.raw_scroll_delta.y);
+            if raw_y.abs() > 0.1 {
+                let step = if raw_y > 0.0 { 0.5 } else { -0.5 };
+                self.log_font_size = (self.log_font_size + step).clamp(8.0, 22.0);
+            }
+        }
+        if ctrl_held && ui.input(|i| i.key_pressed(egui::Key::Num0)) {
+            self.log_font_size = 13.0;
+        }
+        let log_font_size = self.log_font_size;
+        let meta_font_size = (log_font_size - 0.5).max(8.0);
         let user_scrolled_up = hovered_log_box
+            && !ctrl_held
             && ui.input(|i| i.raw_scroll_delta.y > 0.0 || i.smooth_scroll_delta.y > 0.0);
         let force_scroll = self.log_auto_scroll && has_new_logs && !user_scrolled_up;
 
@@ -6679,8 +6703,8 @@ impl ConfigApp {
                     .auto_shrink([false, false])
                     .stick_to_bottom(self.log_auto_scroll)
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 1.0);
-                        ui.spacing_mut().interact_size.y = 16.0;
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                        ui.spacing_mut().interact_size.y = (log_font_size + 1.0).max(12.0);
                         let wrap_mode = if wrap {
                             egui::TextWrapMode::Wrap
                         } else {
@@ -6729,26 +6753,25 @@ impl ConfigApp {
                             let row_resp = egui::Frame::none()
                                 .fill(row_bg)
                                 .rounding(Rounding::same(3.0))
-                                .inner_margin(Margin::symmetric(6.0, 1.0))
+                                .inner_margin(Margin::symmetric(6.0, 0.0))
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(&e.time)
-                                                .size(11.5)
+                                                .size(meta_font_size)
                                                 .monospace()
                                                 .color(TEXT_MUTED),
                                         );
                                         ui.label(
                                             RichText::new(format!("{:<5}", e.level))
-                                                .size(11.5)
+                                                .size(meta_font_size)
                                                 .monospace()
-                                                .strong()
                                                 .color(lvl_color),
                                         );
                                         ui.add(
                                             egui::Label::new(
-                                                build_colored_log_job(e.message.trim_end(), msg_color),
+                                                build_colored_log_job(e.message.trim_end(), msg_color, log_font_size),
                                             )
                                             .wrap_mode(wrap_mode),
                                         );
@@ -7799,7 +7822,6 @@ impl ConfigApp {
                             self.stopping = false;
                             self.paused = false;
                             self.bot_control = None;
-                            self.bot_telemetry = None;
                             self.preview_seq = 0;
                         }
                         let display_msg = if msg == "Bot stopped." {
@@ -7850,7 +7872,6 @@ impl ConfigApp {
                         }
                     }
                     self.bot_control = None;
-                    self.bot_telemetry = None;
                     self.preview_seq = 0;
                     self.emu.status = xbemod_common::tr("status.bg_ended").to_string();
                     self.emu.pending = false;
@@ -8354,6 +8375,7 @@ mod tests {
             log_show_debug: false,
             log_wrap: true,
             log_auto_scroll: true,
+            log_font_size: 13.0,
             last_log_seq: 0,
             last_log_max_offset: 0.0,
             hovered_log_row: None,

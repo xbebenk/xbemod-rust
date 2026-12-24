@@ -1165,6 +1165,13 @@ impl Bot {
             if let Some(cont) = self.check_abort() {
                 return Ok((did_attack, mid_halted, Some(cont)));
             }
+            if self.cg_score_halted && crate::clan_games::is_cg_runtime_active(self) && idx >= 1 {
+                tracing::info!(
+                    "attack_loop: Clan Games purge-only mode active (score_halted=true) -> capping MV attacks to 1/{} this visit for faster account switch",
+                    max_attacks
+                );
+                break;
+            }
 
             if self.has_dark_storage.is_none() {
                 let _ = self.inspect_main_storage_status().await;
@@ -1187,6 +1194,20 @@ impl Bot {
                 if cg_out == crate::clan_games::CgRoutineOutcome::SkipMvNoChallenge {
                     tracing::info!("Clan Games: no matching challenge (or cooldown) -> skipping MV attack, continuing normal routine");
                     break;
+                }
+                if self.cg_score_halted && crate::clan_games::is_cg_runtime_active(self) {
+                    if idx >= 1 {
+                        tracing::info!(
+                            "attack_loop: Clan Games entered purge-only mode (score_halted=true) -> capping MV attacks to 1/{} this visit for faster account switch",
+                            max_attacks
+                        );
+                        break;
+                    } else if max_attacks > 1 {
+                        tracing::info!(
+                            "attack_loop: Clan Games purge-only mode active (score_halted=true) -> attack cap lowered from {} to 1 for this visit",
+                            max_attacks
+                        );
+                    }
                 }
             } else {
                 tracing::info!(
@@ -1344,6 +1365,14 @@ impl Bot {
                     break;
                 }
             }
+            if self.cg_score_halted && crate::clan_games::is_cg_runtime_active(self) && idx + 1 >= 1 {
+                tracing::info!(
+                    "attack_loop: Clan Games purge-only cap reached ({}/1, configured={}) -> stopping MV attacks for faster account switch",
+                    idx + 1,
+                    max_attacks
+                );
+                break;
+            }
         }
 
         self.visit_attacks_done = 0;
@@ -1463,7 +1492,6 @@ impl Bot {
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub(crate) fn record_clan_games_status(
         &mut self,
         score: Option<u32>,
@@ -1471,22 +1499,16 @@ impl Bot {
         status: Option<String>,
         reward_claimed: Option<bool>,
     ) {
-        let Some(slot) = self.switch_accounts.get(self.account_cursor).copied() else {
-            return;
-        };
-        let now_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .ok();
-        if let Ok(mut t) = self.telemetry.lock() {
-            if let Some(snap) = t.accounts.iter_mut().find(|a| a.slot == slot) {
-                if score.is_some() { snap.clan_games.last_score = score; }
-                if limit.is_some() { snap.clan_games.score_limit = limit; }
-                if status.is_some() { snap.clan_games.last_status = status; }
-                if let Some(rc) = reward_claimed { snap.clan_games.reward_claimed = rc; }
-                snap.clan_games.last_updated_epoch_secs = now_secs;
-            }
-        }
+        let slot = self.current_snapshot_slot();
+        let now_secs = Self::epoch_now_secs();
+        self.update_account_snapshot(slot, |snap| {
+            if score.is_some() { snap.clan_games.last_score = score; }
+            if limit.is_some() { snap.clan_games.score_limit = limit; }
+            if status.is_some() { snap.clan_games.last_status = status; }
+            if let Some(rc) = reward_claimed { snap.clan_games.reward_claimed = rc; }
+            snap.clan_games.last_updated_epoch_secs = Some(now_secs);
+            snap.last_seen_epoch_secs = Some(now_secs);
+        });
     }
 
     pub(crate) fn should_bypass_halt_for_cg(&self) -> bool {
