@@ -58,7 +58,21 @@ jobs:
         run: cargo test -p xbemod-vision --features embed-assets
 
       - name: Build standalone release binary
-        run: cargo build --release
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "true"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+        run: cargo build --release --features embed-assets
+
+      - name: Verify embedded assets generated for release
+        shell: pwsh
+        run: |
+          $gen = Get-ChildItem "target\release\build\xbemod-vision" -Recurse -Filter "embedded_assets.rs" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $gen -or $gen.Length -lt 10000) {
+            throw "Release embedded_assets.rs is missing or empty! Check --features embed-assets."
+          }
+          Write-Host "Verified embedded assets: $($gen.FullName) ($($gen.Length) bytes)"
 
       - name: Package release artifacts
         shell: pwsh

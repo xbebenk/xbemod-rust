@@ -4,6 +4,10 @@ Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membua
 
 ## [Unreleased]
 
+## [0.4.8]
+- **Fix CI Standalone Release Embed Assets**: Memperbaiki `.github/workflows/release.yml` agar step build rilis benar-benar memakai `--features embed-assets`, `CARGO_PROFILE_RELEASE_LTO=true`, dan `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` (pada `v0.4.7` step build sempat terlewat tanpa `--features embed-assets` sehingga aset tidak ikut ter-embed).
+- **Automated Release Embed Verification**: Menambahkan step verifikasi otomatis di `release.yml` untuk memastikan `target\release\build\xbemod-vision\...\embedded_assets.rs` terbentuk dan tidak kosong sebelum mempublikasikan binary rilis.
+
 ## [0.4.7]
 - **Clan Games Challenge Mode (`All` / `MvOnly` / `BbOnly`) & Smart Purge**: Menambahkan konfigurasi `challenge_mode` (`CgChallengeMode`, default `All`, `#[serde(default)]`, sinkron EN/ID di `en.toml` & `id.toml`) beserta dropdown di GUI agar user bisa memfokuskan akun ke MV saja, BB saja, atau keduanya. `auto_purge` (termasuk `try_purge_before_switch`) kini memprioritaskan tile non-shared yang disabled sesuai mode (`BbOnly` -> BB disabled, `MvOnly` -> MV disabled, `All` -> disabled mana pun) dengan fallback aman ke tile 1 (auto-scroll ke atas bila sedang di Row 3).
 - **Skip MV Attack Saat No Challenge / Cooldown & `force_switch` Setelah Routine Biasa**: Saat Clan Games aktif dan skor belum mencapai limit/`should_purge_only`, kondisi tidak ada challenge cocok, cooldown, atau `force_switch_if_no_event` kini hanya melewati attack MV (`SkipMvNoChallenge`) dan tetap menjalankan routine desa biasa (collect, daily bonus, upgrade, BB, Capital) sebelum rotasi akun di Step 10.
