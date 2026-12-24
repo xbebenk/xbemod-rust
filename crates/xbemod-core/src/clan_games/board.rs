@@ -552,56 +552,155 @@ pub fn list_challenge_template_paths() -> Vec<PathBuf> {
 }
 
 /// Scan a board rect for all matching challenge tiles (preserving horizontal/vertical duplicates).
+pub struct CachedCgTemplate {
+    pub id: String,
+    pub stem: String,
+    pub is_bb: bool,
+    pub is_shared: bool,
+    pub tmpl: xbemod_vision::Template,
+}
+
+pub struct CachedCgBundle {
+    pub templates: Vec<CachedCgTemplate>,
+    pub batch: Option<xbemod_vision::SameSizeTemplateBatch>,
+}
+
+pub fn cached_challenge_bundle() -> std::sync::Arc<CachedCgBundle> {
+    static CACHE: std::sync::OnceLock<std::sync::Arc<CachedCgBundle>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let paths = list_challenge_template_paths();
+        let mut loaded = Vec::with_capacity(paths.len());
+        for path in paths {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            let id = challenge_id_from_template_stem(stem).to_string();
+            let is_shared = twin_pair(&id).is_some();
+            let is_bb = xbemod_common::clan_games::find_cg_challenge(&id)
+                .map(|d| d.category.is_bb())
+                .unwrap_or(false);
+            if let Ok(tmpl) = xbemod_vision::Template::load(&path) {
+                loaded.push(CachedCgTemplate {
+                    id,
+                    stem: stem.to_string(),
+                    is_bb,
+                    is_shared,
+                    tmpl: tmpl.with_scales(vec![1.0]),
+                });
+            }
+        }
+        let refs: Vec<&xbemod_vision::Template> = loaded.iter().map(|c| &c.tmpl).collect();
+        let batch = xbemod_vision::SameSizeTemplateBatch::new(&refs, 4);
+        tracing::info!(
+            "CG template cache initialized: count={} same_size_batch={}",
+            loaded.len(),
+            batch.is_some()
+        );
+        std::sync::Arc::new(CachedCgBundle {
+            templates: loaded,
+            batch,
+        })
+    }).clone()
+}
+
+pub fn cached_challenge_templates() -> std::sync::Arc<CachedCgBundle> {
+    cached_challenge_bundle()
+}
+
+pub fn cached_challenge_count() -> usize {
+    cached_challenge_bundle().templates.len()
+}
+
 pub fn scan_region_hits(
     img: &xbemod_vision::Image,
     rect: (i32, i32, u32, u32),
-    png_paths: &[PathBuf],
+    _png_paths: &[PathBuf],
 ) -> Vec<BoardHit> {
     let bounds = rect_bounds(rect);
     let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(img, bounds) else {
         return Vec::new();
     };
-    let matcher = xbemod_vision::TemplateMatcher {
-        scales: vec![1.0],
-        min_confidence: 0.80,
-        ..Default::default()
+    let bundle = cached_challenge_bundle();
+    if bundle.templates.is_empty() {
+        return Vec::new();
+    }
+
+    let raw_hits: Vec<(String, String, bool, bool, xbemod_vision::Match)> = if let Some(ref batch) = bundle.batch {
+        batch
+            .find_all_cached(&cache, 0.80, 0.30)
+            .into_iter()
+            .filter_map(|(idx, m)| {
+                let item = bundle.templates.get(idx)?;
+                Some((item.id.clone(), item.stem.clone(), item.is_bb, item.is_shared, m))
+            })
+            .collect()
+    } else {
+        // Safe parallel fallback if templates have mixed sizes.
+        let matcher = xbemod_vision::TemplateMatcher {
+            scales: vec![1.0],
+            min_confidence: 0.80,
+            ..Default::default()
+        };
+        let num_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 16);
+        if num_threads <= 1 || bundle.templates.len() <= 4 {
+            let mut out = Vec::new();
+            for item in bundle.templates.iter() {
+                for m in matcher.find_all_cached(&cache, &item.tmpl) {
+                    out.push((item.id.clone(), item.stem.clone(), item.is_bb, item.is_shared, m));
+                }
+            }
+            out
+        } else {
+            let chunk_size = (bundle.templates.len() + num_threads - 1) / num_threads;
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(num_threads);
+                for chunk in bundle.templates.chunks(chunk_size) {
+                    let cache_ref = &cache;
+                    let matcher_ref = &matcher;
+                    handles.push(s.spawn(move || {
+                        let mut chunk_out = Vec::new();
+                        for item in chunk {
+                            for m in matcher_ref.find_all_cached(cache_ref, &item.tmpl) {
+                                chunk_out.push((item.id.clone(), item.stem.clone(), item.is_bb, item.is_shared, m));
+                            }
+                        }
+                        chunk_out
+                    }));
+                }
+                let mut all = Vec::new();
+                for h in handles {
+                    if let Ok(batch_hits) = h.join() {
+                        all.extend(batch_hits);
+                    }
+                }
+                all
+            })
+        }
     };
 
     let mut hits: Vec<BoardHit> = Vec::new();
-    for path in png_paths {
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let id = challenge_id_from_template_stem(stem).to_string();
-        let is_shared = twin_pair(&id).is_some();
-        let is_bb = xbemod_common::clan_games::find_cg_challenge(&id)
-            .map(|d| d.category.is_bb())
-            .unwrap_or(false);
-        let Ok(tmpl) = xbemod_vision::Template::load(path) else {
-            continue;
-        };
-        for m in matcher.find_all_cached(&cache, &tmpl) {
-            let (cx, cy) = m.center();
-            if let Some(existing) = hits.iter_mut().find(|h| {
-                let (ex, ey) = h.m.center();
-                (ex - cx).abs() < 40 && (ey - cy).abs() < 40
-            }) {
-                if m.confidence > existing.m.confidence {
-                    existing.id = id.clone();
-                    existing.stem = stem.to_string();
-                    existing.m = m;
-                    existing.is_bb = is_bb;
-                    existing.is_shared = is_shared;
-                }
-            } else {
-                hits.push(BoardHit {
-                    id: id.clone(),
-                    stem: stem.to_string(),
-                    m,
-                    is_bb,
-                    is_shared,
-                });
+    for (id, stem, is_bb, is_shared, m) in raw_hits {
+        let (cx, cy) = m.center();
+        if let Some(existing) = hits.iter_mut().find(|h| {
+            let (ex, ey) = h.m.center();
+            (ex - cx).abs() < 40 && (ey - cy).abs() < 40
+        }) {
+            if m.confidence > existing.m.confidence {
+                existing.id = id;
+                existing.stem = stem;
+                existing.m = m;
+                existing.is_bb = is_bb;
+                existing.is_shared = is_shared;
             }
+        } else {
+            hits.push(BoardHit {
+                id,
+                stem,
+                m,
+                is_bb,
+                is_shared,
+            });
         }
     }
 
@@ -960,16 +1059,16 @@ pub async fn open_clan_games_via_new_challenge(
             }
             if is_slot1_active(&cur, roi) {
                 tracing::warn!(
-                    "Clan Games: slot 1 yellow border still active after {}ms; waiting 500ms and continuing",
+                    "Clan Games: slot 1 yellow border still active after {}ms; waiting 2500ms and continuing",
                     yellow_waited_ms
                 );
             } else {
                 tracing::info!(
-                    "Clan Games: slot 1 yellow border cleared after {}ms; waiting 500ms for settle",
+                    "Clan Games: slot 1 yellow border cleared after {}ms; waiting 2500ms for settle",
                     yellow_waited_ms
                 );
             }
-            wait_ms(500).await;
+            wait_ms(2500).await;
             return Ok(true);
         }
         wait_ms(300).await;

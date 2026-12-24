@@ -2,7 +2,7 @@
 //! Replaces ImgLoc SearchTile / SearchMultipleTiles / FindTile.
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -591,6 +591,377 @@ impl TemplateMatcher {
             }
         }
         all
+    }
+}
+
+
+struct BatchEntry {
+    /// Zero-mean, L2-normalized coarse RGB vector (`cw * ch * 3`).
+    coarse: Vec<f32>,
+    /// Zero-mean, L2-normalized full RGBA vector (`nw * nh * 4`, A=0.0).
+    full: Vec<f32>,
+    /// False if the coarse block-averaged template is nearly flat.
+    coarse_valid: bool,
+}
+
+/// Precomputed batch of templates that all share identical `(width, height)` dimensions.
+///
+/// Uses a shared stride-2 `block x block` box-averaged coarse grid (parallelized over rows)
+/// to reject >99% of background positions, followed by exact full-resolution 3x3 refinement
+/// and per-template 2D IoU NMS so coordinates and confidence scores match `find_all_cached`.
+pub struct SameSizeTemplateBatch {
+    nw: usize,
+    nh: usize,
+    block: usize,
+    cw: usize,
+    ch: usize,
+    entries: Vec<Option<BatchEntry>>,
+    coarse_fallback_indices: Vec<usize>,
+}
+
+impl SameSizeTemplateBatch {
+    /// Build a batch if all templates share the same dimensions divisible by an even `block >= 2`
+    /// and each coarse dimension is at least 2. Returns `None` if empty or mismatched sizes.
+    pub fn new(templates: &[&Template], block: usize) -> Option<Self> {
+        if templates.is_empty() || block < 2 || block % 2 != 0 {
+            return None;
+        }
+        let (nw_u32, nh_u32) = templates[0].image.dimensions();
+        let nw = nw_u32 as usize;
+        let nh = nh_u32 as usize;
+        if nw < block * 2 || nh < block * 2 || nw % block != 0 || nh % block != 0 {
+            return None;
+        }
+        for t in templates.iter().skip(1) {
+            let (tw, th) = t.image.dimensions();
+            if tw != nw_u32 || th != nh_u32 {
+                return None;
+            }
+        }
+
+        let cw = nw / block;
+        let ch = nh / block;
+        let block_area = (block * block) as f32;
+        let c_len = cw * ch * 3;
+        let mut entries = Vec::with_capacity(templates.len());
+        let mut coarse_fallback_indices = Vec::new();
+
+        for (idx, t) in templates.iter().enumerate() {
+            let Some((_tw, _th, mut full, n_norm)) = prepare_rgb_needle(t) else {
+                entries.push(None);
+                continue;
+            };
+            let inv_n_norm = (1.0 / n_norm) as f32;
+            for v in &mut full {
+                *v *= inv_n_norm;
+            }
+
+            let raw = t.image.as_raw();
+            let mut coarse = Vec::with_capacity(c_len);
+            let mut sum_c = 0.0f64;
+            for by in 0..ch {
+                for bx in 0..cw {
+                    let mut sr = 0u32;
+                    let mut sg = 0u32;
+                    let mut sb = 0u32;
+                    let y0 = by * block;
+                    let x0 = bx * block;
+                    for dy in 0..block {
+                        let row_off = ((y0 + dy) * nw + x0) * 4;
+                        for dx in 0..block {
+                            let off = row_off + dx * 4;
+                            sr += raw[off] as u32;
+                            sg += raw[off + 1] as u32;
+                            sb += raw[off + 2] as u32;
+                        }
+                    }
+                    let rf = sr as f32 / block_area;
+                    let gf = sg as f32 / block_area;
+                    let bf = sb as f32 / block_area;
+                    coarse.push(rf);
+                    coarse.push(gf);
+                    coarse.push(bf);
+                    sum_c += (rf + gf + bf) as f64;
+                }
+            }
+
+            let c_mean = (sum_c / c_len as f64) as f32;
+            let mut c_norm_sq = 0.0f64;
+            for v in &mut coarse {
+                *v -= c_mean;
+                let vf = *v as f64;
+                c_norm_sq += vf * vf;
+            }
+            let c_norm = c_norm_sq.sqrt();
+            let coarse_valid = c_norm >= 1e-6;
+            if coarse_valid {
+                let inv_c = (1.0 / c_norm) as f32;
+                for v in &mut coarse {
+                    *v *= inv_c;
+                }
+            } else {
+                coarse_fallback_indices.push(idx);
+            }
+
+            entries.push(Some(BatchEntry {
+                coarse,
+                full,
+                coarse_valid,
+            }));
+        }
+
+        Some(Self {
+            nw,
+            nh,
+            block,
+            cw,
+            ch,
+            entries,
+            coarse_fallback_indices,
+        })
+    }
+
+    #[inline]
+    fn exact_conf(&self, cache: &RegionCache, fx: usize, fy: usize, full_unit: &[f32]) -> f32 {
+        let area_c = (self.nw * self.nh * 3) as f64;
+        let (sum_x, sum_x2) = cache.sat.query(fx, fy, self.nw, self.nh);
+        let x_var = (sum_x2 - (sum_x * sum_x) / area_c).max(0.0);
+        if x_var < 1e-6 {
+            return -1.0;
+        }
+        let row_floats = self.nw * 4;
+        let roi_stride_floats = cache.roi_w * 4;
+        let mut sum_xy = 0.0f32;
+        let mut h_idx = (fy * cache.roi_w + fx) * 4;
+        let mut n_idx = 0usize;
+        for _ in 0..self.nh {
+            let h_slice = &cache.hay_roi[h_idx..h_idx + row_floats];
+            let n_slice = &full_unit[n_idx..n_idx + row_floats];
+            sum_xy += dot_product_f32(h_slice, n_slice);
+            h_idx += roi_stride_floats;
+            n_idx += row_floats;
+        }
+        ((sum_xy as f64) / x_var.sqrt()).clamp(-1.0, 1.0) as f32
+    }
+
+    /// Match all templates in the batch against `cache`, returning `(template_index, Match)`.
+    pub fn find_all_cached(
+        &self,
+        cache: &RegionCache,
+        min_confidence: f32,
+        nms_threshold: f32,
+    ) -> Vec<(usize, Match)> {
+        if cache.roi_w < self.nw || cache.roi_h < self.nh {
+            return Vec::new();
+        }
+        let max_rx = cache.roi_w - self.nw;
+        let max_ry = cache.roi_h - self.nh;
+        let block = self.block;
+        let block_area = (block * block) as f32;
+        let step_cells = block / 2;
+        let c_len = self.cw * self.ch * 3;
+        let n_c = c_len as f64;
+        let coarse_thresh = (min_confidence - 0.35).clamp(0.35, 0.65);
+
+        // Precompute stride-2 `block x block` RGB mean grid across the ROI once.
+        let gw = (cache.roi_w - block) / 2 + 1;
+        let gh = (cache.roi_h - block) / 2 + 1;
+        let mut grid = vec![0.0f32; gw * gh * 3];
+        let roi_w = cache.roi_w;
+        for gy in 0..gh {
+            let y0 = gy * 2;
+            let row_out = gy * gw * 3;
+            for gx in 0..gw {
+                let x0 = gx * 2;
+                let mut sr = 0.0f32;
+                let mut sg = 0.0f32;
+                let mut sb = 0.0f32;
+                for dy in 0..block {
+                    let base = ((y0 + dy) * roi_w + x0) * 4;
+                    for dx in 0..block {
+                        let off = base + dx * 4;
+                        sr += cache.hay_roi[off];
+                        sg += cache.hay_roi[off + 1];
+                        sb += cache.hay_roi[off + 2];
+                    }
+                }
+                let out_off = row_out + gx * 3;
+                grid[out_off] = sr / block_area;
+                grid[out_off + 1] = sg / block_area;
+                grid[out_off + 2] = sb / block_area;
+            }
+        }
+
+        let max_sx = max_rx / 2;
+        let max_sy = max_ry / 2;
+        let total_sy = max_sy + 1;
+        let valid_entries: Vec<(usize, &[f32])> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, opt)| {
+                let e = opt.as_ref()?;
+                if e.coarse_valid {
+                    Some((i, e.coarse.as_slice()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let num_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 16)
+            .min(total_sy.max(1));
+
+        let grid_ref = &grid;
+        let valid_ref = &valid_entries;
+
+        let scan_sy_range = |sy_start: usize, sy_end: usize| -> Vec<(usize, usize, usize)> {
+            let mut local_cands = Vec::new();
+            let mut patch = vec![0.0f32; c_len];
+            for sy in sy_start..sy_end {
+                let ry = sy * 2;
+                for sx in 0..=max_sx {
+                    let mut p_idx = 0usize;
+                    let mut p_sum = 0.0f64;
+                    let mut p_sum_sq = 0.0f64;
+                    for by in 0..self.ch {
+                        let gy = sy + by * step_cells;
+                        let row_off = gy * gw;
+                        for bx in 0..self.cw {
+                            let gx = sx + bx * step_cells;
+                            let off = (row_off + gx) * 3;
+                            let r = grid_ref[off];
+                            let g = grid_ref[off + 1];
+                            let b = grid_ref[off + 2];
+                            patch[p_idx] = r;
+                            patch[p_idx + 1] = g;
+                            patch[p_idx + 2] = b;
+                            p_idx += 3;
+                            let rf = r as f64;
+                            let gf = g as f64;
+                            let bf = b as f64;
+                            p_sum += rf + gf + bf;
+                            p_sum_sq += rf * rf + gf * gf + bf * bf;
+                        }
+                    }
+                    let p_var = (p_sum_sq - (p_sum * p_sum) / n_c).max(0.0);
+                    if p_var < 1e-6 {
+                        continue;
+                    }
+                    let inv_p_norm = (1.0 / p_var.sqrt()) as f32;
+                    let rx = sx * 2;
+                    for &(t_idx, coarse) in valid_ref {
+                        let score = dot_product_f32(&patch, coarse) * inv_p_norm;
+                        if score >= coarse_thresh {
+                            local_cands.push((t_idx, rx, ry));
+                        }
+                    }
+                }
+            }
+            local_cands
+        };
+
+        let coarse_candidates: Vec<(usize, usize, usize)> = if num_threads <= 1 || total_sy <= 4 {
+            scan_sy_range(0, total_sy)
+        } else {
+            let chunk = (total_sy + num_threads - 1) / num_threads;
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(num_threads);
+                let mut sy0 = 0usize;
+                while sy0 < total_sy {
+                    let sy1 = (sy0 + chunk).min(total_sy);
+                    handles.push(s.spawn(move || scan_sy_range(sy0, sy1)));
+                    sy0 = sy1;
+                }
+                let mut all = Vec::new();
+                for h in handles {
+                    if let Ok(batch) = h.join() {
+                        all.extend(batch);
+                    }
+                }
+                all
+            })
+        };
+
+        // Stage 2: exact 3x3 full-resolution refinement on coarse hits.
+        let mut refined: HashSet<(usize, usize, usize)> = HashSet::with_capacity(coarse_candidates.len() * 4);
+        let mut raw_matches: Vec<(usize, Match)> = Vec::new();
+        for (t_idx, rx, ry) in coarse_candidates {
+            let Some(Some(entry)) = self.entries.get(t_idx) else { continue };
+            let fx0 = rx.saturating_sub(1);
+            let fy0 = ry.saturating_sub(1);
+            let fx1 = (rx + 1).min(max_rx);
+            let fy1 = (ry + 1).min(max_ry);
+            for fy in fy0..=fy1 {
+                for fx in fx0..=fx1 {
+                    if !refined.insert((t_idx, fx, fy)) {
+                        continue;
+                    }
+                    let conf = self.exact_conf(cache, fx, fy, &entry.full);
+                    if conf >= min_confidence {
+                        raw_matches.push((
+                            t_idx,
+                            Match {
+                                x: (cache.xs + fx) as i32,
+                                y: (cache.ys + fy) as i32,
+                                w: self.nw as u32,
+                                h: self.nh as u32,
+                                confidence: conf,
+                                scale: 1.0,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Exact fallback for any template whose coarse block average was flat.
+        for &t_idx in &self.coarse_fallback_indices {
+            let Some(Some(entry)) = self.entries.get(t_idx) else { continue };
+            for fy in 0..=max_ry {
+                for fx in 0..=max_rx {
+                    let conf = self.exact_conf(cache, fx, fy, &entry.full);
+                    if conf >= min_confidence {
+                        raw_matches.push((
+                            t_idx,
+                            Match {
+                                x: (cache.xs + fx) as i32,
+                                y: (cache.ys + fy) as i32,
+                                w: self.nw as u32,
+                                h: self.nh as u32,
+                                confidence: conf,
+                                scale: 1.0,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Deterministic sort + per-template 2D IoU NMS (matches TemplateMatcher::find_all_cached).
+        raw_matches.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.confidence.total_cmp(&a.1.confidence))
+                .then_with(|| a.1.y.cmp(&b.1.y))
+                .then_with(|| a.1.x.cmp(&b.1.x))
+        });
+
+        let mut kept: Vec<(usize, Match)> = Vec::with_capacity(raw_matches.len());
+        let mut per_tmpl_start = 0usize;
+        let mut cur_tmpl: Option<usize> = None;
+        for (t_idx, m) in raw_matches {
+            if cur_tmpl != Some(t_idx) {
+                cur_tmpl = Some(t_idx);
+                per_tmpl_start = kept.len();
+            }
+            if !kept[per_tmpl_start..].iter().any(|(_, k)| iou(&m, k) > nms_threshold) {
+                kept.push((t_idx, m));
+            }
+        }
+        kept
     }
 }
 
@@ -1349,5 +1720,43 @@ mod tests {
         nms_hits.sort_by_key(|m| m.x);
         assert_eq!((nms_hits[0].x, nms_hits[0].y), (12, 12));
         assert_eq!((nms_hits[1].x, nms_hits[1].y), (72, 12));
+    }
+
+    #[test]
+    fn same_size_batch_matches_exact_find_all_cached() {
+        let mut hay = ImageBuf::from_pixel(160, 100, image::Rgba([25, 35, 45, 255]));
+        let make_icon = |seed: u8| {
+            let mut img = ImageBuf::from_pixel(40, 40, image::Rgba([0, 0, 0, 255]));
+            for y in 0..40u32 {
+                for x in 0..40u32 {
+                    let r = ((x * 5 + seed as u32 * 13) % 256) as u8;
+                    let g = ((y * 6 + seed as u32 * 29) % 256) as u8;
+                    let b = (((x + y) * 3 + seed as u32 * 7) % 256) as u8;
+                    img.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+                }
+            }
+            img
+        };
+        let icon0 = make_icon(1);
+        let icon1 = make_icon(9);
+        // Place at odd coordinates, including duplicates of icon0
+        image::imageops::overlay(&mut hay, &icon0, 13, 17);
+        image::imageops::overlay(&mut hay, &icon0, 109, 19);
+        image::imageops::overlay(&mut hay, &icon1, 57, 45);
+
+        let t0 = Template::from_image(icon0).with_scales(vec![1.0]);
+        let t1 = Template::from_image(icon1).with_scales(vec![1.0]);
+        let batch = SameSizeTemplateBatch::new(&[&t0, &t1], 4).expect("batch should build");
+        let cache = TemplateMatcher::prepare_region_cache(&hay, (0, 0, 160, 100)).unwrap();
+
+        let mut hits = batch.find_all_cached(&cache, 0.80, 0.30);
+        hits.sort_by_key(|(idx, m)| (*idx, m.x, m.y));
+        assert_eq!(hits.len(), 3);
+        assert_eq!((hits[0].0, hits[0].1.x, hits[0].1.y), (0, 13, 17));
+        assert_eq!((hits[1].0, hits[1].1.x, hits[1].1.y), (0, 109, 19));
+        assert_eq!((hits[2].0, hits[2].1.x, hits[2].1.y), (1, 57, 45));
+        for &(_, ref m) in &hits {
+            assert!(m.confidence > 0.999, "expected exact match, got {}", m.confidence);
+        }
     }
 }

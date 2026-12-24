@@ -14,7 +14,7 @@ pub mod template;
 pub use capture::{ScreenCapture, SharedFolderCapture};
 pub use color::ColorAnalyzer;
 pub use ocr::{SymbolOcr, FontSymbols, OcrResult};
-pub use template::{TemplateMatcher, Template, Match};
+pub use template::{TemplateMatcher, Template, Match, SameSizeTemplateBatch};
 
 pub type Image = image::RgbaImage;
 pub type ImageBuf = image::ImageBuffer<image::Rgba<u8>, Vec<u8>>;

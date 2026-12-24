@@ -3560,20 +3560,6 @@ pub async fn test_clan_games_find_challenges(bot: &mut crate::Bot, probe_start_b
         ));
     }
 
-    let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(&screen, bounds) else {
-        return Ok(format!(
-            "board_rect {:?} out of bounds for {}x{}",
-            roi.board_rect,
-            screen.width(),
-            screen.height()
-        ));
-    };
-    let matcher = xbemod_vision::TemplateMatcher {
-        scales: vec![1.0],
-        min_confidence: min_conf,
-        ..Default::default()
-    };
-
     struct Hit {
         id: String,
         stem: String,
@@ -3581,57 +3567,35 @@ pub async fn test_clan_games_find_challenges(bot: &mut crate::Bot, probe_start_b
         enabled: bool,
     }
 
-    let mut hits: Vec<Hit> = Vec::new();
     let mut unique_ids: HashSet<String> = HashSet::new();
-    let mut load_errors = 0usize;
-
     for path in &png_paths {
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let id = crate::clan_games::challenge_id_from_template_stem(stem).to_string();
-        unique_ids.insert(id.clone());
-
-        let tmpl = match xbemod_vision::Template::load(path) {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::warn!("CG FindChallenges: failed loading {}: {}", path.display(), e);
-                load_errors += 1;
-                continue;
-            }
-        };
-
-        let enabled = bot
-            .config
-            .village
-            .clan_games_config
-            .is_challenge_enabled(&id);
-
-        for m in matcher.find_all_cached(&cache, &tmpl) {
-            let (cx, cy) = m.center();
-            // Deduplicate multi-variant hits on the exact same tile (<40px center distance),
-            // while preserving duplicate tiles located horizontally or vertically in other slots.
-            if let Some(existing) = hits.iter_mut().find(|h| {
-                let (ex, ey) = h.m.center();
-                (ex - cx).abs() < 40 && (ey - cy).abs() < 40
-            }) {
-                if m.confidence > existing.m.confidence {
-                    existing.id = id.clone();
-                    existing.stem = stem.to_string();
-                    existing.m = m;
-                    existing.enabled = enabled;
-                }
-            } else {
-                hits.push(Hit {
-                    id: id.clone(),
-                    stem: stem.to_string(),
-                    m,
-                    enabled,
-                });
-            }
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            unique_ids.insert(crate::clan_games::challenge_id_from_template_stem(stem).to_string());
         }
     }
 
+    let scan12_started = std::time::Instant::now();
+    let batch_hits = crate::clan_games::board::scan_region_hits(&screen, roi.board_rect, &png_paths);
+    let scan12_ms = scan12_started.elapsed().as_millis();
+    let cached_count = crate::clan_games::board::cached_challenge_count();
+    let load_errors = png_paths.len().saturating_sub(cached_count);
+
+    let mut hits: Vec<Hit> = batch_hits
+        .into_iter()
+        .map(|bh| {
+            let enabled = bot
+                .config
+                .village
+                .clan_games_config
+                .is_challenge_enabled(&bh.id);
+            Hit {
+                id: bh.id,
+                stem: bh.stem,
+                m: bh.m,
+                enabled,
+            }
+        })
+        .collect();
     // Sort top-to-bottom, left-to-right
     hits.sort_by(|a, b| {
         let (ax, ay) = a.m.center();
@@ -3651,8 +3615,8 @@ pub async fn test_clan_games_find_challenges(bot: &mut crate::Bot, probe_start_b
 
     let elapsed_ms = started.elapsed().as_millis();
     let mut lines = vec![format!(
-        "CG FindChallenges | screen={:?} | ROI={:?} | min_conf={:.2} | {}ms",
-        step, roi.board_rect, min_conf, elapsed_ms
+        "CG FindChallenges | screen={:?} | ROI={:?} | min_conf={:.2} | scan_r12={}ms | total_r12={}ms",
+        step, roi.board_rect, min_conf, scan12_ms, elapsed_ms
     )];
     lines.push(format!(
         "templates={} ({} unique IDs, load_err={}) | matched_tiles={}",
@@ -3895,63 +3859,37 @@ pub async fn test_clan_games_find_challenges(bot: &mut crate::Bot, probe_start_b
         let mut overlay3 = screen3.clone();
         draw_rect_bounds(&mut overlay3, row3_bounds, (255, 220, 0, 255), 2);
 
-        if let Some(cache3) = xbemod_vision::TemplateMatcher::prepare_region_cache(&screen3, row3_bounds) {
-            let mut hits3: Vec<Hit> = Vec::new();
-            for path in &png_paths {
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-                let id = crate::clan_games::challenge_id_from_template_stem(stem).to_string();
-                let Ok(tmpl) = xbemod_vision::Template::load(path) else { continue };
-                let enabled = bot.config.village.clan_games_config.is_challenge_enabled(&id);
-                for m in matcher.find_all_cached(&cache3, &tmpl) {
-                    let (cx, cy) = m.center();
-                    if let Some(existing) = hits3.iter_mut().find(|h| {
-                        let (ex, ey) = h.m.center();
-                        (ex - cx).abs() < 40 && (ey - cy).abs() < 40
-                    }) {
-                        if m.confidence > existing.m.confidence {
-                            existing.id = id.clone();
-                            existing.stem = stem.to_string();
-                            existing.m = m;
-                            existing.enabled = enabled;
-                        }
-                    } else {
-                        hits3.push(Hit {
-                            id: id.clone(),
-                            stem: stem.to_string(),
-                            m,
-                            enabled,
-                        });
-                    }
+        let scan3_started = std::time::Instant::now();
+        let batch_hits3 = crate::clan_games::board::scan_region_hits(&screen3, roi.row3_rect, &png_paths);
+        let scan3_ms = scan3_started.elapsed().as_millis();
+        let hits3: Vec<Hit> = batch_hits3
+            .into_iter()
+            .map(|bh| {
+                let enabled = bot.config.village.clan_games_config.is_challenge_enabled(&bh.id);
+                Hit {
+                    id: bh.id,
+                    stem: bh.stem,
+                    m: bh.m,
+                    enabled,
                 }
-            }
-            hits3.sort_by(|a, b| {
-                let (ax, ay) = a.m.center();
-                let (bx, by) = b.m.center();
-                ay.cmp(&by).then_with(|| ax.cmp(&bx))
-            });
-            for h in &hits3 {
-                let col = if h.enabled { (0, 255, 0, 255) } else { (0, 210, 255, 255) };
-                crate::helpers::pixels::draw_rect(&mut overlay3, h.m.x, h.m.y, h.m.w, h.m.h, col, 2);
-            }
-            lines.push(format!(
-                "--- Row 3 after scroll ({},{})->({},{}) | ROI={:?} | matched={} ---",
-                dsx, dsy, dex, dey, roi.row3_rect, hits3.len()
-            ));
-            for (i, h) in hits3.iter().enumerate() {
-                let (cx, cy) = h.m.center();
-                let flag = if h.enabled { "ENABLED" } else { "disabled" };
-                lines.push(format!(
-                    "  #R3-{:02} [{}] {} ({}) @ ({},{}) conf={:.3}",
-                    i + 1, flag, h.id, h.stem, cx, cy, h.m.confidence
-                ));
-            }
-        } else {
-            lines.push(format!(
-                "--- Row 3 skipped: ROI {:?} out of bounds for {}x{} ---",
-                roi.row3_rect, screen3.width(), screen3.height()
-            ));
+            })
+            .collect();
+        for h in &hits3 {
+            let col = if h.enabled { (0, 255, 0, 255) } else { (0, 210, 255, 255) };
+            crate::helpers::pixels::draw_rect(&mut overlay3, h.m.x, h.m.y, h.m.w, h.m.h, col, 2);
         }
-        let _ = overlay3.save(dbg_dir.join("cg_challenges_row3_overlay.png"));
+        lines.push(format!(
+            "--- Row 3 after scroll ({},{})->({},{}) | ROI={:?} | matched={} | scan_r3={}ms ---",
+            dsx, dsy, dex, dey, roi.row3_rect, hits3.len(), scan3_ms
+        ));
+        for (i, h) in hits3.iter().enumerate() {
+            let (cx, cy) = h.m.center();
+            let flag = if h.enabled { "ENABLED" } else { "disabled" };
+            lines.push(format!(
+                "  #R3-{:02} [{}] {} ({}) @ ({},{}) conf={:.3}",
+                i + 1, flag, h.id, h.stem, cx, cy, h.m.confidence
+            ));
+        }        let _ = overlay3.save(dbg_dir.join("cg_challenges_row3_overlay.png"));
     }
 
     lines.push("saved: cg_challenges_raw.png, cg_challenges_overlay.png, cg_challenges_row3_raw.png, cg_challenges_row3_overlay.png".to_string());
