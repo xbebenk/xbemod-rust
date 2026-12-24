@@ -675,6 +675,17 @@ impl Bot {
         }
     }
 
+    /// Seed initial per-account snapshots when restarting the bot for the same profile/instance.
+    /// Transient exclusion flags are cleared so storage-full checks are re-evaluated fresh.
+    pub fn seed_account_snapshots(&mut self, snapshots: Vec<AccountRuntimeSnapshot>) {
+        for mut snap in snapshots {
+            snap.is_excluded = false;
+            snap.exclude_reason = None;
+            self.account_snapshots.insert(snap.slot, snap);
+        }
+        self.sync_account_snapshots_to_telemetry();
+    }
+
     fn update_account_snapshot(&mut self, slot: u32, f: impl FnOnce(&mut AccountRuntimeSnapshot)) {
         let th_fallback = self.config.general.account_th(slot);
         let entry = self.account_snapshots.entry(slot).or_insert_with(|| {

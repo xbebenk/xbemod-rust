@@ -433,6 +433,7 @@ pub struct ConfigApp {
     window_state_dirty: bool,
     pub(crate) list_drafts: HashMap<String, String>,
     pub(crate) bot_telemetry: Option<Arc<Mutex<BotTelemetry>>>,
+    last_telemetry_key: Option<(String, String, String)>,
     preview_texture: Option<egui::TextureHandle>,
     preview_seq: u64,
     idle_preview_rgba: Option<(u32, u32, Vec<u8>)>,
@@ -666,6 +667,7 @@ impl ConfigApp {
             window_state_dirty: false,
             list_drafts: HashMap::new(),
             bot_telemetry: None,
+            last_telemetry_key: None,
             preview_texture: None,
             preview_seq: 0,
             idle_preview_rgba: None,
@@ -1634,6 +1636,9 @@ impl eframe::App for ConfigApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.flush_window_state();
+        if let Err(e) = self.save_current_profile() {
+            tracing::warn!("Auto-save on exit skipped: {}", e);
+        }
     }
 }
 
@@ -2818,12 +2823,62 @@ impl ConfigApp {
 
             ui.add_space(10.0);
 
-            self.card_with_icon(
-                ui,
-                icons::USER,
-                xbemod_common::tr("accounts.card_live_title"),
-                Some(xbemod_common::tr("accounts.card_live_sub")),
-                |s, ui| {
+            let s = &mut *self;
+            egui::Frame::none()
+                .fill(BG_CARD)
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(Margin::symmetric(16.0, 14.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let has_acct_stats = s
+                        .bot_telemetry
+                        .as_ref()
+                        .and_then(|arc| arc.lock().ok())
+                        .map(|t| !t.accounts.is_empty())
+                        .unwrap_or(false);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(icons::USER).size(16.0).color(ACCENT_HOVER));
+                        ui.label(
+                            RichText::new(xbemod_common::tr("accounts.card_live_title"))
+                                .size(15.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        if has_acct_stats {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn = egui::Button::new(
+                                    RichText::new(format!(
+                                        "{}  {}",
+                                        icons::TRASH,
+                                        xbemod_common::tr("accounts.reset_stats")
+                                    ))
+                                    .size(11.5)
+                                    .color(if s.running { TEXT_MUTED } else { DANGER }),
+                                );
+                                if ui
+                                    .add_enabled(!s.running, btn)
+                                    .on_hover_text(xbemod_common::tr("accounts.reset_stats_tip"))
+                                    .clicked()
+                                {
+                                    s.bot_telemetry = None;
+                                    s.last_telemetry_key = None;
+                                }
+                            });
+                        }
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(xbemod_common::tr("accounts.card_live_sub"))
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+                    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, BORDER_SUBTLE));
+                    ui.add_space(8.0);
                     let tbl_max_w = ui.available_width();
                     ui.set_max_width(tbl_max_w);
                     egui::ScrollArea::horizontal()
@@ -3030,8 +3085,7 @@ impl ConfigApp {
                                     }
                                 });
                         });
-                },
-            );
+                });
 
             ui.add_space(10.0);
 
@@ -7221,10 +7275,38 @@ impl ConfigApp {
         let sess_cfg = self.session_config_from_gui();
         let dry_run = self.vision_upgrade_dry_run;
 
+        let run_key = (
+            profile.name.clone(),
+            sess_cfg.emulator.clone(),
+            sess_cfg.instance.clone(),
+        );
+        let seed_accounts: Vec<xbemod_core::bot::AccountRuntimeSnapshot> =
+            if self.last_telemetry_key.as_ref() == Some(&run_key) {
+                self.bot_telemetry
+                    .as_ref()
+                    .and_then(|arc| arc.lock().ok())
+                    .map(|t| {
+                        t.accounts
+                            .iter()
+                            .cloned()
+                            .map(|mut a| {
+                                a.is_excluded = false;
+                                a.exclude_reason = None;
+                                a
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+        let mut initial_telemetry = BotTelemetry::default();
+        initial_telemetry.accounts = seed_accounts.clone();
         let control = Arc::new(Mutex::new(RunState::Running));
-        let telemetry = Arc::new(Mutex::new(BotTelemetry::default()));
+        let telemetry = Arc::new(Mutex::new(initial_telemetry));
         self.bot_control = Some(control.clone());
         self.bot_telemetry = Some(telemetry.clone());
+        self.last_telemetry_key = Some(run_key);
         self.paused = false;
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -7279,6 +7361,9 @@ impl ConfigApp {
                     let mut bot = Bot::new(profile, session.emulator, session.capture);
                     bot.control = Arc::clone(&control);
                     bot.telemetry = telemetry;
+                    if !seed_accounts.is_empty() {
+                        bot.seed_account_snapshots(seed_accounts);
+                    }
                     bot.package = session.package;
                     bot.screenshot_path = session.screenshot_path;
                     bot.screen_cfg = CoCScreenConfig::default();
@@ -7337,10 +7422,38 @@ impl ConfigApp {
         let cached_ep = self.matching_vision_cache(&sess_cfg);
         let include_request = self.vision_donate_include_request;
 
+        let run_key = (
+            profile.name.clone(),
+            sess_cfg.emulator.clone(),
+            sess_cfg.instance.clone(),
+        );
+        let seed_accounts: Vec<xbemod_core::bot::AccountRuntimeSnapshot> =
+            if self.last_telemetry_key.as_ref() == Some(&run_key) {
+                self.bot_telemetry
+                    .as_ref()
+                    .and_then(|arc| arc.lock().ok())
+                    .map(|t| {
+                        t.accounts
+                            .iter()
+                            .cloned()
+                            .map(|mut a| {
+                                a.is_excluded = false;
+                                a.exclude_reason = None;
+                                a
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+        let mut initial_telemetry = BotTelemetry::default();
+        initial_telemetry.accounts = seed_accounts.clone();
         let control = Arc::new(Mutex::new(RunState::Running));
-        let telemetry = Arc::new(Mutex::new(BotTelemetry::default()));
+        let telemetry = Arc::new(Mutex::new(initial_telemetry));
         self.bot_control = Some(control.clone());
         self.bot_telemetry = Some(telemetry.clone());
+        self.last_telemetry_key = Some(run_key);
         self.paused = false;
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -7402,6 +7515,9 @@ impl ConfigApp {
                     let mut bot = Bot::new(profile, session.emulator, session.capture);
                     bot.control = Arc::clone(&control);
                     bot.telemetry = telemetry;
+                    if !seed_accounts.is_empty() {
+                        bot.seed_account_snapshots(seed_accounts);
+                    }
                     bot.package = session.package;
                     bot.screenshot_path = session.screenshot_path;
                     bot.screen_cfg = CoCScreenConfig::default();
@@ -7480,10 +7596,38 @@ impl ConfigApp {
             }
         };
 
+        let run_key = (
+            profile.name.clone(),
+            sess_cfg.emulator.clone(),
+            sess_cfg.instance.clone(),
+        );
+        let seed_accounts: Vec<xbemod_core::bot::AccountRuntimeSnapshot> =
+            if self.last_telemetry_key.as_ref() == Some(&run_key) {
+                self.bot_telemetry
+                    .as_ref()
+                    .and_then(|arc| arc.lock().ok())
+                    .map(|t| {
+                        t.accounts
+                            .iter()
+                            .cloned()
+                            .map(|mut a| {
+                                a.is_excluded = false;
+                                a.exclude_reason = None;
+                                a
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+        let mut initial_telemetry = BotTelemetry::default();
+        initial_telemetry.accounts = seed_accounts.clone();
         let control = Arc::new(Mutex::new(RunState::Running));
-        let telemetry = Arc::new(Mutex::new(BotTelemetry::default()));
+        let telemetry = Arc::new(Mutex::new(initial_telemetry));
         self.bot_control = Some(control.clone());
         self.bot_telemetry = Some(telemetry.clone());
+        self.last_telemetry_key = Some(run_key);
         self.last_attack_report = None;
         self.last_village_report = None;
         self.last_session_elapsed_secs = 0;
@@ -7540,6 +7684,9 @@ impl ConfigApp {
                     let mut bot = Bot::new(profile, session.emulator, session.capture);
                     bot.control = Arc::clone(&control);
                     bot.telemetry = telemetry;
+                    if !seed_accounts.is_empty() {
+                        bot.seed_account_snapshots(seed_accounts);
+                    }
                     bot.package = session.package;
                     bot.screenshot_path = session.screenshot_path;
                     bot.screen_cfg = CoCScreenConfig::default();
@@ -8430,6 +8577,7 @@ mod tests {
             window_state_dirty: false,
             list_drafts: HashMap::new(),
             bot_telemetry: None,
+            last_telemetry_key: None,
             preview_texture: None,
             preview_seq: 0,
             idle_preview_rgba: None,

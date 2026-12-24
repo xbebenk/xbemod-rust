@@ -1178,6 +1178,21 @@ async fn run_drawer_blacksmith_tab(bot: &mut Bot, config: &AutoUpgradeConfig) ->
                     ores.glowy,
                     ores.starry
                 );
+                if ores.shiny <= config.blacksmith.min_shiny_ore
+                    && ores.glowy <= config.blacksmith.min_glowy_ore
+                    && ores.starry <= config.blacksmith.min_starry_ore
+                {
+                    tracing::info!(
+                        "[Blacksmith] Saldo Ore di bawah/sama dengan cadangan (S:{}/{} G:{}/{} St:{}/{}) -> skip scan kartu",
+                        ores.shiny,
+                        config.blacksmith.min_shiny_ore,
+                        ores.glowy,
+                        config.blacksmith.min_glowy_ore,
+                        ores.starry,
+                        config.blacksmith.min_starry_ore
+                    );
+                    return Ok(());
+                }
             }
 
             let (mut rows, anchors) = {
