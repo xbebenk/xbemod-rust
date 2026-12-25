@@ -852,7 +852,7 @@ pub async fn scan_super_troops_in_open_window(
 pub async fn activate_super_troop_from_open_window(
     bot: &mut Bot,
     targets: &[String],
-    use_potion: bool,
+    priority: xbemod_common::config::SuperTroopBoostPriority,
     force_save_overlay: bool,
 ) -> Result<ActivateOutcome> {
     let clean_targets: Vec<String> = targets
@@ -1093,42 +1093,78 @@ pub async fn activate_super_troop_from_open_window(
         let _ = save_upgrade_overlay(&upgrade_screen, potion_avail, potion_avg_chroma);
     }
 
-    let method = if use_potion && potion_avail {
-        BoostMethod::Potion
-    } else {
-        if use_potion && !potion_avail {
-            tracing::info!(
-                "super_troop: Potion button is grey (avg_chroma={:.1} < {:.1}), falling back to Dark Elixir",
-                potion_avg_chroma,
-                SUPER_TROOP_POTION_MIN_CHROMA
-            );
+    use xbemod_common::config::SuperTroopBoostPriority;
+    let (mut method, allow_potion_fallback) = match priority {
+        SuperTroopBoostPriority::PotionFirst => {
+            if potion_avail {
+                (BoostMethod::Potion, false)
+            } else {
+                tracing::info!(
+                    "super_troop: Potion button is grey (avg_chroma={:.1} < {:.1}), falling back to Dark Elixir",
+                    potion_avg_chroma,
+                    SUPER_TROOP_POTION_MIN_CHROMA
+                );
+                (BoostMethod::DarkElixir, false)
+            }
         }
-        BoostMethod::DarkElixir
+        SuperTroopBoostPriority::DarkElixirFirst => (BoostMethod::DarkElixir, potion_avail),
+        SuperTroopBoostPriority::DarkElixirOnly => (BoostMethod::DarkElixir, false),
     };
 
     let (bx, by) = tap_rect_rand_inset(method.button_roi(), 12);
     check_control().await?;
     tracing::info!(
-        "super_troop: tap {} button at ({},{}) (use_potion={}, potion_avail={}, avg_chroma={:.1})",
+        "super_troop: tap {} button at ({},{}) (priority={:?}, potion_avail={}, avg_chroma={:.1})",
         method.as_str(),
         bx,
         by,
-        use_potion,
+        priority,
         potion_avail,
         potion_avg_chroma
     );
     tap(&*bot.emulator, bx, by).await?;
     sleep_control(SUPER_TROOP_STEP_DELAY).await?;
 
-    let confirm_screen = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let mut confirm_screen = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     if save_dbg {
         let _ = save_debug_png(&confirm_screen, "super_troop_confirm_raw.png");
     }
 
-    let actual = pixel_rgb_opt(&confirm_screen, SUPER_TROOP_CONFIRM_PIXEL.0, SUPER_TROOP_CONFIRM_PIXEL.1);
-    let expected = method.expected_confirm_rgb();
-    let max_diff = actual.map(|rgb| rgb_max_diff(rgb, expected));
-    let ok = max_diff.map(|d| d <= SUPER_TROOP_CONFIRM_TOLERANCE).unwrap_or(false);
+    let mut actual = pixel_rgb_opt(&confirm_screen, SUPER_TROOP_CONFIRM_PIXEL.0, SUPER_TROOP_CONFIRM_PIXEL.1);
+    let mut expected = method.expected_confirm_rgb();
+    let mut max_diff = actual.map(|rgb| rgb_max_diff(rgb, expected));
+    let mut ok = max_diff.map(|d| d <= SUPER_TROOP_CONFIRM_TOLERANCE).unwrap_or(false);
+
+    if !ok && allow_potion_fallback && method == BoostMethod::DarkElixir {
+        let retry_step = detect_screen(&analyzer, &confirm_screen, &bot.screen_cfg);
+        if retry_step == ScreenStep::UpgradeWindow {
+            tracing::info!(
+                "super_troop: DE confirm pixel mismatch (actual={} exp={}) while still in UpgradeWindow -> falling back to Potion (avg_chroma={:.1})",
+                fmt_rgb_hex(actual),
+                fmt_rgb_hex(Some(expected)),
+                potion_avg_chroma
+            );
+            method = BoostMethod::Potion;
+            let (px, py) = tap_rect_rand_inset(method.button_roi(), 12);
+            check_control().await?;
+            tracing::info!("super_troop: tap Potion fallback button at ({},{})", px, py);
+            tap(&*bot.emulator, px, py).await?;
+            sleep_control(SUPER_TROOP_STEP_DELAY).await?;
+            confirm_screen = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            if save_dbg {
+                let _ = save_debug_png(&confirm_screen, "super_troop_confirm_raw.png");
+            }
+            actual = pixel_rgb_opt(&confirm_screen, SUPER_TROOP_CONFIRM_PIXEL.0, SUPER_TROOP_CONFIRM_PIXEL.1);
+            expected = method.expected_confirm_rgb();
+            max_diff = actual.map(|rgb| rgb_max_diff(rgb, expected));
+            ok = max_diff.map(|d| d <= SUPER_TROOP_CONFIRM_TOLERANCE).unwrap_or(false);
+        } else {
+            tracing::warn!(
+                "super_troop: DE confirm pixel mismatch and screen is {:?} (not UpgradeWindow) -> skipping automatic Potion fallback",
+                retry_step
+            );
+        }
+    }
 
     if !ok {
         tracing::warn!(
@@ -1249,11 +1285,12 @@ pub async fn ensure_super_troop_boosted_for_bot(bot: &mut Bot) -> Result<()> {
         return Ok(());
     }
 
+    let priority = bot.config.village.effective_super_troop_priority();
     tracing::info!(
-        "super_troop: slot={} checking/boosting {:?} (use_potion={})",
+        "super_troop: slot={} checking/boosting {:?} (priority={:?})",
         slot,
         uncached,
-        bot.config.village.boost_super_troop_use_potion
+        priority
     );
     bot.set_telemetry_step(xbemod_common::tr("step.boost_super_troop"));
 
@@ -1271,7 +1308,6 @@ pub async fn ensure_super_troop_boosted_for_bot(bot: &mut Bot) -> Result<()> {
         }
     }
 
-    let use_potion = bot.config.village.boost_super_troop_use_potion;
     let mut attempted: Vec<String> = Vec::new();
     for _pass in 0..SUPER_TROOP_MAX_SLOTS {
         let now_loop = now_unix_secs();
@@ -1289,7 +1325,7 @@ pub async fn ensure_super_troop_boosted_for_bot(bot: &mut Bot) -> Result<()> {
         if remaining.is_empty() {
             break;
         }
-        match activate_super_troop_from_open_window(bot, &remaining, use_potion, false).await? {
+        match activate_super_troop_from_open_window(bot, &remaining, priority, false).await? {
             ActivateOutcome::Activated {
                 matched,
                 method,

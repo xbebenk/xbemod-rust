@@ -3820,11 +3820,46 @@ impl ConfigApp {
                     );
                     ui.indent("boost_super_troop_cfg", |ui| {
                         ui.add_space(4.0);
-                        widgets::toggle_switch(
-                            ui,
-                            &mut s.config.village.boost_super_troop_use_potion,
-                            xbemod_common::tr("village.boost_super_troop_use_potion"),
-                        );
+                        {
+                            use xbemod_common::config::SuperTroopBoostPriority;
+                            let mut cur_prio = s.config.village.effective_super_troop_priority();
+                            let prio_label = |p: SuperTroopBoostPriority| -> &str {
+                                match p {
+                                    SuperTroopBoostPriority::DarkElixirOnly => {
+                                        xbemod_common::tr("village.boost_super_troop_prio_de_only")
+                                    }
+                                    SuperTroopBoostPriority::DarkElixirFirst => {
+                                        xbemod_common::tr("village.boost_super_troop_prio_de_first")
+                                    }
+                                    SuperTroopBoostPriority::PotionFirst => {
+                                        xbemod_common::tr("village.boost_super_troop_prio_potion_first")
+                                    }
+                                }
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(xbemod_common::tr("village.boost_super_troop_priority"))
+                                        .color(TEXT_SECONDARY),
+                                );
+                                egui::ComboBox::from_id_source("boost_super_troop_priority")
+                                    .selected_text(prio_label(cur_prio))
+                                    .width(210.0)
+                                    .show_ui(ui, |ui| {
+                                        for opt in [
+                                            SuperTroopBoostPriority::DarkElixirOnly,
+                                            SuperTroopBoostPriority::DarkElixirFirst,
+                                            SuperTroopBoostPriority::PotionFirst,
+                                        ] {
+                                            ui.selectable_value(&mut cur_prio, opt, prio_label(opt));
+                                        }
+                                    });
+                            });
+                            if cur_prio != s.config.village.effective_super_troop_priority() {
+                                s.config.village.boost_super_troop_priority = Some(cur_prio);
+                                s.config.village.boost_super_troop_use_potion =
+                                    cur_prio == SuperTroopBoostPriority::PotionFirst;
+                            }
+                        }
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(xbemod_common::tr("village.boost_super_troop_label"))

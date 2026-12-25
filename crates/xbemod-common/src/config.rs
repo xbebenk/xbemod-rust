@@ -749,9 +749,13 @@ pub struct VillageTasksConfig {
     /// Selected Super Troop names to boost (max 2).
     #[serde(default)]
     pub boost_super_troop_list: Vec<String>,
-    /// Prefer boosting with a Super Potion when available (falls back to Dark Elixir if grey/unavailable).
+    /// Legacy flag kept for backward compatibility with older config.toml files.
     #[serde(default)]
     pub boost_super_troop_use_potion: bool,
+    /// Payment priority when boosting Super Troops (`dark_elixir_only`, `dark_elixir_first`, `potion_first`).
+    /// Falls back to `boost_super_troop_use_potion` when unset.
+    #[serde(default)]
+    pub boost_super_troop_priority: Option<SuperTroopBoostPriority>,
     /// Auto-use expiring 24h Free Magic Items (and alert Discord if manual action required).
     #[serde(default)]
     pub free_magic_items: bool,
@@ -822,6 +826,33 @@ pub struct VillageTasksConfig {
     pub builder_base_interval_secs: u64,
 }
 
+/// Payment priority when boosting Super Troops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuperTroopBoostPriority {
+    /// Always boost using Dark Elixir (never consume a Super Potion).
+    #[default]
+    DarkElixirOnly,
+    /// Try Dark Elixir first; fall back to Super Potion if DE confirm fails and Potion is available.
+    DarkElixirFirst,
+    /// Try Super Potion first; fall back to Dark Elixir if Potion button is grey/unavailable.
+    PotionFirst,
+}
+
+impl VillageTasksConfig {
+    /// Resolve effective Super Troop boost priority, keeping backward compatibility with
+    /// older configs that only specify `boost_super_troop_use_potion`.
+    pub fn effective_super_troop_priority(&self) -> SuperTroopBoostPriority {
+        if let Some(p) = self.boost_super_troop_priority {
+            p
+        } else if self.boost_super_troop_use_potion {
+            SuperTroopBoostPriority::PotionFirst
+        } else {
+            SuperTroopBoostPriority::DarkElixirOnly
+        }
+    }
+}
+
 fn default_bb_attacks_per_cycle() -> u32 { 1 }
 
 impl Default for VillageTasksConfig {
@@ -833,6 +864,7 @@ impl Default for VillageTasksConfig {
             boost_super_troop: false,
             boost_super_troop_list: Vec::new(),
             boost_super_troop_use_potion: false,
+            boost_super_troop_priority: None,
             free_magic_items: false,
             collect_interval_secs: 600,
             upgrade_interval_secs: 300,

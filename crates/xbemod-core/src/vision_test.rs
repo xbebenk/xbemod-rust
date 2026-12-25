@@ -1741,8 +1741,8 @@ pub async fn test_scan_super_troops(bot: &mut crate::Bot) -> Result<String> {
         }
     };
     let targets = bot.config.village.boost_super_troop_list.clone();
-    let use_potion = bot.config.village.boost_super_troop_use_potion;
-    match activate_super_troop_from_open_window(bot, &targets, use_potion, true).await? {
+    let priority = bot.config.village.effective_super_troop_priority();
+    match activate_super_troop_from_open_window(bot, &targets, priority, true).await? {
         ActivateOutcome::Activated {
             slot,
             matched,
