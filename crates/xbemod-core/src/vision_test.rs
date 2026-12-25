@@ -1705,17 +1705,47 @@ pub async fn test_open_super_troop_barrel(bot: &mut crate::Bot) -> Result<String
         OpenBarrelOutcome::AlreadyOpen => Ok(
             "Open Barrel -> BoostSupertroopWindow is already open (no tap needed).".to_string(),
         ),
-        OpenBarrelOutcome::Opened { barrel_pos, conf, waited_ms } => Ok(format!(
-            "Open Barrel -> OPENED BoostSupertroopWindow! barrel=({},{}) conf={:.3} waited={}ms | saved super_troop_barrel_overlay.png, super_troop_window_raw.png",
-            barrel_pos.0, barrel_pos.1, conf, waited_ms
+        OpenBarrelOutcome::Opened {
+            template,
+            barrel_pos,
+            conf,
+            waited_ms,
+            bar1_present,
+            diag_bar1,
+        } => Ok(format!(
+            "Open Barrel -> OPENED BoostSupertroopWindow! tmpl={} barrel=({},{}) conf={:.3} waited={}ms bar1_3x3({},{})={} ({}) | saved super_troop_barrel_overlay.png, super_troop_window_raw.png",
+            template,
+            barrel_pos.0,
+            barrel_pos.1,
+            conf,
+            waited_ms,
+            barrel_pos.0 - 8,
+            barrel_pos.1 - 30,
+            bar1_present,
+            fmt_rgb_hex(diag_bar1),
         )),
-        OpenBarrelOutcome::WindowTimeout { barrel_pos, conf, waited_ms, last_step, px1, px2 } => Ok(format!(
-            "Open Barrel -> TIMEOUT waiting BoostSupertroopWindow after {}ms | barrel=({},{}) conf={:.3} last_step={:?} px(455,120)={} (exp #BD2324) px(920,147)={} (exp #D0191D) | saved super_troop_barrel_overlay.png, super_troop_window_raw.png",
-            waited_ms, barrel_pos.0, barrel_pos.1, conf, last_step, fmt_rgb_hex(px1), fmt_rgb_hex(px2)
+        OpenBarrelOutcome::WindowTimeout {
+            template,
+            barrel_pos,
+            conf,
+            waited_ms,
+            last_step,
+            px1,
+            px2,
+        } => Ok(format!(
+            "Open Barrel -> TIMEOUT waiting BoostSupertroopWindow after {}ms | tmpl={} barrel=({},{}) conf={:.3} last_step={:?} px(455,120)={} (exp #BD2324) px(920,147)={} (exp #D0191D) | saved super_troop_barrel_overlay.png, super_troop_window_raw.png",
+            waited_ms,
+            template,
+            barrel_pos.0,
+            barrel_pos.1,
+            conf,
+            last_step,
+            fmt_rgb_hex(px1),
+            fmt_rgb_hex(px2)
         )),
-        OpenBarrelOutcome::BarrelNotFound { best_conf } => Ok(format!(
-            "Open Barrel -> barrel.png NOT FOUND in (50,100,300,200) best_conf={:?} | saved super_troop_barrel_overlay.png",
-            best_conf
+        OpenBarrelOutcome::BarrelNotFound { best_template, best_conf } => Ok(format!(
+            "Open Barrel -> barrel*.png NOT FOUND in (50,100,300,200) best_tmpl={:?} best_conf={:?} | saved super_troop_barrel_overlay.png",
+            best_template, best_conf
         )),
         OpenBarrelOutcome::MissingTemplate(p) => Ok(format!("Open Barrel -> MISSING TEMPLATE {}", p)),
         OpenBarrelOutcome::NotMainNormal(step) => Ok(format!(
@@ -3657,7 +3687,7 @@ pub async fn test_clan_games_score_ocr(bot: &mut crate::Bot) -> Result<String> {
             let p = raw_crop.get_pixel(px, py);
             let mx = p[0].max(p[1]).max(p[2]);
             let mn = p[0].min(p[1]).min(p[2]);
-            if p[0] >= 190 && p[1] >= 190 && p[2] >= 190 && mx - mn <= 55 {
+            if p[0] >= 230 && p[1] >= 230 && p[2] >= 230 && mx - mn <= 35 {
                 white_crop.put_pixel(px, py, image::Rgba([255, 255, 255, 255]));
             }
         }

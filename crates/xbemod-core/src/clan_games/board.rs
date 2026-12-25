@@ -519,7 +519,7 @@ pub fn read_personal_score(
     for (x, y, p) in crop.enumerate_pixels() {
         let mx = p[0].max(p[1]).max(p[2]);
         let mn = p[0].min(p[1]).min(p[2]);
-        if p[0] >= 190 && p[1] >= 190 && p[2] >= 190 && mx - mn <= 55 {
+        if p[0] >= 230 && p[1] >= 230 && p[2] >= 230 && mx - mn <= 35 {
             white_crop.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
         }
     }

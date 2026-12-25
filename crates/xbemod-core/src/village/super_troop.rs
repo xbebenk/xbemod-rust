@@ -15,8 +15,10 @@ use xbemod_vision::{ColorAnalyzer, Image, Template, TemplateMatcher};
 
 /// Search ROI `(x, y, w, h)` for `barrel.png` at top-left of the converged Home Village (`1080x760`).
 pub const SUPER_TROOP_BARREL_ROI_XYWH: (i32, i32, u32, u32) = (50, 100, 300, 200);
+pub const SUPER_TROOP_BARREL_DIR: &str = "assets/templates/super_troop";
 pub const SUPER_TROOP_BARREL_TEMPLATE_PATH: &str = "assets/templates/super_troop/barrel.png";
 pub const SUPER_TROOP_BARREL_MIN_CONF: f32 = 0.78;
+pub const SUPER_TROOP_BARREL_MAX_RGB_DIFF: f32 = 35.0;
 pub const SUPER_TROOP_BARREL_DIAG_CONF: f32 = 0.40;
 
 pub const SUPER_TROOP_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -213,15 +215,55 @@ impl BoostMethod {
     }
 }
 
+pub const SUPER_TROOP_BAR1_DX: i32 = -8;
+pub const SUPER_TROOP_BAR1_DY: i32 = -30;
+pub const SUPER_TROOP_BAR_BOX: i32 = 3;
+pub const SUPER_TROOP_BAR_TOLERANCE: u8 = 35;
+pub const SUPER_TROOP_BAR_COLORS: [[u8; 3]; 3] = [
+    [0xF1, 0x61, 0x00], // dy = -28 orange pekat
+    [0xF7, 0x79, 0x00], // dy = -29 orange muda
+    [0xF7, 0xCB, 0x29], // dy = -30 kuning
+];
+
+/// Probe a 3x3 pixel box `(cx - 8, cy - 30)` above the barrel center for an active boost timer bar.
+/// Returns `(bar_detected, center_pixel_rgb)`.
+pub fn probe_barrel_boost_bar(screen: &Image, cx: i32, cy: i32) -> (bool, Option<[u8; 3]>) {
+    let x0 = cx + SUPER_TROOP_BAR1_DX;
+    let y0 = cy + SUPER_TROOP_BAR1_DY;
+    let center_rgb = pixel_rgb_opt(screen, x0 + 1, y0 + 1);
+    let mut found = false;
+    for dy in 0..SUPER_TROOP_BAR_BOX {
+        for dx in 0..SUPER_TROOP_BAR_BOX {
+            if let Some(rgb) = pixel_rgb_opt(screen, x0 + dx, y0 + dy) {
+                if SUPER_TROOP_BAR_COLORS
+                    .iter()
+                    .any(|&ref_rgb| rgb_max_diff(rgb, ref_rgb) <= SUPER_TROOP_BAR_TOLERANCE)
+                {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if found {
+            break;
+        }
+    }
+    (found, center_rgb)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpenBarrelOutcome {
     AlreadyOpen,
     Opened {
+        template: String,
         barrel_pos: (i32, i32),
         conf: f32,
         waited_ms: u64,
+        bar1_present: bool,
+        diag_bar1: Option<[u8; 3]>,
     },
     WindowTimeout {
+        template: String,
         barrel_pos: (i32, i32),
         conf: f32,
         waited_ms: u64,
@@ -230,6 +272,7 @@ pub enum OpenBarrelOutcome {
         px2: Option<[u8; 3]>,
     },
     BarrelNotFound {
+        best_template: Option<String>,
         best_conf: Option<f32>,
     },
     MissingTemplate(String),
@@ -563,17 +606,50 @@ fn save_scan_overlay(
 }
 
 /// Converge (with forced zoom-out) -> locate `barrel.png` in ROI -> tap -> verify `BoostSupertroopWindow`.
+fn load_barrel_templates() -> Result<Vec<(String, Template)>> {
+    let dir = Path::new(SUPER_TROOP_BARREL_DIR);
+    let mut paths: Vec<std::path::PathBuf> = xbemod_vision::assets::list_files(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .map(|n| {
+                    let lower = n.to_ascii_lowercase();
+                    lower.starts_with("barrel") && lower.ends_with(".png")
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    paths.sort();
+    if paths.is_empty() {
+        let fallback = Path::new(SUPER_TROOP_BARREL_TEMPLATE_PATH);
+        if xbemod_vision::assets::exists(fallback) {
+            paths.push(fallback.to_path_buf());
+        }
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("barrel.png")
+            .to_string();
+        out.push((name, Template::load(&p)?));
+    }
+    Ok(out)
+}
+
 pub async fn open_super_troop_window(
     bot: &mut Bot,
     force_save_overlay: bool,
 ) -> Result<OpenBarrelOutcome> {
-    let tmpl_path = Path::new(SUPER_TROOP_BARREL_TEMPLATE_PATH);
-    if !xbemod_vision::assets::exists(tmpl_path) {
+    let barrel_tmpls = load_barrel_templates()?;
+    if barrel_tmpls.is_empty() {
         return Ok(OpenBarrelOutcome::MissingTemplate(
             SUPER_TROOP_BARREL_TEMPLATE_PATH.to_string(),
         ));
     }
-    let tmpl = Template::load(tmpl_path)?;
 
     let analyzer = ColorAnalyzer::new();
     let initial = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
@@ -618,22 +694,77 @@ pub async fn open_super_troop_window(
 
     let matcher = TemplateMatcher {
         min_confidence: SUPER_TROOP_BARREL_DIAG_CONF,
-        scales: vec![1.0],
+        scales: vec![0.92, 0.96, 1.0, 1.04],
         ..Default::default()
     };
-    let best = matcher
-        .find_all(&roi_img, &tmpl)
-        .into_iter()
-        .max_by(|a, b| a.confidence.total_cmp(&b.confidence));
+    let mut scores_dbg: Vec<String> = Vec::with_capacity(barrel_tmpls.len());
+    let mut best: Option<(&str, xbemod_vision::Match)> = None;
+    let mut best_rejected: Option<(&str, xbemod_vision::Match)> = None;
+    let (rw_img, rh_img) = roi_img.dimensions();
+    for (name, tmpl) in &barrel_tmpls {
+        let (tw, th) = tmpl.image.dimensions();
+        let mut raw_hits = matcher.find_all(&roi_img, tmpl);
+        raw_hits.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+        if raw_hits.is_empty() {
+            scores_dbg.push(format!("{}:none", name));
+            continue;
+        }
+        let mut best_ok_for_tpl: Option<(xbemod_vision::Match, f32)> = None;
+        let mut top_rej_for_tpl: Option<(xbemod_vision::Match, f32)> = None;
+        for m in raw_hits {
+            let cx0 = m.x.max(0) as u32;
+            let cy0 = m.y.max(0) as u32;
+            let cw = m.w.min(rw_img.saturating_sub(cx0));
+            let ch = m.h.min(rh_img.saturating_sub(cy0));
+            if cw == 0 || ch == 0 {
+                continue;
+            }
+            let mut patch = image::imageops::crop_imm(&roi_img, cx0, cy0, cw, ch).to_image();
+            if cw != tw || ch != th {
+                patch = image::imageops::resize(&patch, tw, th, image::imageops::FilterType::Nearest);
+            }
+            let diff = mean_abs_rgb_diff(&patch, &tmpl.image);
+            if diff <= SUPER_TROOP_BARREL_MAX_RGB_DIFF {
+                if best_ok_for_tpl.as_ref().map_or(true, |(bm, _)| m.confidence > bm.confidence) {
+                    best_ok_for_tpl = Some((m, diff));
+                }
+            } else if top_rej_for_tpl.as_ref().map_or(true, |(bm, _)| m.confidence > bm.confidence) {
+                top_rej_for_tpl = Some((m, diff));
+            }
+        }
+        match (best_ok_for_tpl, top_rej_for_tpl) {
+            (Some((m, diff)), _) => {
+                scores_dbg.push(format!(
+                    "{}:{:.3}@({},{}) diff={:.1}",
+                    name, m.confidence, m.x + x0, m.y + y0, diff
+                ));
+                if best.as_ref().map_or(true, |(_, bm)| m.confidence > bm.confidence) {
+                    best = Some((name.as_str(), m));
+                }
+            }
+            (None, Some((m, diff))) => {
+                scores_dbg.push(format!(
+                    "{}:{:.3}@({},{}) diff={:.1}[REJ-RGB]",
+                    name, m.confidence, m.x + x0, m.y + y0, diff
+                ));
+                if best_rejected.as_ref().map_or(true, |(_, bm)| m.confidence > bm.confidence) {
+                    best_rejected = Some((name.as_str(), m));
+                }
+            }
+            (None, None) => scores_dbg.push(format!("{}:none", name)),
+        }
+    }
+    tracing::info!("super_troop: barrel scan zoom={:.3} -> [{}]", cv.zoom, scores_dbg.join(", "));
+    let _ = best_rejected;
 
     let save_dbg =
         force_save_overlay || xbemod_common::save_debug_images(bot.config.advanced.debug_images);
 
-    let Some(m) = best else {
+    let Some((best_name, m)) = best else {
         if save_dbg {
             let _ = save_barrel_overlay(&screen, SUPER_TROOP_BARREL_ROI_XYWH, None);
         }
-        return Ok(OpenBarrelOutcome::BarrelNotFound { best_conf: None });
+        return Ok(OpenBarrelOutcome::BarrelNotFound { best_template: None, best_conf: None });
     };
 
     let matched = m.confidence >= SUPER_TROOP_BARREL_MIN_CONF;
@@ -650,12 +781,24 @@ pub async fn open_super_troop_window(
 
     if !matched {
         return Ok(OpenBarrelOutcome::BarrelNotFound {
+            best_template: Some(best_name.to_string()),
             best_conf: Some(m.confidence),
         });
     }
 
+    let (bar1_present, bar1_rgb) = probe_barrel_boost_bar(&screen, cx, cy);
     check_control().await?;
-    tracing::info!("super_troop: tap barrel at ({},{}) conf={:.3}", cx, cy, m.confidence);
+    tracing::info!(
+        "super_troop: tap {} at ({},{}) conf={:.3} | bar1_3x3({},{})={} ({})",
+        best_name,
+        cx,
+        cy,
+        m.confidence,
+        cx + SUPER_TROOP_BAR1_DX,
+        cy + SUPER_TROOP_BAR1_DY,
+        bar1_present,
+        fmt_rgb_hex(bar1_rgb)
+    );
     tap(&*bot.emulator, cx, cy).await?;
 
     let start = Instant::now();
@@ -668,9 +811,12 @@ pub async fn open_super_troop_window(
                 let _ = save_debug_png(&s, "super_troop_window_raw.png");
             }
             return Ok(OpenBarrelOutcome::Opened {
+                template: best_name.to_string(),
                 barrel_pos: (cx, cy),
                 conf: m.confidence,
                 waited_ms,
+                bar1_present,
+                diag_bar1: bar1_rgb,
             });
         }
         if start.elapsed() >= SUPER_TROOP_OPEN_TIMEOUT {
@@ -681,6 +827,7 @@ pub async fn open_super_troop_window(
             let p1 = bot.screen_cfg.boost_supertroop_window[0];
             let p2 = bot.screen_cfg.boost_supertroop_window[1];
             return Ok(OpenBarrelOutcome::WindowTimeout {
+                template: best_name.to_string(),
                 barrel_pos: (cx, cy),
                 conf: m.confidence,
                 waited_ms,
@@ -1296,10 +1443,10 @@ pub async fn ensure_super_troop_boosted_for_bot(bot: &mut Bot) -> Result<()> {
 
     match open_super_troop_window(bot, false).await? {
         OpenBarrelOutcome::AlreadyOpen => {}
-        OpenBarrelOutcome::Opened { barrel_pos, conf, waited_ms } => {
+        OpenBarrelOutcome::Opened { template, barrel_pos, conf, waited_ms, .. } => {
             tracing::info!(
-                "super_troop: opened window via barrel ({},{}) conf={:.3} in {}ms",
-                barrel_pos.0, barrel_pos.1, conf, waited_ms
+                "super_troop: opened window via {} ({},{}) conf={:.3} in {}ms",
+                template, barrel_pos.0, barrel_pos.1, conf, waited_ms
             );
         }
         other => {
@@ -1432,5 +1579,21 @@ mod tests {
             *p = Rgba([0x2E, 0x93, 0xD0, 255]);
         }
         assert!(is_potion_button_available(&blue).0);
+    }
+
+    #[test]
+    fn barrel_boost_bar_3x3_probe_detects_orange_yellow_and_ignores_grass() {
+        let grass = Image::from_pixel(300, 300, Rgba([0x8F, 0xA8, 0x51, 255]));
+        assert!(!probe_barrel_boost_bar(&grass, 197, 217).0);
+
+        let mut active = grass.clone();
+        for dx in 0..3 {
+            active.put_pixel((197 - 8 + dx) as u32, (217 - 30) as u32, Rgba([0xF7, 0xCB, 0x29, 255]));
+            active.put_pixel((197 - 8 + dx) as u32, (217 - 29) as u32, Rgba([0xF7, 0x79, 0x00, 255]));
+            active.put_pixel((197 - 8 + dx) as u32, (217 - 28) as u32, Rgba([0xF1, 0x61, 0x00, 255]));
+        }
+        let (ok, center) = probe_barrel_boost_bar(&active, 197, 217);
+        assert!(ok);
+        assert_eq!(center, Some([0xF7, 0x79, 0x00]));
     }
 }

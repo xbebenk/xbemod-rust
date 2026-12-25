@@ -167,11 +167,11 @@ impl IntegralImage {
     }
 }
 
-/// Cache haystack grayscale + integral image agar tidak dihitung ulang di setiap skala.
+/// Cache haystack RGB (`[R, G, B, 0.0]` f32) + integral image agar tidak dihitung ulang di setiap skala.
 struct HaystackCache {
     width: usize,
     height: usize,
-    gray_f32: Vec<f32>,
+    rgb_f32: Vec<f32>,
     sat: IntegralImage,
 }
 
@@ -181,11 +181,11 @@ impl HaystackCache {
         let height = haystack.height() as usize;
         let raw = haystack.as_raw();
 
-        let mut gray_f32 = Vec::with_capacity(width * height);
+        let mut rgb_f32 = Vec::with_capacity(width * height * 4);
         let mut sat = IntegralImage::new(width, height);
         let stride = sat.stride;
 
-        // Konversi RGBA -> Luma f32 + bangun Integral Image dalam 1x pass
+        // Konversi RGBA -> [R, G, B, 0.0] f32 + bangun Integral Image RGB dalam 1x pass
         for y in 0..height {
             let row_raw = &raw[y * width * 4..(y + 1) * width * 4];
             let mut row_sum = 0.0f64;
@@ -194,13 +194,19 @@ impl HaystackCache {
             let prev_sat_row = y * stride;
 
             for (x, px) in row_raw.chunks_exact(4).enumerate() {
-                // BT.709 luminance (sama dengan `image::imageops::grayscale`)
-                let luma = 0.2126 * (px[0] as f32) + 0.7152 * (px[1] as f32) + 0.0722 * (px[2] as f32);
-                gray_f32.push(luma);
+                let r = px[0] as f32;
+                let g = px[1] as f32;
+                let b = px[2] as f32;
+                rgb_f32.push(r);
+                rgb_f32.push(g);
+                rgb_f32.push(b);
+                rgb_f32.push(0.0);
 
-                let lf64 = luma as f64;
-                row_sum += lf64;
-                row_sq += lf64 * lf64;
+                let rf = r as f64;
+                let gf = g as f64;
+                let bf = b as f64;
+                row_sum += rf + gf + bf;
+                row_sq += rf * rf + gf * gf + bf * bf;
 
                 sat.sum[curr_sat_row + x + 1] = sat.sum[prev_sat_row + x + 1] + row_sum;
                 sat.sum_sq[curr_sat_row + x + 1] = sat.sum_sq[prev_sat_row + x + 1] + row_sq;
@@ -210,7 +216,7 @@ impl HaystackCache {
         Self {
             width,
             height,
-            gray_f32,
+            rgb_f32,
             sat,
         }
     }
@@ -1174,24 +1180,31 @@ fn match_single_scale_cached(
         return None;
     }
 
-    // Konversi needle ke zero-mean grayscale f32 dalam 1x pass
+    // Konversi needle ke zero-mean RGB f32 ([R, G, B, 0.0]) dalam 1x pass
     let needle_raw = needle.as_raw();
-    let area = (nw * nh) as f64;
-    let mut needle_gray = Vec::with_capacity(nw * nh);
+    let area_c = (nw * nh * 3) as f64;
+    let mut needle_rgb = Vec::with_capacity(nw * nh * 4);
     let mut n_sum = 0.0f64;
 
     for px in needle_raw.chunks_exact(4) {
-        let luma = 0.2126 * (px[0] as f32) + 0.7152 * (px[1] as f32) + 0.0722 * (px[2] as f32);
-        needle_gray.push(luma);
-        n_sum += luma as f64;
+        let r = px[0] as f32;
+        let g = px[1] as f32;
+        let b = px[2] as f32;
+        needle_rgb.push(r);
+        needle_rgb.push(g);
+        needle_rgb.push(b);
+        needle_rgb.push(0.0);
+        n_sum += (r as f64) + (g as f64) + (b as f64);
     }
 
-    let n_mean = (n_sum / area) as f32;
+    let n_mean = (n_sum / area_c) as f32;
     let mut n_norm_sq = 0.0f64;
-    for v in &mut needle_gray {
-        *v -= n_mean;
-        let vf = *v as f64;
-        n_norm_sq += vf * vf;
+    for px in needle_rgb.chunks_exact_mut(4) {
+        for c in 0..3 {
+            px[c] -= n_mean;
+            let vf = px[c] as f64;
+            n_norm_sq += vf * vf;
+        }
     }
 
     let n_norm = n_norm_sq.sqrt();
@@ -1201,25 +1214,26 @@ fn match_single_scale_cached(
 
     let max_x = cache.width - nw;
     let max_y = cache.height - nh;
-    let hay_w = cache.width;
+    let row_floats = nw * 4;
+    let hay_stride_floats = cache.width * 4;
 
     let eval_at = |x: usize, y: usize| -> f32 {
         let (sum_x, sum_x2) = cache.sat.query(x, y, nw, nh);
-        let x_var = (sum_x2 - (sum_x * sum_x) / area).max(0.0);
+        let x_var = (sum_x2 - (sum_x * sum_x) / area_c).max(0.0);
         if x_var < 1e-6 {
             return -1.0;
         }
 
         let mut sum_xy = 0.0f32;
-        let mut h_idx = y * hay_w + x;
+        let mut h_idx = (y * cache.width + x) * 4;
         let mut n_idx = 0;
 
         for _ in 0..nh {
-            let h_slice = &cache.gray_f32[h_idx..h_idx + nw];
-            let n_slice = &needle_gray[n_idx..n_idx + nw];
+            let h_slice = &cache.rgb_f32[h_idx..h_idx + row_floats];
+            let n_slice = &needle_rgb[n_idx..n_idx + row_floats];
             sum_xy += dot_product_f32(h_slice, n_slice);
-            h_idx += hay_w;
-            n_idx += nw;
+            h_idx += hay_stride_floats;
+            n_idx += row_floats;
         }
 
         let denom = x_var.sqrt() * n_norm;

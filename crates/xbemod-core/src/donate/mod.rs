@@ -377,7 +377,7 @@ pub fn slot_luma_chroma(screen: &Image, hit: &Match, tmpl: &Template) -> ((f32, 
     (patch_lc, tmpl_lc)
 }
 
-/// Reject greyed-out / dimmed slots/buttons (since TemplateMatcher runs on grayscale luma).
+/// Reject greyed-out / dimmed slots/buttons based on chroma.
 pub fn is_slot_active(screen: &Image, hit: &Match, tmpl: &Template) -> bool {
     let ((patch_luma, patch_chroma), (tmpl_luma, tmpl_chroma)) =
         slot_luma_chroma(screen, hit, tmpl);

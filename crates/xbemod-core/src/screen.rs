@@ -783,7 +783,7 @@ fn loaded_screen_templates() -> &'static HashMap<String, Template> {
                 };
                 match Template::load(&path) {
                     Ok(t) => {
-                        tracing::info!("Loaded screen template '{}': {}", stem, path.display());
+                        tracing::debug!("Loaded screen template '{}': {}", stem, path.display());
                         map.insert(stem.to_string(), t);
                     }
                     Err(e) => {
