@@ -87,6 +87,9 @@ pub struct GeneralConfig {
     /// Cached normalized Clan Castle tap offset [norm_x, norm_y] per account slot.
     #[serde(default)]
     pub account_cc_positions: std::collections::BTreeMap<String, [f32; 2]>,
+    /// Cached per-account Super Troop boost expiry timestamps (Unix secs): slot -> { troop -> expiry }.
+    #[serde(default)]
+    pub account_super_troop_boosts: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>,
     /// Persist GUI debug log toggle state (`DEBUG` filter + runtime tracing level).
     pub debug_log: bool,
 }
@@ -158,6 +161,42 @@ impl GeneralConfig {
             }
         }
     }
+
+    /// Get cached Super Troop boost expiry (Unix secs) for an account slot and troop name.
+    pub fn super_troop_boost_expiry(&self, slot: u32, troop: &str) -> Option<u64> {
+        self.account_super_troop_boosts
+            .get(&slot.to_string())
+            .and_then(|m| m.get(troop))
+            .copied()
+    }
+
+    /// Set or clear cached Super Troop boost expiry (Unix secs) for an account slot and troop name.
+    pub fn set_super_troop_boost_expiry(&mut self, slot: u32, troop: &str, expiry_unix_secs: Option<u64>) {
+        let key = slot.to_string();
+        match expiry_unix_secs {
+            Some(ts) => {
+                self.account_super_troop_boosts
+                    .entry(key)
+                    .or_default()
+                    .insert(troop.to_string(), ts);
+            }
+            None => {
+                if let Some(m) = self.account_super_troop_boosts.get_mut(&key) {
+                    m.remove(troop);
+                    if m.is_empty() {
+                        self.account_super_troop_boosts.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Return true if cached expiry for `(slot, troop)` is still in the future relative to `now_unix_secs`.
+    pub fn is_super_troop_boost_cached_active(&self, slot: u32, troop: &str, now_unix_secs: u64) -> bool {
+        self.super_troop_boost_expiry(slot, troop)
+            .map(|exp| exp > now_unix_secs)
+            .unwrap_or(false)
+    }
 }
 
 impl Default for GeneralConfig {
@@ -179,6 +218,7 @@ impl Default for GeneralConfig {
             account_names: std::collections::BTreeMap::new(),
             account_th_levels: std::collections::BTreeMap::new(),
             account_cc_positions: std::collections::BTreeMap::new(),
+            account_super_troop_boosts: std::collections::BTreeMap::new(),
             debug_log: false,
         }
     }
@@ -703,6 +743,15 @@ pub struct VillageTasksConfig {
     /// Collect Gold/Elixir/Dark Elixir from Clan Castle Treasury.
     #[serde(default)]
     pub collect_treasury: bool,
+    /// Auto-boost selected Super Troops (max 2) via the Super Troop barrel.
+    #[serde(default)]
+    pub boost_super_troop: bool,
+    /// Selected Super Troop names to boost (max 2).
+    #[serde(default)]
+    pub boost_super_troop_list: Vec<String>,
+    /// Prefer boosting with a Super Potion when available (falls back to Dark Elixir if grey/unavailable).
+    #[serde(default)]
+    pub boost_super_troop_use_potion: bool,
     /// Auto-use expiring 24h Free Magic Items (and alert Discord if manual action required).
     #[serde(default)]
     pub free_magic_items: bool,
@@ -781,6 +830,9 @@ impl Default for VillageTasksConfig {
             collect_enabled: true,
             collect_gembox: false,
             collect_treasury: false,
+            boost_super_troop: false,
+            boost_super_troop_list: Vec::new(),
+            boost_super_troop_use_potion: false,
             free_magic_items: false,
             collect_interval_secs: 600,
             upgrade_interval_secs: 300,

@@ -147,11 +147,15 @@ async fn check_helper_assign(
     .await?
     else {
         let s = grab_screen(emulator, capture, screenshot_path).await?;
-        let _ = s.save("Logs/debug_helper_hut.png");
+        let dbg_hut = xbemod_common::logs_path("debug_helper_hut.png");
+                if let Some(parent) = dbg_hut.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = s.save(&dbg_hut);
         let (wx, wy) = roi.apprentice_window_pixel;
         let p = s.get_pixel(wx as u32, wy as u32);
         tracing::warn!(
-            "{} window tidak muncul di ({}, {}), terbaca #{:02X}{:02X}{:02X} (cek Logs/debug_helper_hut.png)",
+            "{} window tidak muncul di ({}, {}), terbaca #{:02X}{:02X}{:02X} (cek Logs/debug_helper_hut.png di folder profile)",
             label, wx, wy, p.0[0], p.0[1], p.0[2]
         );
         return Ok(false);

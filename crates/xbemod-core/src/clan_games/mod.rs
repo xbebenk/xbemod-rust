@@ -819,8 +819,14 @@ pub async fn check_post_attack_progress(
         _ => {}
     }
 
+    // Give the post-attack popup a brief settle before polling so progress/complete don't swap mid-frame.
+    crate::helpers::click::wait_ms(1000).await;
+    if bot.check_abort().is_some() {
+        return Ok(CgRoutineOutcome::Proceed);
+    }
+
     let roi = ClanGamesRoiConfig::default();
-    let state = board::poll_challenge_progress(bot, &roi, 0.75, 5500).await?;
+    let state = board::poll_challenge_progress(bot, &roi, 0.75, 5500, 3000).await?;
     if bot.check_abort().is_some() {
         return Ok(CgRoutineOutcome::Proceed);
     }
@@ -829,6 +835,8 @@ pub async fn check_post_attack_progress(
         board::ChallengeProgressState::InProgress {
             title_conf,
             title_center,
+            end_conf,
+            end_center,
         } => {
             match scope {
                 CgRunScope::MainOnly => {
@@ -840,10 +848,12 @@ pub async fn check_post_attack_progress(
                 }
             }
             tracing::info!(
-                "Clan Games [{:?}]: Challenge Progress visible (InProgress conf={:.3} @ {:?}) -> skip reopening CG window next attack",
+                "Clan Games [{:?}]: Challenge Progress visible (InProgress title={:.3} @ {:?}, end={:.3} @ {:?}) -> skip reopening CG window next attack",
                 scope,
                 title_conf,
-                title_center
+                title_center,
+                end_conf,
+                end_center
             );
             Ok(CgRoutineOutcome::Proceed)
         }

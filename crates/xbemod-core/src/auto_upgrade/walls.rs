@@ -437,6 +437,7 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
 
     // Pass 1: Scroll dari atas ke bawah untuk mencatat semua cost Wall
     let mut discovered_costs: Vec<u32> = Vec::new();
+    let mut last_page_costs: Vec<u32> = Vec::new();
     let mut same_cost = 0u32;
     let mut last_bottom: Option<(ResourceType, u64)> = None;
 
@@ -457,6 +458,7 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
         for w in walls_on_page {
             discovered_costs.push(w.cost);
         }
+        last_page_costs = wall_costs_this_page.clone();
 
         if let Some((res, cost)) = bottom_cost {
             if let Some((last_res, last_c)) = last_bottom {
@@ -578,8 +580,17 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
         return Ok(false);
     }
 
-    // Reset daftar ke paling atas via pindah tab Lab -> Buildings
-    if !reset_buildings_scroll_to_top(bot).await? {
+    // Jika seluruh variasi cost Wall sudah terlihat di halaman terakhir Pass 1,
+    // lewati reset scroll Lab -> Buildings agar Pass 2 langsung lanjut di layar ini.
+    let all_on_last_page = !discovered_costs.is_empty()
+        && discovered_costs.iter().all(|c| last_page_costs.contains(c));
+    if all_on_last_page {
+        tracing::info!(
+            "Wall Pass 1: semua kandidat Wall {:?} sudah ada di halaman terakhir {:?} -> skip reset Lab->Buildings",
+            discovered_costs,
+            last_page_costs
+        );
+    } else if !reset_buildings_scroll_to_top(bot).await? {
         tracing::warn!("Wall Upgrade: gagal reset scroll via Lab -> Buildings");
         let _ = close_builder_menu(
             &*bot.emulator,

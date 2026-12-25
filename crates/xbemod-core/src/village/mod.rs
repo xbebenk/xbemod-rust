@@ -21,6 +21,7 @@ pub mod objects;
 pub mod obstacles;
 pub mod scenery;
 pub mod townhall;
+pub mod super_troop;
 pub mod treasury;
 pub mod view;
 

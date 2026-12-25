@@ -3,10 +3,10 @@
 //! 2. Converge camera (`converge_view`).
 //! 3. Scan `assets/templates/collect/collapse_news.png` inside `(300, 570, 240, 190)` (`xywh`).
 //!    If matched: tap to collapse news/events panel and wait 1s.
-//! 4. Scan `assets/templates/collect/cc_gold.png` inside `(300, 570, 240, 190)` (`xywh`).
+//! 4. Scan `assets/templates/collect/cc_gold/cc_gold.png` inside `(300, 570, 240, 190)` (`xywh`).
 //!    If matched: tap its center coordinate, wait 500ms, then poll `wait_for_forge_window`
 //!    (`assets/templates/screens/forge_window.png` in `(500, 125, 90, 60)`) every 500ms.
-//! 5. Scan ALL `assets/templates/collect/cc_gold_collect.png` inside `(100, 385, 850, 60)` (`xywh`)
+//! 5. Scan ALL `assets/templates/collect/cc_gold/cc_gold_collect.png` inside `(100, 385, 850, 60)` (`xywh`)
 //!    via 2D NMS, sort ascending by `x`.
 //!    - Live: tap random point inside `rect(x - 65, y - 10, 135, 55)` for each match (+500ms delay).
 //!    - Dry-run: skip tapping collect buttons (overlay tetap disimpan).
@@ -45,8 +45,8 @@ pub const COLLECT_CLICK_W: u32 = 135;
 pub const COLLECT_CLICK_H: u32 = 55;
 
 pub const COLLAPSE_NEWS_TEMPLATE_PATH: &str = "assets/templates/collect/collapse_news.png";
-pub const CC_GOLD_TEMPLATE_PATH: &str = "assets/templates/collect/cc_gold.png";
-pub const CC_GOLD_COLLECT_TEMPLATE_PATH: &str = "assets/templates/collect/cc_gold_collect.png";
+pub const CC_GOLD_TEMPLATE_PATH: &str = "assets/templates/collect/cc_gold/cc_gold.png";
+pub const CC_GOLD_COLLECT_TEMPLATE_PATH: &str = "assets/templates/collect/cc_gold/cc_gold_collect.png";
 
 pub const CC_GOLD_MIN_CONF: f32 = 0.78;
 pub const CC_GOLD_DIAG_CONF: f32 = 0.45;

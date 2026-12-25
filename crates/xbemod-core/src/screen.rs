@@ -285,6 +285,11 @@ pub struct CoCScreenConfig {
     /// Rect/coord to close the Daily Challenge window.
     pub dailychallenge_window_close: Rect,
 
+    /// Boost Super Troop window open.
+    pub boost_supertroop_window: [PixelPoint; 2],
+    /// Rect/coord to close the Boost Super Troop window.
+    pub boost_supertroop_window_close: Rect,
+
     /// Clan Games board window open.
     pub clangames_window: [PixelPoint; 2],
     /// Rect/coord to close the Clan Games window.
@@ -595,6 +600,12 @@ impl Default for CoCScreenConfig {
             ],
             dailychallenge_window_close: (1035, 45, 0, 0),
 
+            boost_supertroop_window: [
+                PixelPoint::rgb(455, 120, 0xBD, 0x23, 0x24), // left red accent
+                PixelPoint::rgb(920, 147, 0xD0, 0x19, 0x1D), // red X button
+            ],
+            boost_supertroop_window_close: (940, 125, 0, 0),
+
             clangames_window: [
                 PixelPoint::rgb(320, 695, 0x4F, 0x86, 0xC6), // bottom blue border left
                 PixelPoint::rgb(1030, 695, 0x4F, 0x86, 0xC6), // bottom blue border right
@@ -715,6 +726,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "upgrade_window_bb_lab", roi: (925, 615, 70, 60) }, //done
     ScreenTemplateSpec { stage_key: "event_window", roi: (490, 25, 90, 60) },
     ScreenTemplateSpec { stage_key: "dailychallenge_window", roi: (15, 20, 50, 50) }, //done
+    ScreenTemplateSpec { stage_key: "boost_supertroop_window", roi: (490, 100, 100, 80) },
     ScreenTemplateSpec { stage_key: "clangames_window", roi: (95, 295, 75, 75) },
     ScreenTemplateSpec { stage_key: "multiplayer_window", roi: (15, 40, 60, 60) }, //done
     ScreenTemplateSpec { stage_key: "start_attack_window", roi: (720, 450, 190, 60) }, //done
@@ -889,6 +901,7 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ForgeWindow => Some("forge_window"),
             ScreenStep::EventWindow => Some("event_window"),
             ScreenStep::DailyChallengeWindow => Some("dailychallenge_window"),
+            ScreenStep::BoostSupertroopWindow => Some("boost_supertroop_window"),
             ScreenStep::ClanGamesWindow => Some("clangames_window"),
             ScreenStep::ShopWindow => Some("shop_window"),
             ScreenStep::LeftChatPopup => Some("left_chat_popup"),
@@ -947,6 +960,7 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::MultiplayerWindow => &cfg.multiplayer_window,
         ScreenStep::EventWindow => &cfg.event_window,
         ScreenStep::DailyChallengeWindow => &cfg.dailychallenge_window,
+        ScreenStep::BoostSupertroopWindow => &cfg.boost_supertroop_window,
         ScreenStep::ClanGamesWindow => &cfg.clangames_window,
         ScreenStep::ShopWindow => &cfg.shop_window,
         ScreenStep::LeftChatPopup => &cfg.left_chat_popup,
@@ -1088,6 +1102,8 @@ pub enum ScreenStep {
     EventWindow,
     /// Daily / Season Challenges window.
     DailyChallengeWindow,
+    /// Boost Super Troop window.
+    BoostSupertroopWindow,
     /// Clan Games board window.
     ClanGamesWindow,
     /// Shop window open.
@@ -1358,8 +1374,8 @@ pub fn classify_problem_kind_in_dir(
 
 /// Save raw frame, cropped `problem_crop_rect`, and overlay to `Logs/problem_crops/`.
 pub fn save_problem_debug_crops(img: &Image, cfg: &CoCScreenConfig, tag: &str) {
-    let dbg_dir = Path::new(PROBLEM_CROPS_DIR);
-    let _ = std::fs::create_dir_all(dbg_dir);
+    let dbg_dir = xbemod_common::logs_path("problem_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
     let _ = img.save(dbg_dir.join(format!("problem_{}_raw.png", tag)));
 
     if let Some(crop) = crop_problem_image(img, cfg.problem_crop_rect) {
@@ -1567,6 +1583,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
 
     log_stage(analyzer, img, "event_window", &cfg.event_window, cfg.tolerance);
     log_stage(analyzer, img, "dailychallenge_window", &cfg.dailychallenge_window, cfg.tolerance);
+    log_stage(analyzer, img, "boost_supertroop_window", &cfg.boost_supertroop_window, cfg.tolerance);
     log_stage(analyzer, img, "clangames_window", &cfg.clangames_window, cfg.tolerance);
     log_stage(analyzer, img, "shop_window", &cfg.shop_window, cfg.tolerance);
     log_stage(analyzer, img, "shop_window_bb", &cfg.shop_window_bb, cfg.tolerance);
@@ -1801,6 +1818,8 @@ pub fn check_obstacles_in_context(
         ScreenStep::ReturnMapCapital
     } else if allow_village && is_dailychallenge_window(analyzer, img, cfg) {
         ScreenStep::DailyChallengeWindow
+    } else if allow_village && is_boost_supertroop_window(analyzer, img, cfg) {
+        ScreenStep::BoostSupertroopWindow
     } else if allow_village && is_clangames_window(analyzer, img, cfg) {
         ScreenStep::ClanGamesWindow
     } else if allow_village && is_post_defense_core(analyzer, img, cfg) {
@@ -1985,6 +2004,7 @@ pub fn matching_screens(
     if is_forge_window(img, cfg) { hits.push(ScreenStep::ForgeWindow); }
     if is_event_window(analyzer, img, cfg) { hits.push(ScreenStep::EventWindow); }
     if is_dailychallenge_window(analyzer, img, cfg) { hits.push(ScreenStep::DailyChallengeWindow); }
+    if is_boost_supertroop_window(analyzer, img, cfg) { hits.push(ScreenStep::BoostSupertroopWindow); }
     if is_clangames_window(analyzer, img, cfg) { hits.push(ScreenStep::ClanGamesWindow); }
     if is_shop_window(analyzer, img, cfg) { hits.push(ScreenStep::ShopWindow); }
     if is_left_chat_popup(analyzer, img, cfg) { hits.push(ScreenStep::LeftChatPopup); }
@@ -2007,7 +2027,7 @@ pub const SCREEN_CROPS_DIR: &str = "Logs/screen_crops";
 /// Save top-right bar crop, `main_shield_rect` crop, and overlay to `Logs/screen_crops/`.
 pub fn save_shield_debug_crops(img: &Image, cfg: &CoCScreenConfig) {
     let dbg_dir = Path::new(SCREEN_CROPS_DIR);
-    let _ = std::fs::create_dir_all(dbg_dir);
+    let _ = std::fs::create_dir_all(&dbg_dir);
 
     if let Some(roi) = crop_problem_image(img, cfg.main_shield_rect) {
         let _ = roi.save(dbg_dir.join("shield_roi.png"));
@@ -2095,8 +2115,8 @@ pub fn save_screen_debug_overlay_as(
     check: ScreenCheck,
     filename: &str,
 ) {
-    let dbg_dir = Path::new(VISION_DEBUG_DIR);
-    let _ = std::fs::create_dir_all(dbg_dir);
+    let dbg_dir = xbemod_common::logs_path("vision_debug");
+    let _ = std::fs::create_dir_all(&dbg_dir);
     let mut overlay = img.clone();
 
     let mut draw_pt = |p: PixelPoint, label: &str| {
@@ -2806,6 +2826,15 @@ pub fn is_dailychallenge_window(
     stage_match(analyzer, img, cfg, &cfg.dailychallenge_window, "dailychallenge_window")
 }
 
+/// Boost Super Troop window.
+pub fn is_boost_supertroop_window(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.boost_supertroop_window, "boost_supertroop_window")
+}
+
 /// Clan Games board window.
 pub fn is_clangames_window(
     analyzer: &ColorAnalyzer,
@@ -3090,6 +3119,14 @@ pub async fn dismiss_screen_step_with_image(
                 emulator,
                 "Daily Challenge window",
                 cfg.dailychallenge_window_close,
+            )
+            .await
+        }
+        ScreenStep::BoostSupertroopWindow => {
+            tap_if_calibrated(
+                emulator,
+                "Boost Super Troop window",
+                cfg.boost_supertroop_window_close,
             )
             .await
         }
@@ -4079,6 +4116,10 @@ mod tests {
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.dailychallenge_window), &cfg),
             ScreenStep::DailyChallengeWindow
+        );
+        assert_eq!(
+            detect_screen(&analyzer, &img_with(&cfg.boost_supertroop_window), &cfg),
+            ScreenStep::BoostSupertroopWindow
         );
         assert_eq!(
             detect_screen(&analyzer, &img_with(&cfg.clangames_window), &cfg),

@@ -1820,7 +1820,16 @@ pub(crate) async fn monitor_battle_with_spells(
 ) -> Result<BattleMonitorOutcome> {
     let analyzer = ColorAnalyzer::new();
     let max_battle = Duration::from_secs(bot.attack_roi.max_battle_secs);
-    let ebo = bot.config.attack.end_battle.clone();
+    let mut ebo = bot.config.attack.end_battle.clone();
+    if ebo.stop_when_storage_full
+        && crate::clan_games::is_cg_runtime_active(bot)
+        && bot.cg_active_mv_challenge
+    {
+        ebo.stop_when_storage_full = false;
+        tracing::info!(
+            "Battle EBO: Clan Games MV challenge active -> ignoring stop_when_storage_full"
+        );
+    }
     let mut last_loot: Option<(u64, u64, u64)> = None;
     let mut last_loot_change = Instant::now();
     let mut zero_loot_ticks: u8 = 0;

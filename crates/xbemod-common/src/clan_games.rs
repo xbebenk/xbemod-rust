@@ -295,6 +295,9 @@ fn default_stop_before_purge_score() -> u32 {
 fn default_purge_until_days() -> u8 {
     2
 }
+fn default_purge_only_max_mv_attacks() -> u8 {
+    1
+}
 fn default_true() -> bool {
     true
 }
@@ -323,6 +326,9 @@ pub struct ClanGamesConfig {
     /// Days remaining when the bot ignores `stop_before_purge_score` and pushes to limit.
     #[serde(default = "default_purge_until_days")]
     pub purge_until_days: u8,
+    /// Max Main Village attacks per visit while in purge-only / maxed mode (`1..=10`).
+    #[serde(default = "default_purge_only_max_mv_attacks")]
+    pub purge_only_max_mv_attacks: u8,
     /// Purge unwanted challenges when no enabled challenge is available (or in purge-only mode).
     #[serde(default = "default_true")]
     pub auto_purge: bool,
@@ -351,6 +357,7 @@ impl Default for ClanGamesConfig {
         Self {
             stop_before_purge_score: default_stop_before_purge_score(),
             purge_until_days: default_purge_until_days(),
+            purge_only_max_mv_attacks: default_purge_only_max_mv_attacks(),
             challenge_mode: CgChallengeMode::default(),
             auto_purge: true,
             force_switch_if_no_event: false,
@@ -368,6 +375,11 @@ impl ClanGamesConfig {
     pub fn effective_stop_score(&self) -> u32 {
         self.stop_before_purge_score
             .clamp(CG_STOP_SCORE_MIN, CG_STOP_SCORE_MAX)
+    }
+
+    /// Returns `purge_only_max_mv_attacks` clamped to `1..=10`.
+    pub fn effective_purge_only_max_mv_attacks(&self) -> u32 {
+        (self.purge_only_max_mv_attacks as u32).clamp(1, 10)
     }
 
     /// Whether a specific challenge ID is currently enabled.

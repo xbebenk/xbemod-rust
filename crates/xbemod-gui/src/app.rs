@@ -2188,18 +2188,26 @@ impl ConfigApp {
         let running = self.running;
         let paused = self.paused;
 
-        let (telemetry, live_vr, live_th, live_cc_positions) = match self.bot_telemetry.as_ref().and_then(|arc| arc.lock().ok()) {
+        let (telemetry, live_vr, live_th, live_cc_positions, live_st_boosts) = match self.bot_telemetry.as_ref().and_then(|arc| arc.lock().ok()) {
             Some(t) => (
                 Some((t.active_account, t.account_index, t.account_total, t.adb_serial.clone(), t.step_label.clone())),
                 t.village_report.clone(),
                 t.town_hall_level,
                 t.account_cc_positions.clone(),
+                t.account_super_troop_boosts.clone(),
             ),
-            None => (None, None, None, std::collections::BTreeMap::new()),
+            None => (None, None, None, std::collections::BTreeMap::new(), std::collections::BTreeMap::new()),
         };
         for (slot, pos) in live_cc_positions {
             if self.config.general.account_cc_pos(slot) != Some(pos) {
                 self.config.general.set_account_cc_pos(slot, Some(pos));
+            }
+        }
+        for (slot, map) in live_st_boosts {
+            for (troop, exp) in map {
+                if self.config.general.super_troop_boost_expiry(slot, &troop) != Some(exp) {
+                    self.config.general.set_super_troop_boost_expiry(slot, &troop, Some(exp));
+                }
             }
         }
         if let Some((Some(slot), _, _, _, _)) = &telemetry {
@@ -3612,6 +3620,96 @@ impl ConfigApp {
                     });
                     ui.add_space(10.0);
 
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.village.boost_super_troop,
+                        xbemod_common::tr("village.boost_super_troop"),
+                    );
+                    ui.indent("boost_super_troop_cfg", |ui| {
+                        ui.add_space(4.0);
+                        widgets::toggle_switch(
+                            ui,
+                            &mut s.config.village.boost_super_troop_use_potion,
+                            xbemod_common::tr("village.boost_super_troop_use_potion"),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(xbemod_common::tr("village.boost_super_troop_label"))
+                                .color(TEXT_SECONDARY),
+                        );
+                        let max_slots = xbemod_core::village::super_troop::SUPER_TROOP_MAX_SLOTS;
+                        if s.config.village.boost_super_troop_list.len() > max_slots {
+                            s.config.village.boost_super_troop_list.truncate(max_slots);
+                        }
+                        let picker = s
+                            .list_drafts
+                            .entry("boost_super_troop_picker".to_string())
+                            .or_insert_with(|| "SneakyGoblin".to_string());
+                        ui.horizontal_wrapped(|ui| {
+                            egui::ComboBox::from_id_source("boost_super_troop_combo")
+                                .selected_text(picker.as_str())
+                                .show_ui(ui, |ui| {
+                                    for &name in xbemod_core::village::super_troop::SUPER_TROOP_NAMES {
+                                        ui.selectable_value(picker, name.to_string(), name);
+                                    }
+                                });
+                            let exists = s
+                                .config
+                                .village
+                                .boost_super_troop_list
+                                .iter()
+                                .any(|x| x.eq_ignore_ascii_case(picker));
+                            let full = s.config.village.boost_super_troop_list.len() >= max_slots;
+                            if ui
+                                .add_enabled(
+                                    !exists && !full,
+                                    egui::Button::new(format!(
+                                        "{}  {}",
+                                        icons::PLUS,
+                                        xbemod_common::tr("common.add")
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                s.config.village.boost_super_troop_list.push(picker.clone());
+                            }
+                            if !s.config.village.boost_super_troop_list.is_empty()
+                                && ui
+                                    .button(RichText::new(xbemod_common::tr("common.clear")).color(DANGER))
+                                    .clicked()
+                            {
+                                s.config.village.boost_super_troop_list.clear();
+                            }
+                        });
+                        if s.config.village.boost_super_troop_list.is_empty() {
+                            ui.label(
+                                RichText::new(xbemod_common::tr("village.boost_super_troop_empty"))
+                                    .small()
+                                    .color(TEXT_MUTED),
+                            );
+                        } else {
+                            let mut remove_idx: Option<usize> = None;
+                            for (i, name) in s.config.village.boost_super_troop_list.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("#{}  {}", i + 1, name)).color(TEXT_PRIMARY));
+                                    if ui.small_button("x").clicked() {
+                                        remove_idx = Some(i);
+                                    }
+                                });
+                            }
+                            if let Some(i) = remove_idx {
+                                s.config.village.boost_super_troop_list.remove(i);
+                            }
+                            if s.config.village.boost_super_troop_list.len() >= max_slots {
+                                ui.label(
+                                    RichText::new(xbemod_common::tr("village.boost_super_troop_max_hint"))
+                                        .small()
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
                     egui::Grid::new("village_intervals_grid")
                         .num_columns(2)
                         .spacing([14.0, 8.0])
@@ -3909,6 +4007,19 @@ impl ConfigApp {
                             .on_hover_text(xbemod_common::tr("cg.purge_until_tip"));
                             ui.add(egui::DragValue::new(&mut cg.purge_until_days).range(0..=6))
                                 .on_hover_text(xbemod_common::tr("cg.purge_until_tip"));
+                            ui.end_row();
+
+                            ui.label(
+                                RichText::new(xbemod_common::tr("cg.purge_max_mv_attacks"))
+                                    .size(12.0)
+                                    .color(TEXT_SECONDARY),
+                            )
+                            .on_hover_text(xbemod_common::tr("cg.purge_max_mv_attacks_tip"));
+                            ui.add(
+                                egui::DragValue::new(&mut cg.purge_only_max_mv_attacks)
+                                    .range(1..=10),
+                            )
+                            .on_hover_text(xbemod_common::tr("cg.purge_max_mv_attacks_tip"));
                             ui.end_row();
 
                             ui.label(
@@ -4901,6 +5012,44 @@ impl ConfigApp {
                                 "Running Collect Treasury...",
                                 |mut b| async move {
                                     let msg = xbemod_core::vision_test::test_collect_treasury(&mut b).await?;
+                                    Ok(VisionTaskResult::ok(VisionTarget::Village, msg))
+                                },
+                            );
+                        }
+                        if ui
+                            .button("Open Barrel")
+                            .on_hover_text(
+                                "Zoom-out & converge -> find barrel.png in (50,100,300,200) -> tap -> verify BoostSupertroopWindow",
+                            )
+                            .clicked()
+                        {
+                            s.add_log("INFO", "VisionTester: running Open Barrel (Super Troop)...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Running Open Barrel...",
+                                |mut b| async move {
+                                    let msg = xbemod_core::vision_test::test_open_super_troop_barrel(&mut b).await?;
+                                    Ok(VisionTaskResult::ok(VisionTarget::Village, msg))
+                                },
+                            );
+                        }
+                        if ui
+                            .button("Activate Boost Super Troop")
+                            .on_hover_text(
+                                "Requires BoostSupertroopWindow open: scan selected troop(s), tap, choose Potion/DE in UpgradeWindow, verify pixel (525,565), confirm",
+                            )
+                            .clicked()
+                        {
+                            s.add_log("INFO", "VisionTester: running Activate Boost Super Troop...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Scanning Super Troops...",
+                                |mut b| async move {
+                                    let msg = xbemod_core::vision_test::test_scan_super_troops(&mut b).await?;
                                     Ok(VisionTaskResult::ok(VisionTarget::Village, msg))
                                 },
                             );

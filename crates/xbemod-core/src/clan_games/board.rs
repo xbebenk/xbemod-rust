@@ -923,6 +923,8 @@ pub enum ChallengeProgressState {
     InProgress {
         title_conf: f32,
         title_center: (i32, i32),
+        end_conf: f32,
+        end_center: (i32, i32),
     },
     Completed {
         new_btn_conf: f32,
@@ -931,18 +933,23 @@ pub enum ChallengeProgressState {
     },
 }
 
+/// Full inspection result for Vision Tester and polling.
+#[derive(Debug, Clone)]
+pub struct ChallengeProgressInspect {
+    pub state: ChallengeProgressState,
+    pub title_best: Option<xbemod_vision::Match>,
+    pub end_best: Option<xbemod_vision::Match>,
+    pub btn_best: Option<xbemod_vision::Match>,
+}
+
 /// Inspect the bottom-right `Challenge Progress` popup on an already captured frame.
-/// Returns `(state, best_title_match, best_new_btn_match)` using raw best scores so
-/// Vision Tester can display confidences even below `min_confidence`.
+/// Keeps raw best scores so Vision Tester can display confidences even below `min_confidence`.
+/// `InProgress` requires both `challenge_progress_title.png` and `challenge_progress_end.png`.
 pub fn inspect_challenge_progress(
     screen: &xbemod_vision::Image,
     roi: &ClanGamesRoiConfig,
     min_confidence: f32,
-) -> (
-    ChallengeProgressState,
-    Option<xbemod_vision::Match>,
-    Option<xbemod_vision::Match>,
-) {
+) -> ChallengeProgressInspect {
     let matcher = xbemod_vision::TemplateMatcher {
         scales: vec![1.0],
         min_confidence: 0.0,
@@ -951,6 +958,7 @@ pub fn inspect_challenge_progress(
     let bounds = rect_bounds(roi.challenge_progress_rect);
 
     let title_path = Path::new(CG_UI_TEMPLATES_DIR).join("challenge_progress_title.png");
+    let end_path = Path::new(CG_UI_TEMPLATES_DIR).join("challenge_progress_end.png");
     let btn_path = Path::new(CG_UI_TEMPLATES_DIR).join("new_challenge_btn.png");
 
     let title_best = if xbemod_vision::assets::exists(&title_path) {
@@ -959,6 +967,15 @@ pub fn inspect_challenge_progress(
             .and_then(|t| matcher.find_best_region(screen, &t, bounds))
     } else {
         tracing::warn!("Clan Games: missing {}", title_path.display());
+        None
+    };
+
+    let end_best = if xbemod_vision::assets::exists(&end_path) {
+        xbemod_vision::Template::load(&end_path)
+            .ok()
+            .and_then(|t| matcher.find_best_region(screen, &t, bounds))
+    } else {
+        tracing::warn!("Clan Games: missing {}", end_path.display());
         None
     };
 
@@ -973,6 +990,7 @@ pub fn inspect_challenge_progress(
 
     let btn_hit = btn_best.as_ref().filter(|m| m.confidence >= min_confidence);
     let title_hit = title_best.as_ref().filter(|m| m.confidence >= min_confidence);
+    let end_hit = end_best.as_ref().filter(|m| m.confidence >= min_confidence);
 
     let state = if let Some(bm) = btn_hit {
         ChallengeProgressState::Completed {
@@ -980,48 +998,240 @@ pub fn inspect_challenge_progress(
             new_btn_center: bm.center(),
             title_conf: title_best.as_ref().map(|m| m.confidence),
         }
-    } else if let Some(tm) = title_hit {
+    } else if let (Some(tm), Some(em)) = (title_hit, end_hit) {
         ChallengeProgressState::InProgress {
             title_conf: tm.confidence,
             title_center: tm.center(),
+            end_conf: em.confidence,
+            end_center: em.center(),
         }
     } else {
         ChallengeProgressState::NotVisible
     };
 
-    (state, title_best, btn_best)
+    ChallengeProgressInspect {
+        state,
+        title_best,
+        end_best,
+        btn_best,
+    }
 }
 
-/// Poll the bottom-right `Challenge Progress` popup up to `max_wait_ms`, returning
-/// immediately once `InProgress` or `Completed` is detected (stops cleanly on abort).
+/// Result of [`poll_challenge_progress_detailed`], shared by live bot loop and Vision Tester.
+pub struct ChallengeProgressPollResult {
+    pub state: ChallengeProgressState,
+    pub last_screen: Option<xbemod_vision::Image>,
+    pub last_inspect: Option<ChallengeProgressInspect>,
+    pub elapsed_ms: u64,
+    pub recoveries: u32,
+}
+
+/// Poll the bottom-right `Challenge Progress` popup while remaining on `ScreenStep::MainScreen`:
+/// - If another popup/screen covers `MainScreen`, waits via `wait_main_screen_kind` (up to 6x)
+///   and resets poll/confirm timers before resuming.
+/// - Returns `Completed` immediately when `new_challenge_btn.png` is detected.
+/// - Once `challenge_progress_title.png` is detected without `new_challenge_btn.png`, keeps polling
+///   for `confirm_wait_ms` for `new_challenge_btn.png`. At the end of the confirmation window, only
+///   returns `InProgress` if both `title` and `challenge_progress_end.png` still match.
+pub async fn poll_challenge_progress_detailed(
+    bot: &mut Bot,
+    roi: &ClanGamesRoiConfig,
+    min_confidence: f32,
+    max_wait_ms: u64,
+    confirm_wait_ms: u64,
+) -> Result<ChallengeProgressPollResult> {
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let step_ms: u64 = 400;
+    let mut started = std::time::Instant::now();
+    let max_wait = std::time::Duration::from_millis(max_wait_ms);
+    let confirm_wait = std::time::Duration::from_millis(confirm_wait_ms);
+    let mut confirm_started: Option<std::time::Instant> = None;
+    let mut recover_count: u32 = 0;
+    const MAX_RECOVERIES: u32 = 6;
+    let mut last_screen: Option<xbemod_vision::Image> = None;
+    let mut last_inspect: Option<ChallengeProgressInspect> = None;
+
+    loop {
+        if bot.check_abort().is_some() {
+            return Ok(ChallengeProgressPollResult {
+                state: ChallengeProgressState::NotVisible,
+                last_screen,
+                last_inspect,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                recoveries: recover_count,
+            });
+        }
+        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let cur_step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
+        if cur_step != ScreenStep::MainScreen {
+            if recover_count >= MAX_RECOVERIES {
+                tracing::warn!(
+                    "Clan Games: Challenge Progress poll stopped after {} recoveries (screen={:?})",
+                    recover_count,
+                    cur_step
+                );
+                return Ok(ChallengeProgressPollResult {
+                    state: ChallengeProgressState::NotVisible,
+                    last_screen: Some(screen),
+                    last_inspect,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    recoveries: recover_count,
+                });
+            }
+            recover_count += 1;
+            tracing::info!(
+                "Clan Games: Challenge Progress poll interrupted (screen={:?}) -> recovering MainScreen ({}/{}) and resuming",
+                cur_step,
+                recover_count,
+                MAX_RECOVERIES
+            );
+            let rec_start = std::time::Instant::now();
+            match crate::screen::wait_main_screen_kind(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.screen_cfg,
+                std::time::Duration::from_secs(30),
+            )
+            .await
+            {
+                Ok(kind) => {
+                    let rec_dur = rec_start.elapsed();
+                    tracing::info!(
+                        "Clan Games: back on MainScreen ({:?}) after {}ms -> resetting timers and resuming Challenge Progress poll",
+                        kind,
+                        rec_dur.as_millis()
+                    );
+                    started = std::time::Instant::now();
+                    confirm_started = None;
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Clan Games: Challenge Progress poll stopped; wait_main_screen_kind failed: {}",
+                        e
+                    );
+                    return Ok(ChallengeProgressPollResult {
+                        state: ChallengeProgressState::NotVisible,
+                        last_screen: Some(screen),
+                        last_inspect,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        recoveries: recover_count,
+                    });
+                }
+            }
+        }
+
+        let insp = inspect_challenge_progress(&screen, roi, min_confidence);
+        if let ChallengeProgressState::Completed { .. } = insp.state {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let state = insp.state;
+            tracing::debug!(
+                "Clan Games: Challenge Progress settled after {}ms -> {:?}",
+                elapsed_ms,
+                state
+            );
+            return Ok(ChallengeProgressPollResult {
+                state,
+                last_screen: Some(screen),
+                last_inspect: Some(insp),
+                elapsed_ms,
+                recoveries: recover_count,
+            });
+        }
+
+        let title_hit = insp.title_best.as_ref().filter(|m| m.confidence >= min_confidence);
+        let end_hit = insp.end_best.as_ref().filter(|m| m.confidence >= min_confidence);
+
+        if let Some(tm) = title_hit {
+            let cs = match confirm_started {
+                Some(t) => t,
+                None => {
+                    let now = std::time::Instant::now();
+                    confirm_started = Some(now);
+                    tracing::debug!(
+                        "Clan Games: Challenge Progress title seen (title={:.3}, end={:?}) -> polling {}ms for New Challenge",
+                        tm.confidence,
+                        insp.end_best.as_ref().map(|m| m.confidence),
+                        confirm_wait_ms
+                    );
+                    now
+                }
+            };
+            if cs.elapsed() >= confirm_wait {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                if let Some(em) = end_hit {
+                    let state = ChallengeProgressState::InProgress {
+                        title_conf: tm.confidence,
+                        title_center: tm.center(),
+                        end_conf: em.confidence,
+                        end_center: em.center(),
+                    };
+                    tracing::debug!(
+                        "Clan Games: Challenge Progress confirmed InProgress after {}ms (confirm={}ms) -> {:?}",
+                        elapsed_ms,
+                        cs.elapsed().as_millis(),
+                        state
+                    );
+                    return Ok(ChallengeProgressPollResult {
+                        state,
+                        last_screen: Some(screen),
+                        last_inspect: Some(insp),
+                        elapsed_ms,
+                        recoveries: recover_count,
+                    });
+                } else {
+                    tracing::info!(
+                        "Clan Games: Challenge Progress title seen without end marker or New Challenge after {}ms confirm (title={:.3}, end={:?}) -> NotVisible",
+                        cs.elapsed().as_millis(),
+                        tm.confidence,
+                        insp.end_best.as_ref().map(|m| m.confidence)
+                    );
+                    return Ok(ChallengeProgressPollResult {
+                        state: ChallengeProgressState::NotVisible,
+                        last_screen: Some(screen),
+                        last_inspect: Some(insp),
+                        elapsed_ms,
+                        recoveries: recover_count,
+                    });
+                }
+            }
+        } else {
+            if confirm_started.take().is_some() {
+                tracing::debug!(
+                    "Clan Games: Challenge Progress title disappeared during confirm poll (elapsed={}ms)",
+                    started.elapsed().as_millis()
+                );
+            }
+            if started.elapsed() >= max_wait {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                return Ok(ChallengeProgressPollResult {
+                    state: ChallengeProgressState::NotVisible,
+                    last_screen: Some(screen),
+                    last_inspect: Some(insp),
+                    elapsed_ms,
+                    recoveries: recover_count,
+                });
+            }
+        }
+
+        last_screen = Some(screen);
+        last_inspect = Some(insp);
+        wait_ms(step_ms).await;
+    }
+}
+
+/// Thin wrapper returning only [`ChallengeProgressState`] for the live bot loop.
 pub async fn poll_challenge_progress(
     bot: &mut Bot,
     roi: &ClanGamesRoiConfig,
     min_confidence: f32,
     max_wait_ms: u64,
+    confirm_wait_ms: u64,
 ) -> Result<ChallengeProgressState> {
-    let step_ms: u64 = 400;
-    let mut waited_ms: u64 = 0;
-    loop {
-        if bot.check_abort().is_some() {
-            return Ok(ChallengeProgressState::NotVisible);
-        }
-        let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let (state, _, _) = inspect_challenge_progress(&screen, roi, min_confidence);
-        if state != ChallengeProgressState::NotVisible {
-            tracing::debug!(
-                "Clan Games: Challenge Progress settled after {}ms -> {:?}",
-                waited_ms,
-                state
-            );
-            return Ok(state);
-        }
-        if waited_ms >= max_wait_ms {
-            return Ok(ChallengeProgressState::NotVisible);
-        }
-        wait_ms(step_ms).await;
-        waited_ms = waited_ms.saturating_add(step_ms);
-    }
+    poll_challenge_progress_detailed(bot, roi, min_confidence, max_wait_ms, confirm_wait_ms)
+        .await
+        .map(|r| r.state)
 }
 
 /// Tap the green `New Challenge` button on the `Challenge Progress` popup and wait

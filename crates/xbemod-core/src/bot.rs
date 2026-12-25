@@ -119,6 +119,7 @@ pub struct BotTelemetry {
     pub town_hall_level: Option<u8>,
     pub accounts: Vec<AccountRuntimeSnapshot>,
     pub account_cc_positions: std::collections::BTreeMap<u32, (f32, f32)>,
+    pub account_super_troop_boosts: std::collections::BTreeMap<u32, std::collections::BTreeMap<String, u64>>,
 }
 
 /// The main bot struct tying together profile, vision, emulator, and scheduler.
@@ -1205,6 +1206,12 @@ impl Bot {
     /// Returns `(did_attack, mid_halted, abort_signal)`.
     async fn attack_loop(&mut self, entry_halted: bool) -> Result<(bool, bool, Option<bool>)> {
         let max_attacks = self.config.search.attacks_per_cycle.clamp(1, 10);
+        let cg_purge_cap = (self
+            .config
+            .village
+            .clan_games_config
+            .effective_purge_only_max_mv_attacks() as usize)
+            .min(max_attacks as usize);
         let mut did_attack = false;
         let mut mid_halted = false;
         let start_idx = self.visit_attacks_done.min(max_attacks);
@@ -1213,9 +1220,14 @@ impl Bot {
             if let Some(cont) = self.check_abort() {
                 return Ok((did_attack, mid_halted, Some(cont)));
             }
-            if self.cg_score_halted && crate::clan_games::is_cg_runtime_active(self) && idx >= 1 {
+            if self.cg_score_halted
+                && crate::clan_games::is_cg_runtime_active(self)
+                && cg_purge_cap < (max_attacks as usize)
+                && (idx as usize) >= cg_purge_cap
+            {
                 tracing::info!(
-                    "attack_loop: Clan Games purge-only mode active (score_halted=true) -> capping MV attacks to 1/{} this visit for faster account switch",
+                    "attack_loop: Clan Games purge-only mode active (score_halted=true) -> capping MV attacks to {}/{} this visit for faster account switch",
+                    cg_purge_cap,
                     max_attacks
                 );
                 break;
@@ -1244,16 +1256,18 @@ impl Bot {
                     break;
                 }
                 if self.cg_score_halted && crate::clan_games::is_cg_runtime_active(self) {
-                    if idx >= 1 {
+                    if cg_purge_cap < (max_attacks as usize) && (idx as usize) >= cg_purge_cap {
                         tracing::info!(
-                            "attack_loop: Clan Games entered purge-only mode (score_halted=true) -> capping MV attacks to 1/{} this visit for faster account switch",
+                            "attack_loop: Clan Games entered purge-only mode (score_halted=true) -> capping MV attacks to {}/{} this visit for faster account switch",
+                            cg_purge_cap,
                             max_attacks
                         );
                         break;
-                    } else if max_attacks > 1 {
+                    } else if (max_attacks as usize) > cg_purge_cap {
                         tracing::info!(
-                            "attack_loop: Clan Games purge-only mode active (score_halted=true) -> attack cap lowered from {} to 1 for this visit",
-                            max_attacks
+                            "attack_loop: Clan Games purge-only mode active (score_halted=true) -> attack cap lowered from {} to {} for this visit",
+                            max_attacks,
+                            cg_purge_cap
                         );
                     }
                 }
@@ -1274,6 +1288,11 @@ impl Bot {
                 );
                 mid_halted = true;
                 break;
+            }
+            if idx == 0 {
+                if let Err(e) = crate::village::super_troop::ensure_super_troop_boosted_for_bot(self).await {
+                    tracing::warn!("attack_loop: ensure_super_troop_boosted_for_bot gagal: {}", e);
+                }
             }
             self.set_telemetry_step(&xbemod_common::tr_fmt("step.attack", &[("idx", &(idx + 1).to_string()), ("max", &max_attacks.to_string())]));
             let Some(summary) = crate::attack::run_attack_cycle(self).await? else {
@@ -1413,10 +1432,15 @@ impl Bot {
                     break;
                 }
             }
-            if self.cg_score_halted && crate::clan_games::is_cg_runtime_active(self) && idx + 1 >= 1 {
+            if self.cg_score_halted
+                && crate::clan_games::is_cg_runtime_active(self)
+                && cg_purge_cap < (max_attacks as usize)
+                && ((idx as usize) + 1) >= cg_purge_cap
+            {
                 tracing::info!(
-                    "attack_loop: Clan Games purge-only cap reached ({}/1, configured={}) -> stopping MV attacks for faster account switch",
+                    "attack_loop: Clan Games purge-only cap reached ({}/{}, configured={}) -> stopping MV attacks for faster account switch",
                     idx + 1,
+                    cg_purge_cap,
                     max_attacks
                 );
                 break;

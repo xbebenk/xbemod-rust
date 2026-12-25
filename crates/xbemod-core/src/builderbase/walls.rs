@@ -114,6 +114,16 @@ fn bb_cache_allows_upgrade(
     })
 }
 
+/// Restrict BB `up_with_gold` / `up_with_elix` (`10x10`) search to the bottom action button row (`y >= 590`),
+/// preventing false matches on upper wall icons (e.g. `(408,536)` vs real Gold button `(315,637)`).
+const BB_WALL_UP_BTN_MIN_Y: i32 = 590;
+
+fn bb_wall_up_btn_roi(base: (i32, i32, u32, u32)) -> (i32, i32, u32, u32) {
+    let bottom = (base.1 + base.3 as i32).max(690);
+    let y0 = base.1.max(BB_WALL_UP_BTN_MIN_Y);
+    (base.0, y0, base.2, (bottom - y0).max(1) as u32)
+}
+
 fn pick_action_bar_btn(
     screen: &xbemod_vision::Image,
     wall_assets: &BbWallAssets,
@@ -125,7 +135,8 @@ fn pick_action_bar_btn(
         ResourceType::Gold => wall_assets.up_gold.as_ref(),
         _ => None,
     }?;
-    match_in_rect(screen, tpl, rect_bounds(roi.wall_action_bar_roi), WALL_BTN_MIN_CONF)
+    let eff = bb_wall_up_btn_roi(roi.wall_action_bar_roi);
+    match_in_rect(screen, tpl, rect_bounds(eff), WALL_BTN_MIN_CONF)
 }
 
 fn pick_bb_confirm_btn(
@@ -156,10 +167,21 @@ async fn wait_bb_upgrade_window(
     loop {
         crate::control::check_control_or(&bot.control).await?;
         let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::UpgradeWindow {
+        let step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
+        if step == ScreenStep::UpgradeWindow {
+            tracing::info!("BB Wall wait_bb_upgrade_window: matched ScreenStep::UpgradeWindow");
             return Ok(Some(screen));
         }
         if Instant::now() >= deadline {
+            let dbg_dir = xbemod_common::logs_path("builderbase_crops");
+            let _ = std::fs::create_dir_all(&dbg_dir);
+            let saved = screen.save(dbg_dir.join("bb_wall_wait_timeout.png")).is_ok();
+            tracing::warn!(
+                "BB Wall wait_bb_upgrade_window: TIMEOUT after {:?} | last_step={:?} | saved_timeout={}",
+                timeout,
+                step,
+                saved
+            );
             return Ok(None);
         }
         wait_ms(200).await;
@@ -390,6 +412,7 @@ pub async fn run_bb_wall_upgrade(
 
     // Pass 1: Scroll max 8 halaman untuk mengumpulkan semua variasi cost Wall BB
     let mut discovered_costs: Vec<u32> = Vec::new();
+    let mut last_page_costs: Vec<u32> = Vec::new();
     let mut same_cost = 0u32;
     let mut last_bottom: Option<(ResourceType, u64)> = None;
 
@@ -405,6 +428,7 @@ pub async fn run_bb_wall_upgrade(
         for w in walls_on_page {
             discovered_costs.push(w.cost);
         }
+        last_page_costs = wall_costs_this_page.clone();
 
         if let Some((res, cost)) = bottom_cost {
             if let Some((last_res, last_c)) = last_bottom {
@@ -533,7 +557,15 @@ pub async fn run_bb_wall_upgrade(
         return Ok(0);
     }
 
-    if !reset_bb_buildings_scroll_to_top(bot, &assets, &roi).await? {
+    let all_on_last_page = !discovered_costs.is_empty()
+        && discovered_costs.iter().all(|c| last_page_costs.contains(c));
+    if all_on_last_page {
+        tracing::info!(
+            "BB Wall Pass 1: semua kandidat Wall {:?} sudah ada di halaman terakhir {:?} -> skip reset Lab->Buildings",
+            discovered_costs,
+            last_page_costs
+        );
+    } else if !reset_bb_buildings_scroll_to_top(bot, &assets, &roi).await? {
         tracing::warn!("BB Wall Upgrade: gagal reset scroll via Lab -> Buildings");
         let _ = close_builder_menu(
             &*bot.emulator,
@@ -734,15 +766,37 @@ pub async fn run_bb_wall_upgrade(
         // Klik up_with_elix / up_with_gold di action bar bawah BB
         let pre_up_screen =
             grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let up_roi = bb_wall_up_btn_roi(roi.wall_action_bar_roi);
         let Some(up_btn) = pick_action_bar_btn(&pre_up_screen, &wall_assets, &roi, chosen_res)
         else {
             tracing::warn!(
-                "BB Wall Upgrade: tombol {:?} hilang sebelum klik upgrade",
-                chosen_res
+                "BB Wall Upgrade: tombol {:?} hilang sebelum klik upgrade (roi={:?})",
+                chosen_res,
+                up_roi
             );
             let _ = click_away(&*bot.emulator).await;
             break;
         };
+        {
+            let dbg_dir = xbemod_common::logs_path("builderbase_crops");
+            let _ = std::fs::create_dir_all(&dbg_dir);
+            let mut ov = pre_up_screen.clone();
+            crate::helpers::pixels::draw_rect(&mut ov, up_roi.0, up_roi.1, up_roi.2, up_roi.3, (0, 220, 255, 255), 2);
+            crate::helpers::pixels::draw_rect(&mut ov, up_btn.x, up_btn.y, up_btn.w, up_btn.h, (0, 255, 90, 255), 2);
+            let _ = ov.save(dbg_dir.join("bb_wall_action_bar_overlay.png"));
+        }
+        tracing::info!(
+            "BB Wall tap {:?} action button at ({},{},{}x{}) conf={:.2} roi={:?} (actual_count={} target_cost={})",
+            chosen_res,
+            up_btn.x,
+            up_btn.y,
+            up_btn.w,
+            up_btn.h,
+            up_btn.confidence,
+            up_roi,
+            actual_count,
+            target_cost
+        );
         tap_rect_random(&*bot.emulator, (up_btn.x, up_btn.y, up_btn.w, up_btn.h)).await?;
         wait_ms(550).await;
 
@@ -760,6 +814,10 @@ pub async fn run_bb_wall_upgrade(
                     rect_bounds(roi.wall_okay_roi),
                     WALL_BTN_MIN_CONF,
                 ) {
+                    tracing::info!(
+                        "BB Wall OK dialog ditemukan di ({},{},{}x{}) conf={:.2}",
+                        om.x, om.y, om.w, om.h, om.confidence
+                    );
                     if is_test {
                         tracing::info!(
                             "[BB TEST MODE] Wall OK dialog cocok untuk {}x Wall (cost={}, {:?}), skip klik",
@@ -773,7 +831,14 @@ pub async fn run_bb_wall_upgrade(
                     tap_rect_random(&*bot.emulator, (om.x, om.y, om.w, om.h)).await?;
                     wait_ms(550).await;
                     okay_clicked = true;
+                } else {
+                    tracing::info!(
+                        "BB Wall OK dialog tidak ditemukan di {:?}",
+                        roi.wall_okay_roi
+                    );
                 }
+            } else {
+                tracing::warn!("BB Wall OK dialog template (wall_okay) belum ter-load");
             }
         }
 

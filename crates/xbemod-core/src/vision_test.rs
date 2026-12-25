@@ -1697,6 +1697,136 @@ pub async fn test_collect_treasury(bot: &mut crate::Bot) -> Result<String> {
         )),
     }
 }
+
+/// Vision Tester: zoom-out + converge -> find barrel.png in (50,100,300,200) -> tap -> verify BoostSupertroopWindow.
+pub async fn test_open_super_troop_barrel(bot: &mut crate::Bot) -> Result<String> {
+    use crate::village::super_troop::{fmt_rgb_hex, open_super_troop_window, OpenBarrelOutcome};
+    match open_super_troop_window(bot, true).await? {
+        OpenBarrelOutcome::AlreadyOpen => Ok(
+            "Open Barrel -> BoostSupertroopWindow is already open (no tap needed).".to_string(),
+        ),
+        OpenBarrelOutcome::Opened { barrel_pos, conf, waited_ms } => Ok(format!(
+            "Open Barrel -> OPENED BoostSupertroopWindow! barrel=({},{}) conf={:.3} waited={}ms | saved super_troop_barrel_overlay.png, super_troop_window_raw.png",
+            barrel_pos.0, barrel_pos.1, conf, waited_ms
+        )),
+        OpenBarrelOutcome::WindowTimeout { barrel_pos, conf, waited_ms, last_step, px1, px2 } => Ok(format!(
+            "Open Barrel -> TIMEOUT waiting BoostSupertroopWindow after {}ms | barrel=({},{}) conf={:.3} last_step={:?} px(455,120)={} (exp #BD2324) px(920,147)={} (exp #D0191D) | saved super_troop_barrel_overlay.png, super_troop_window_raw.png",
+            waited_ms, barrel_pos.0, barrel_pos.1, conf, last_step, fmt_rgb_hex(px1), fmt_rgb_hex(px2)
+        )),
+        OpenBarrelOutcome::BarrelNotFound { best_conf } => Ok(format!(
+            "Open Barrel -> barrel.png NOT FOUND in (50,100,300,200) best_conf={:?} | saved super_troop_barrel_overlay.png",
+            best_conf
+        )),
+        OpenBarrelOutcome::MissingTemplate(p) => Ok(format!("Open Barrel -> MISSING TEMPLATE {}", p)),
+        OpenBarrelOutcome::NotMainNormal(step) => Ok(format!(
+            "Open Barrel -> ABORTED: expected Normal MainScreen, got {:?}",
+            step
+        )),
+    }
+}
+
+/// Vision Tester: in open BoostSupertroopWindow, check timer (d/h/m) & activate the first unboosted target.
+pub async fn test_scan_super_troops(bot: &mut crate::Bot) -> Result<String> {
+    use crate::village::super_troop::{
+        activate_super_troop_from_open_window, fmt_rgb_hex, ActivateOutcome, AlreadyBoostedEntry,
+    };
+    let fmt_boosted = |list: &[AlreadyBoostedEntry]| -> String {
+        if list.is_empty() {
+            "none".to_string()
+        } else {
+            list.iter()
+                .map(|e| format!("{}@p{}[{} exp={:?}]", e.name, e.page, e.timer.state.label(), e.recorded_expiry))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    let targets = bot.config.village.boost_super_troop_list.clone();
+    let use_potion = bot.config.village.boost_super_troop_use_potion;
+    match activate_super_troop_from_open_window(bot, &targets, use_potion, true).await? {
+        ActivateOutcome::Activated {
+            slot,
+            matched,
+            method,
+            potion_avail,
+            potion_avg_chroma,
+            confirm_rgb,
+            after_step,
+            recorded_expiry,
+            already_boosted,
+        } => Ok(format!(
+            "Activate Boost Super Troop -> ACTIVATED {} via {} (slot={}, page={}, pos=({},{}), conf={:.3}, potion_avail={}, ch={:.1}, confirm_rgb={}, exp={}, after_step={:?}) | ALREADY_BOOSTED=[{}] | saved super_troop_timer_overlay.png, super_troop_upgrade_overlay.png, super_troop_confirm_raw.png, super_troop_after_confirm.png",
+            matched.name,
+            method.as_str(),
+            slot,
+            matched.page,
+            matched.center.0,
+            matched.center.1,
+            matched.conf,
+            potion_avail,
+            potion_avg_chroma,
+            fmt_rgb_hex(Some(confirm_rgb)),
+            recorded_expiry,
+            after_step,
+            fmt_boosted(&already_boosted)
+        )),
+        ActivateOutcome::AllAlreadyBoosted { slot, already_boosted } => Ok(format!(
+            "Activate Boost Super Troop -> ALL ALREADY BOOSTED (slot={}) [{}] | saved super_troop_timer_overlay.png",
+            slot,
+            fmt_boosted(&already_boosted)
+        )),
+        ActivateOutcome::UpgradeWindowTimeout { matched, last_step } => Ok(format!(
+            "Activate Boost Super Troop -> TIMEOUT waiting UpgradeWindow after tapping {} at ({},{}) (last_step={:?}) | saved super_troop_upgrade_overlay.png",
+            matched.name, matched.center.0, matched.center.1, last_step
+        )),
+        ActivateOutcome::ConfirmPixelMismatch {
+            matched,
+            method,
+            potion_avail,
+            potion_avg_chroma,
+            expected,
+            actual,
+            max_diff,
+        } => Ok(format!(
+            "Activate Boost Super Troop -> CONFIRM PIXEL MISMATCH for {} via {} (potion_avail={}, ch={:.1}, px(525,565)={} exp={} max_diff={:?}) | saved super_troop_upgrade_overlay.png, super_troop_confirm_raw.png",
+            matched.name,
+            method.as_str(),
+            potion_avail,
+            potion_avg_chroma,
+            fmt_rgb_hex(actual),
+            fmt_rgb_hex(Some(expected)),
+            max_diff
+        )),
+        ActivateOutcome::TroopNotFound { missing, already_boosted, pages_scanned, reached_end } => {
+            let miss_str = missing
+                .iter()
+                .map(|(n, c)| match c {
+                    Some(v) => format!("{}(best={:.3})", n, v),
+                    None => format!("{}(no_hit)", n),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            Ok(format!(
+                "Activate Boost Super Troop -> NOT FOUND (pages={}, end={}, missing=[{}], already_boosted=[{}]) | saved Logs/village_crops/super_troop_scan_p*.png",
+                pages_scanned,
+                reached_end,
+                miss_str,
+                fmt_boosted(&already_boosted)
+            ))
+        }
+        ActivateOutcome::WindowNotOpen(step) => Ok(format!(
+            "Activate Boost Super Troop -> ABORTED: expected BoostSupertroopWindow open, got {:?}",
+            step
+        )),
+        ActivateOutcome::NoTargetsSelected => Ok(
+            "Activate Boost Super Troop -> ABORTED: no Super Troops selected in Village settings (max 2)."
+                .to_string(),
+        ),
+        ActivateOutcome::MissingTemplate(p) => Ok(format!(
+            "Activate Boost Super Troop -> MISSING TEMPLATE {}",
+            p
+        )),
+    }
+}
 fn draw_rect_bounds(
     img: &mut xbemod_vision::Image,
     bounds: (i32, i32, i32, i32),
@@ -4612,15 +4742,35 @@ pub async fn test_clan_games_challenge_progress(
 ) -> Result<String> {
     let roi = crate::clan_games::ClanGamesRoiConfig::default();
     let min_conf = 0.75_f32;
-    let screen = crate::helpers::pixels::grab_screen(
-        &*bot.emulator,
-        &mut *bot.capture,
-        &bot.screenshot_path,
+    let settle_ms = 1000_u64;
+    let max_wait_ms = 5500_u64;
+    let confirm_wait_ms = 3000_u64;
+
+    crate::helpers::click::wait_ms(settle_ms).await;
+    let poll_res = crate::clan_games::board::poll_challenge_progress_detailed(
+        bot,
+        &roi,
+        min_conf,
+        max_wait_ms,
+        confirm_wait_ms,
     )
     .await?;
 
-    let (state, title_best, btn_best) =
-        crate::clan_games::board::inspect_challenge_progress(&screen, &roi, min_conf);
+    let screen = match poll_res.last_screen {
+        Some(img) => img,
+        None => {
+            crate::helpers::pixels::grab_screen(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+            )
+            .await?
+        }
+    };
+    let insp = poll_res
+        .last_inspect
+        .unwrap_or_else(|| crate::clan_games::board::inspect_challenge_progress(&screen, &roi, min_conf));
+    let state = poll_res.state;
 
     let dbg_dir = xbemod_common::logs_path("cg_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
@@ -4628,7 +4778,7 @@ pub async fn test_clan_games_challenge_progress(
     let bounds = crate::helpers::image_search::rect_bounds(roi.challenge_progress_rect);
     draw_rect_bounds(&mut overlay, bounds, (255, 220, 0, 255), 2);
 
-    let title_str = if let Some(ref tm) = title_best {
+    let title_str = if let Some(ref tm) = insp.title_best {
         let col = if tm.confidence >= min_conf { (0, 255, 0, 255) } else { (255, 80, 80, 255) };
         crate::helpers::pixels::draw_rect(&mut overlay, tm.x, tm.y, tm.w, tm.h, col, 2);
         let (cx, cy) = tm.center();
@@ -4637,7 +4787,16 @@ pub async fn test_clan_games_challenge_progress(
         "none (missing template?)".to_string()
     };
 
-    let btn_str = if let Some(ref bm) = btn_best {
+    let end_str = if let Some(ref em) = insp.end_best {
+        let col = if em.confidence >= min_conf { (0, 255, 0, 255) } else { (255, 80, 80, 255) };
+        crate::helpers::pixels::draw_rect(&mut overlay, em.x, em.y, em.w, em.h, col, 2);
+        let (cx, cy) = em.center();
+        format!("{:.3} @ ({},{})", em.confidence, cx, cy)
+    } else {
+        "none (missing template?)".to_string()
+    };
+
+    let btn_str = if let Some(ref bm) = insp.btn_best {
         let col = if bm.confidence >= min_conf { (0, 255, 0, 255) } else { (255, 80, 80, 255) };
         crate::helpers::pixels::draw_rect(&mut overlay, bm.x, bm.y, bm.w, bm.h, col, 2);
         let (cx, cy) = bm.center();
@@ -4649,17 +4808,24 @@ pub async fn test_clan_games_challenge_progress(
     let _ = overlay.save(dbg_dir.join("cg_progress_overlay.png"));
 
     let mut report = format!(
-        "Challenge Progress Popup ({}x{}, ROI={:?}, min_conf={:.2})\n\
+        "Challenge Progress Popup ({}x{}, ROI={:?}, min_conf={:.2}, settle={}ms, max_wait={}ms, confirm={}ms, elapsed={}ms, recoveries={})\n\
          state={:?}\n\
          title={}\n\
+         end={}\n\
          new_challenge_btn={}\n\
          overlay=Logs/cg_crops/cg_progress_overlay.png",
         screen.width(),
         screen.height(),
         roi.challenge_progress_rect,
         min_conf,
+        settle_ms,
+        max_wait_ms,
+        confirm_wait_ms,
+        poll_res.elapsed_ms,
+        poll_res.recoveries,
         state,
         title_str,
+        end_str,
         btn_str
     );
 

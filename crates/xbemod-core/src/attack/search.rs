@@ -540,36 +540,91 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
         }
     }
 
-    // 1. MainScreen -> tap Attack button -> wait MultiplayerWindow
-    tracing::info!("Search: membuka MultiplayerWindow...");
-    tap_rect_random(&*bot.emulator, bot.attack_roi.main_attack_btn).await?;
-    let mut mp_img = wait_for_screen_step(
-        &*bot.emulator,
-        &mut *bot.capture,
-        &bot.screenshot_path,
-        &bot.screen_cfg,
-        ScreenStep::MultiplayerWindow,
-        Duration::from_secs(8),
-    )
-    .await?;
+    // 1. MainScreen -> tap Attack button -> wait MultiplayerWindow (retry if interrupted by popup)
+    const MAX_MP_OPEN_ATTEMPTS: usize = 3;
+    let mut mp_img = None;
+    for attempt in 1..=MAX_MP_OPEN_ATTEMPTS {
+        tracing::info!(
+            "Search: membuka MultiplayerWindow... (attempt {}/{})",
+            attempt,
+            MAX_MP_OPEN_ATTEMPTS
+        );
+        tap_rect_random(&*bot.emulator, bot.attack_roi.main_attack_btn).await?;
+        match wait_for_screen_step(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &bot.screen_cfg,
+            ScreenStep::MultiplayerWindow,
+            Duration::from_secs(8),
+        )
+        .await
+        {
+            Ok(found) => {
+                mp_img = Some(found);
+                break;
+            }
+            Err(e) => {
+                if crate::control::is_stopped_xbemod_error(&e)
+                    || matches!(e, xbemod_common::XbeModError::UpdateRequired)
+                {
+                    return Err(e.into());
+                }
+                let cur = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                let cur_step = detect_screen_in_context(&analyzer, &cur, &bot.screen_cfg, ScreenContext::All);
+                if cur_step == ScreenStep::MultiplayerWindow {
+                    mp_img = Some(cur);
+                    break;
+                }
+                if attempt == MAX_MP_OPEN_ATTEMPTS {
+                    return Err(e.into());
+                }
+                if cur_step != ScreenStep::MainScreen {
+                    tracing::warn!(
+                        "Search: MultiplayerWindow timeout ({}) karena layar {:?} (attempt {}/{}) -> recover MainScreen lalu retry...",
+                        e,
+                        cur_step,
+                        attempt,
+                        MAX_MP_OPEN_ATTEMPTS
+                    );
+                    crate::screen::wait_main_screen(
+                        &*bot.emulator,
+                        &mut *bot.capture,
+                        &bot.screenshot_path,
+                        &bot.screen_cfg,
+                        Duration::from_secs(30),
+                    )
+                    .await?;
+                } else {
+                    tracing::warn!(
+                        "Search: MultiplayerWindow timeout ({}) masih di MainScreen (attempt {}/{}) -> retry tap Attack...",
+                        e,
+                        attempt,
+                        MAX_MP_OPEN_ATTEMPTS
+                    );
+                }
+            }
+        }
+    }
+    let mut mp_img = mp_img.ok_or_else(|| anyhow::anyhow!("enter_search: gagal membuka MultiplayerWindow"))?;
 
-    // 2. MultiplayerWindow -> jika Find a Match masih cooldown (grey 9D9D9D), tunggu maks 5x10s sampai kuning (F9AE2B)
+    // 2. MultiplayerWindow -> jika Find a Match masih cooldown (grey 9D9D9D), tunggu maks 10x5s sampai kuning (F9AE2B)
     let ready_px = bot.attack_roi.multiplayer_find_match_ready_px;
     let cooldown_px = bot.attack_roi.multiplayer_find_match_cooldown_px;
     let tol = bot.screen_cfg.tolerance;
     let is_grey = analyzer.color_at(&mp_img, cooldown_px.x, cooldown_px.y, cooldown_px.color, tol);
     let is_yellow = analyzer.color_at(&mp_img, ready_px.x, ready_px.y, ready_px.color, tol);
     if is_grey && !is_yellow {
-        const MAX_COOLDOWN_ROUNDS: usize = 5;
+        const MAX_COOLDOWN_ROUNDS: usize = 10;
         for round in 1..=MAX_COOLDOWN_ROUNDS {
             tracing::info!(
-                "Search: tombol Find a Match cooldown (grey di {},{}), tunggu 10s ({}/{})...",
+                "Search: tombol Find a Match cooldown (grey di {},{}), tunggu 5s ({}/{})...",
                 cooldown_px.x,
                 cooldown_px.y,
                 round,
                 MAX_COOLDOWN_ROUNDS
             );
-            sleep_control(Duration::from_secs(10)).await?;
+            sleep_control(Duration::from_secs(5)).await?;
             mp_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
             if detect_screen_in_context(&analyzer, &mp_img, &bot.screen_cfg, ScreenContext::All)
                 != ScreenStep::MultiplayerWindow
@@ -593,7 +648,7 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
             if round == MAX_COOLDOWN_ROUNDS {
                 bail!(
                     "enter_search: tombol Find a Match masih cooldown (grey) setelah menunggu {}s",
-                    MAX_COOLDOWN_ROUNDS * 10
+                    MAX_COOLDOWN_ROUNDS * 5
                 );
             }
         }
