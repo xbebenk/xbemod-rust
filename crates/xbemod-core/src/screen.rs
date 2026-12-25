@@ -2925,7 +2925,9 @@ pub async fn capture_screen(
     if !screenshot_path.as_os_str().is_empty() {
         emulator.take_screenshot(screenshot_path).await?;
     }
-    capture.capture(None).await
+    let img = capture.capture(None).await?;
+    crate::bot::publish_live_preview_if_due(&img);
+    Ok(img)
 }
 
 async fn tap_if_calibrated(

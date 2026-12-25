@@ -139,7 +139,6 @@ impl ConfigApp {
                 );
                 ui.label(
                     RichText::new(xbemod_common::tr("settings.upgrades.locked_notice"))
-                        .size(12.0)
                         .color(TEXT_MUTED),
                 );
             });
@@ -155,7 +154,7 @@ impl ConfigApp {
                 widgets::responsive_columns_2_or_1(
                     ui,
                     self,
-                    380.0,
+                    366.0,
                     |s, ui| {
                         s.card_upgrade_core(ui);
                     },
@@ -313,7 +312,6 @@ impl ConfigApp {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(xbemod_common::tr("settings.upgrades.hero_books"))
-                            .size(12.5)
                             .strong()
                             .color(TEXT_SECONDARY),
                     );
@@ -345,7 +343,6 @@ impl ConfigApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(xbemod_common::tr("settings.upgrades.ignored_title"))
-                        .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
                 );
@@ -452,7 +449,6 @@ impl ConfigApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(xbemod_common::tr("settings.upgrades.heroes_section"))
-                        .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
                 );
@@ -478,7 +474,6 @@ impl ConfigApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(xbemod_common::tr("settings.upgrades.ignore_resource"))
-                        .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
                 );
@@ -805,7 +800,6 @@ impl ConfigApp {
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(xbemod_common::tr("settings.upgrades.bs_keep_ore"))
-                        .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
                 );
@@ -940,7 +934,7 @@ impl ConfigApp {
                 widgets::responsive_columns_2_or_1(
                     ui,
                     self,
-                    380.0,
+                    366.0,
                     |s, ui| {
                         s.card_halt_attack(ui);
                         s.card_search_filters(ui);
@@ -978,7 +972,7 @@ impl ConfigApp {
                 widgets::responsive_columns_2_or_1(
                     ui,
                     self,
-                    380.0,
+                    366.0,
                     |s, ui| {
                         s.card_general_identity(ui);
                         s.card_capture_touch(ui);
@@ -1000,7 +994,7 @@ impl ConfigApp {
             widgets::responsive_columns_2_or_1(
                 ui,
                 self,
-                380.0,
+                366.0,
                 |s, ui| {
                     ui.add_enabled_ui(!locked, |ui| {
                         s.settings_notify(ui);
@@ -1111,7 +1105,6 @@ impl ConfigApp {
                         );
                         ui.label(
                             RichText::new(xbemod_common::tr("settings.general.game_language_value"))
-                                .size(12.5)
                                 .color(TEXT_MUTED),
                         );
                         ui.end_row();
@@ -1283,7 +1276,6 @@ impl ConfigApp {
             |s, ui| {
                 ui.label(
                     RichText::new(xbemod_common::tr("settings.accounts.desc"))
-                        .size(12.0)
                         .color(TEXT_MUTED),
                 );
                 ui.add_space(8.0);
@@ -1365,7 +1357,6 @@ impl ConfigApp {
                 if s.config.general.switch_accounts.is_empty() {
                     ui.label(
                         RichText::new(xbemod_common::tr("settings.accounts.empty_hint"))
-                            .size(12.0)
                             .italics()
                             .color(TEXT_MUTED),
                     );
@@ -1545,7 +1536,7 @@ impl ConfigApp {
                     )
                 };
                 ui.add(
-                    egui::Label::new(RichText::new(summary).size(12.0).color(TEXT_SECONDARY))
+                    egui::Label::new(RichText::new(summary).color(TEXT_SECONDARY))
                         .wrap(),
                 );
             },
@@ -1702,7 +1693,6 @@ impl ConfigApp {
 
                 ui.label(
                     RichText::new(xbemod_common::tr("settings.strategy.hero_delays"))
-                        .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
                 );
@@ -1758,7 +1748,6 @@ impl ConfigApp {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(xbemod_common::tr("settings.strategy.saved_army"))
-                            .size(12.5)
                             .strong()
                             .color(TEXT_SECONDARY),
                     );
@@ -1844,7 +1833,6 @@ impl ConfigApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(xbemod_common::tr("settings.search.resource_filters"))
-                        .size(12.5)
                         .strong()
                         .color(TEXT_SECONDARY),
                 );
@@ -1902,7 +1890,6 @@ impl ConfigApp {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(xbemod_common::tr("settings.search.dead_base_title"))
-                            .size(12.5)
                             .strong()
                             .color(TEXT_SECONDARY),
                     );
@@ -2285,7 +2272,6 @@ impl ConfigApp {
             |s, ui| {
                 ui.label(
                     RichText::new(xbemod_common::tr("settings.prefs.desc"))
-                        .size(12.0)
                         .color(TEXT_MUTED),
                 );
                 ui.add_space(6.0);
@@ -2406,7 +2392,6 @@ impl ConfigApp {
                             "settings.adb.info",
                             &[("inst", &inst), ("port", &port.to_string())],
                         ))
-                        .size(12.0)
                         .color(TEXT_MUTED),
                     );
                 });

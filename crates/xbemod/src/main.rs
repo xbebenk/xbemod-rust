@@ -1264,7 +1264,7 @@ fn run_gui(startup: xbemod_common::GuiProfileStartup) -> Result<()> {
         &startup.profile.config.general.instance,
     );
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1150.0, 900.0])
+        .with_inner_size([934.0, 838.0])
         .with_min_inner_size([560.0, 480.0]);
     if let Some(icon) = xbemod_gui::load_app_icon_data() {
         viewport = viewport.with_icon(icon);

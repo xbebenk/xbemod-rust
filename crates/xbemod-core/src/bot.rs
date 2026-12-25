@@ -290,12 +290,22 @@ impl Bot {
             t.preview_rgba = Some((w, h, raw));
             t.preview_seq = t.preview_seq.wrapping_add(1);
         }
-        self.last_preview = Some(Instant::now());
+        let now = Instant::now();
+        self.last_preview = Some(now);
+        if let Ok(mut g) = live_preview_sink().lock() {
+            if g.telemetry.is_some() {
+                g.last_sent = Some(now);
+            }
+        }
     }
 
     async fn maybe_refresh_preview(&mut self) {
-        let due = self
-            .last_preview
+        let sink_last = live_preview_sink().lock().ok().and_then(|g| g.last_sent);
+        let latest = match (self.last_preview, sink_last) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let due = latest
             .map(|t| t.elapsed() >= Duration::from_secs(5))
             .unwrap_or(true);
         if !due {
@@ -1948,6 +1958,7 @@ impl Bot {
     pub async fn run(&mut self) -> Result<()> {
         tracing::info!("Bot started for profile {}", self.profile.name);
         let _sleep_guard = xbemod_common::SleepInhibitorGuard::new();
+        let _preview_guard = LivePreviewSinkGuard::install(Arc::clone(&self.telemetry));
         self.state = BotState::Running;
         self.last_loot_summary_notify = Some(Instant::now());
         self.stop_reason = None;
@@ -2490,4 +2501,68 @@ mod tests {
             base + Duration::from_secs(600)
         ));
     }
+}
+
+struct LivePreviewSink {
+    telemetry: Option<Arc<Mutex<BotTelemetry>>>,
+    last_sent: Option<Instant>,
+}
+
+fn live_preview_sink() -> &'static Mutex<LivePreviewSink> {
+    static SINK: std::sync::OnceLock<Mutex<LivePreviewSink>> = std::sync::OnceLock::new();
+    SINK.get_or_init(|| {
+        Mutex::new(LivePreviewSink {
+            telemetry: None,
+            last_sent: None,
+        })
+    })
+}
+
+struct LivePreviewSinkGuard;
+
+impl LivePreviewSinkGuard {
+    fn install(telemetry: Arc<Mutex<BotTelemetry>>) -> Self {
+        if let Ok(mut g) = live_preview_sink().lock() {
+            g.telemetry = Some(telemetry);
+            g.last_sent = None;
+        }
+        Self
+    }
+}
+
+impl Drop for LivePreviewSinkGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = live_preview_sink().lock() {
+            g.telemetry = None;
+        }
+    }
+}
+
+/// Piggyback live dashboard preview on already-captured frames, throttled to every 5s.
+pub(crate) fn publish_live_preview_if_due(img: &xbemod_vision::Image) {
+    const PREVIEW_INTERVAL: Duration = Duration::from_secs(5);
+    let telemetry = {
+        let Ok(mut g) = live_preview_sink().lock() else {
+            return;
+        };
+        let Some(tel) = g.telemetry.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let due = g
+            .last_sent
+            .map(|t| t.elapsed() >= PREVIEW_INTERVAL)
+            .unwrap_or(true);
+        if !due {
+            return;
+        }
+        g.last_sent = Some(Instant::now());
+        tel
+    };
+    let thumb = image::imageops::resize(img, 320, 225, image::imageops::FilterType::Nearest);
+    let (w, h) = (thumb.width(), thumb.height());
+    let raw = thumb.into_raw();
+    if let Ok(mut t) = telemetry.lock() {
+        t.preview_rgba = Some((w, h, raw));
+        t.preview_seq = t.preview_seq.wrapping_add(1);
+    };
 }

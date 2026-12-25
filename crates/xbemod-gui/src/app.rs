@@ -1039,7 +1039,6 @@ impl ConfigApp {
         list_profiles(&self.profiles_dir).unwrap_or_default()
     }
 
-    #[allow(dead_code)]
     fn set_debug_log_enabled(&mut self, enabled: bool) {
         self.log_show_debug = enabled;
         self.config.general.debug_log = enabled;
@@ -1047,7 +1046,7 @@ impl ConfigApp {
         if let Some(profile) = &mut self.profile {
             profile.config.general.debug_log = enabled;
             if let Err(e) = profile.save() {
-                tracing::warn!("Gagal menyimpan debug_log ke profile: {}", e);
+                tracing::warn!("Failed to save debug_log to profile: {}", e);
             }
         }
     }
@@ -1213,10 +1212,10 @@ impl eframe::App for ConfigApp {
             let sp = &ctx.style().spacing;
             (sp.interact_size.y, sp.button_padding.y)
         };
-        let row_h = interact_y.max(18.0 + btn_pad_y * 2.0).max(28.0);
-        let pad_y = 9.0_f32;
-        let row_gap = 6.0_f32;
-        let wide = ctx.available_rect().width() >= 900.0;
+        let row_h = interact_y.max(18.0 + btn_pad_y * 2.0).max(24.0);
+        let pad_y = 6.0_f32;
+        let row_gap = 4.0_f32;
+        let wide = ctx.available_rect().width() >= 560.0;
         let header_h = if wide {
             row_h + pad_y * 2.0 + 2.0
         } else {
@@ -1532,7 +1531,6 @@ impl eframe::App for ConfigApp {
                     } else {
                         ui.label(
                             RichText::new(xbemod_common::tr("footer.no_logs"))
-                                .size(12.0)
                                 .color(TEXT_MUTED),
                         );
                     }
@@ -1560,7 +1558,6 @@ impl eframe::App for ConfigApp {
                         );
                         ui.label(
                             RichText::new(xbemod_common::tr(nav.subtitle))
-                                .size(12.0)
                                 .color(TEXT_MUTED),
                         );
                     });
@@ -1679,43 +1676,62 @@ impl ConfigApp {
     }
 
     fn render_header_actions(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let icon_sz = egui::vec2(26.0, 22.0);
+        let solid_icon_btn = |ui: &mut egui::Ui, icon: &str, fill: egui::Color32, tip: &str| {
+            ui.add(
+                egui::Button::new(RichText::new(icon).size(13.0).color(egui::Color32::WHITE))
+                    .fill(fill)
+                    .stroke(Stroke::NONE)
+                    .rounding(Rounding::same(5.0))
+                    .min_size(icon_sz),
+            )
+            .on_hover_text(tip)
+        };
+        let ghost_icon_btn = |ui: &mut egui::Ui, icon: &str, col: egui::Color32, tip: &str| {
+            ui.add(
+                egui::Button::new(RichText::new(icon).size(13.0).color(col))
+                    .rounding(Rounding::same(5.0))
+                    .min_size(icon_sz),
+            )
+            .on_hover_text(tip)
+        };
+
         if self.running {
             if self.stopping {
                 ui.add_enabled(
                     false,
-                    egui::Button::new(format!("{}  {}", icons::STOP, xbemod_common::tr("header.stopping"))),
-                );
+                    egui::Button::new(RichText::new(icons::STOP).size(13.0).color(TEXT_MUTED))
+                        .rounding(Rounding::same(5.0))
+                        .min_size(icon_sz),
+                )
+                .on_hover_text(xbemod_common::tr("header.stopping"));
             } else {
-                if widgets::cta_button(ui, icons::STOP, xbemod_common::tr("header.stop_bot"), DANGER_SOLID).clicked() {
+                if solid_icon_btn(ui, icons::STOP, DANGER_SOLID, xbemod_common::tr("header.stop_bot")).clicked() {
                     self.stop_bot();
                 }
                 let pause_clicked = if self.paused {
-                    widgets::cta_button(ui, icons::PLAY, xbemod_common::tr("header.resume"), SUCCESS_SOLID).clicked()
+                    solid_icon_btn(ui, icons::PLAY, SUCCESS_SOLID, xbemod_common::tr("header.resume")).clicked()
                 } else {
-                    ui.button(format!("{}  {}", icons::PAUSE, xbemod_common::tr("header.pause"))).clicked()
+                    ghost_icon_btn(ui, icons::PAUSE, TEXT_PRIMARY, xbemod_common::tr("header.pause")).clicked()
                 };
                 if pause_clicked {
                     self.toggle_pause_bot();
                 }
             }
         } else if self.vision_pending {
-            if widgets::cta_button(ui, icons::STOP, xbemod_common::tr("header.stop_vision"), DANGER_SOLID).clicked() {
+            if solid_icon_btn(ui, icons::STOP, DANGER_SOLID, xbemod_common::tr("header.stop_vision")).clicked() {
                 self.stop_vision_test();
             }
-        } else if widgets::cta_button(ui, icons::PLAY, xbemod_common::tr("header.start_bot"), SUCCESS_SOLID).clicked() {
+        } else if solid_icon_btn(ui, icons::PLAY, SUCCESS_SOLID, xbemod_common::tr("header.start_bot")).clicked() {
             self.start_bot();
         }
 
-        let vis_label = if self.emu_hidden {
-            format!("{}  {}", icons::EYE, xbemod_common::tr("header.show_emu"))
+        let (vis_icon, vis_tip) = if self.emu_hidden {
+            (icons::EYE, xbemod_common::tr("header.show_emu"))
         } else {
-            format!("{}  {}", icons::EYE_SLASH, xbemod_common::tr("header.hide_emu"))
+            (icons::EYE_SLASH, xbemod_common::tr("header.hide_emu"))
         };
-        if ui
-            .button(vis_label)
-            .on_hover_text(xbemod_common::tr("header.toggle_emu_hint"))
-            .clicked()
-        {
+        if ghost_icon_btn(ui, vis_icon, TEXT_SECONDARY, vis_tip).clicked() {
             self.toggle_emulator_visibility();
         }
 
@@ -1724,11 +1740,7 @@ impl ConfigApp {
         } else {
             xbemod_common::tr("header.minimize_window")
         };
-        if ui
-            .button(RichText::new(icons::MINUS).color(TEXT_SECONDARY))
-            .on_hover_text(min_tip)
-            .clicked()
-        {
+        if ghost_icon_btn(ui, icons::MINUS, TEXT_SECONDARY, min_tip).clicked() {
             if let Some(t) = &self.tray {
                 self.show_window = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -1744,15 +1756,18 @@ impl ConfigApp {
             .filter(|&b| b)
             .count();
         let dbg_label = if active_cnt > 0 {
-            format!(
-                "{}  {}",
-                icons::BUG,
-                xbemod_common::tr_fmt("header.debug_count", &[("count", &active_cnt.to_string())])
-            )
+            format!("{} {}", icons::BUG, active_cnt)
         } else {
-            format!("{}  {}", icons::BUG, xbemod_common::tr("header.debug"))
+            icons::BUG.to_string()
+        };
+        let dbg_tip = if active_cnt > 0 {
+            xbemod_common::tr_fmt("header.debug_count", &[("count", &active_cnt.to_string())])
+        } else {
+            xbemod_common::tr("header.debug_hint").to_string()
         };
         ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 22.0;
+            ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
             if active_cnt > 0 {
                 let st = &mut ui.style_mut().visuals.widgets;
                 st.inactive.bg_fill = ACCENT.linear_multiply(0.28);
@@ -1761,12 +1776,12 @@ impl ConfigApp {
                 st.hovered.bg_fill = ACCENT.linear_multiply(0.45);
                 st.hovered.bg_stroke = Stroke::new(1.0_f32, WARNING);
             }
-            ui.menu_button(dbg_label, |ui| {
+            ui.menu_button(RichText::new(dbg_label).size(13.0), |ui| {
                 ui.set_min_width(250.0);
                 self.render_debug_popover_menu(ui);
             })
             .response
-            .on_hover_text(xbemod_common::tr("header.debug_hint"));
+            .on_hover_text(dbg_tip);
         });
     }
 
@@ -1816,7 +1831,6 @@ impl ConfigApp {
 
         ui.label(
             RichText::new(xbemod_common::tr("header.debug_menu_title"))
-                .size(12.0)
                 .strong()
                 .color(TEXT_PRIMARY),
         );
@@ -1901,11 +1915,11 @@ impl ConfigApp {
         ui.add_enabled_ui(!locked, |ui| {
             ui.label(
                 RichText::new(xbemod_common::tr("header.instance"))
-                    .size(12.5)
+                    .size(11.5)
                     .color(TEXT_MUTED),
             );
             let inst_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.emu.instance).desired_width(48.0),
+                egui::TextEdit::singleline(&mut self.emu.instance).desired_width(28.0),
             );
             if inst_resp.changed() {
                 self.sync_instance_to_config();
@@ -1918,7 +1932,7 @@ impl ConfigApp {
         ui.add_enabled_ui(!locked, |ui| {
             ui.label(
                 RichText::new(xbemod_common::tr("header.profile"))
-                    .size(12.5)
+                    .size(11.5)
                     .color(TEXT_MUTED),
             );
             let names = self.profile_names();
@@ -1957,7 +1971,6 @@ impl ConfigApp {
                 ui.set_min_width(220.0);
                 ui.label(
                     RichText::new(xbemod_common::tr("header.create_profile_title"))
-                        .size(12.0)
                         .strong()
                         .color(TEXT_PRIMARY),
                 );
@@ -1991,7 +2004,22 @@ impl ConfigApp {
             .response
             .on_hover_text(xbemod_common::tr("header.create_profile_hint"));
 
-            if widgets::cta_button(ui, icons::FLOPPY_DISK, xbemod_common::tr("header.save_btn"), ACCENT).clicked() {
+            let icon_sz = egui::vec2(26.0, 22.0);
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(icons::FLOPPY_DISK)
+                            .size(13.0)
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(ACCENT)
+                    .stroke(Stroke::NONE)
+                    .rounding(Rounding::same(5.0))
+                    .min_size(icon_sz),
+                )
+                .on_hover_text(xbemod_common::tr("header.save_btn"))
+                .clicked()
+            {
                 if let Err(e) = self.save_current_profile() {
                     let msg = xbemod_common::tr_fmt("modals.save_error", &[("err", &e.to_string())]);
                     self.add_log("ERROR", &msg);
@@ -2002,12 +2030,15 @@ impl ConfigApp {
             if ui
                 .add_enabled(
                     !current.is_empty(),
-                    egui::Button::new(format!(
-                        "{}  {}",
-                        icons::ARROWS_CLOCKWISE,
-                        xbemod_common::tr("header.reload_btn")
-                    )),
+                    egui::Button::new(
+                        RichText::new(icons::ARROWS_CLOCKWISE)
+                            .size(13.0)
+                            .color(TEXT_SECONDARY),
+                    )
+                    .rounding(Rounding::same(5.0))
+                    .min_size(icon_sz),
                 )
+                .on_hover_text(xbemod_common::tr("header.reload_btn"))
                 .clicked()
             {
                 self.reload_profile(&current);
@@ -2017,11 +2048,11 @@ impl ConfigApp {
                 ui.separator();
                 ui.label(
                     RichText::new(xbemod_common::tr("header.instance"))
-                        .size(12.5)
+                        .size(11.5)
                         .color(TEXT_MUTED),
                 );
                 let inst_resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.emu.instance).desired_width(48.0),
+                    egui::TextEdit::singleline(&mut self.emu.instance).desired_width(28.0),
                 );
                 if inst_resp.changed() {
                     self.sync_instance_to_config();
@@ -2064,12 +2095,12 @@ impl ConfigApp {
                     .fill(color.linear_multiply(0.16))
                     .stroke(Stroke::new(1.0_f32, color.linear_multiply(0.45)))
                     .rounding(Rounding::same(6.0))
-                    .inner_margin(Margin::symmetric(8.0, 3.0))
+                    .inner_margin(Margin::symmetric(7.0, 2.0))
                     .show(ui, |ui| {
-                        ui.set_max_width((max_w - 18.0).max(0.0));
+                        ui.set_max_width((max_w - 16.0).max(0.0));
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&status_txt).size(11.5).color(color),
+                                RichText::new(&status_txt).size(11.0).color(color),
                             )
                             .truncate(),
                         )
@@ -2438,13 +2469,13 @@ impl ConfigApp {
                 ],
             );
 
-            ui.add_space(12.0);
+            ui.add_space(6.0);
 
-            // Responsive 2-column -> 1-column main cards
+            // Responsive 2-column -> 1-column main cards (matches top 4-col KPI strip: 4*180 + 3*gap = 366*2 + gap)
             widgets::responsive_columns_2_or_1(
                 ui,
                 self,
-                370.0,
+                366.0,
                 |s, ui| {
                     s.card_with_icon(
                         ui,
@@ -2495,7 +2526,174 @@ impl ConfigApp {
                                     widgets::kv_row(ui, xbemod_common::tr("dashboard.row_adb_endpoint"), &adb_endpoint);
                                     widgets::kv_row(ui, xbemod_common::tr("dashboard.row_capture_path"), &capture_desc);
                                     widgets::kv_row(ui, xbemod_common::tr("dashboard.row_touch_click"), touch_desc);
-                                    widgets::kv_row(ui, xbemod_common::tr("dashboard.row_multi_account"), &rotation_desc);
+                                    let _ = &rotation_desc;
+                                    if s.config.general.switch_accounts.is_empty() {
+                                        ui.label(
+                                            RichText::new(xbemod_common::tr("dashboard.row_multi_account"))
+                                                .color(TEXT_MUTED),
+                                        );
+                                        ui.label(
+                                            RichText::new(xbemod_common::tr("common.disabled"))
+                                                .color(TEXT_SECONDARY),
+                                        );
+                                        ui.end_row();
+                                    } else {
+                                        let accounts = s.config.general.switch_accounts.clone();
+                                        let chip_label = |gen: &xbemod_common::GeneralConfig, slot: u32| -> String {
+                                            let lbl = gen.account_label(slot);
+                                            if let Some(name) = lbl.strip_suffix(&format!(" (Slot #{})", slot)) {
+                                                format!("#{} {}", slot, name)
+                                            } else {
+                                                format!("#{}", slot)
+                                            }
+                                        };
+
+                                        // Row 1: Start from selector + account count (compact, matches chip height)
+                                        ui.label(
+                                            RichText::new(xbemod_common::tr("dashboard.start_from").trim_end_matches(':'))
+                                                .color(TEXT_MUTED),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+                                            let cur_start_lbl = match s.config.general.start_account {
+                                                Some(slot) => chip_label(&s.config.general, slot),
+                                                None => xbemod_common::tr("dashboard.current_slot").to_string(),
+                                            };
+                                            ui.scope(|ui| {
+                                                ui.spacing_mut().interact_size.y = 20.0;
+                                                ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+                                                ui.style_mut().text_styles.insert(
+                                                    egui::TextStyle::Button,
+                                                    egui::FontId::proportional(11.0),
+                                                );
+                                                ui.add_enabled_ui(!s.running, |ui| {
+                                                    egui::ComboBox::from_id_source("dash_start_account")
+                                                        .selected_text(cur_start_lbl)
+                                                        .width(135.0)
+                                                        .show_ui(ui, |ui| {
+                                                            ui.selectable_value(
+                                                                &mut s.config.general.start_account,
+                                                                None,
+                                                                xbemod_common::tr("dashboard.current_slot"),
+                                                            );
+                                                            for &slot in &accounts {
+                                                                let lbl = chip_label(&s.config.general, slot);
+                                                                ui.selectable_value(
+                                                                    &mut s.config.general.start_account,
+                                                                    Some(slot),
+                                                                    lbl,
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                            });
+                                            ui.label(RichText::new("•").size(11.0).color(TEXT_MUTED));
+                                            ui.label(
+                                                RichText::new(xbemod_common::tr_fmt(
+                                                    "dashboard.accounts_count",
+                                                    &[("count", &accounts.len().to_string())],
+                                                ))
+                                                .size(11.0)
+                                                .color(TEXT_SECONDARY),
+                                            );
+                                        });
+                                        ui.end_row();
+
+                                        // Row 2: Multi-Account chip list (width-measured rows so Grid height is exact & never overflows)
+                                        ui.label(
+                                            RichText::new(xbemod_common::tr("dashboard.row_multi_account"))
+                                                .size(11.5)
+                                                .color(TEXT_MUTED),
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                            ui.spacing_mut().interact_size.y = 20.0;
+                                            ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+                                            let max_row_w = ui.available_width().max(150.0);
+                                            let mut rows: Vec<Vec<u32>> = Vec::new();
+                                            let mut cur_row: Vec<u32> = Vec::new();
+                                            let mut cur_w = 0.0_f32;
+                                            let chip_font = egui::FontId::proportional(11.0);
+                                            for &slot in &accounts {
+                                                let short_lbl = chip_label(&s.config.general, slot);
+                                                let prefix = if s.running && active_slot == Some(slot) { "▶ " } else { "" };
+                                                let txt = format!("{}{}", prefix, short_lbl);
+                                                let txt_w = ui.fonts(|f| {
+                                                    f.layout_no_wrap(txt, chip_font.clone(), TEXT_SECONDARY)
+                                                        .size()
+                                                        .x
+                                                });
+                                                let chip_w = txt_w + 14.0;
+                                                let needed = if cur_row.is_empty() { chip_w } else { cur_w + 4.0 + chip_w };
+                                                if !cur_row.is_empty() && needed > max_row_w {
+                                                    rows.push(std::mem::take(&mut cur_row));
+                                                    cur_w = chip_w;
+                                                } else {
+                                                    cur_w = needed;
+                                                }
+                                                cur_row.push(slot);
+                                            }
+                                            if !cur_row.is_empty() {
+                                                rows.push(cur_row);
+                                            }
+                                            for chunk in rows {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                                    for slot in chunk {
+                                                        let full_lbl = s.config.general.account_label(slot);
+                                                        let short_lbl = chip_label(&s.config.general, slot);
+                                                        let is_active = s.running && active_slot == Some(slot);
+                                                        let is_start = s.config.general.start_account == Some(slot);
+                                                        let (fill, stroke, text_col, prefix) = if is_active {
+                                                            (
+                                                                egui::Color32::from_rgba_unmultiplied(46, 204, 113, 40),
+                                                                Stroke::new(1.0_f32, egui::Color32::from_rgb(46, 204, 113)),
+                                                                egui::Color32::from_rgb(130, 240, 175),
+                                                                "▶ ",
+                                                            )
+                                                        } else if is_start {
+                                                            (
+                                                                egui::Color32::from_rgba_unmultiplied(88, 166, 255, 38),
+                                                                Stroke::new(1.0_f32, egui::Color32::from_rgb(88, 166, 255)),
+                                                                egui::Color32::from_rgb(160, 208, 255),
+                                                                "",
+                                                            )
+                                                        } else {
+                                                            (
+                                                                BG_INPUT,
+                                                                Stroke::new(1.0_f32, BORDER_SUBTLE),
+                                                                TEXT_SECONDARY,
+                                                                "",
+                                                            )
+                                                        };
+                                                        let chip_txt = RichText::new(format!("{}{}", prefix, short_lbl))
+                                                            .size(11.0)
+                                                            .color(text_col);
+                                                        let chip_btn = egui::Button::new(chip_txt)
+                                                            .fill(fill)
+                                                            .stroke(stroke)
+                                                            .rounding(Rounding::same(5.0))
+                                                            .min_size(egui::vec2(0.0, 20.0));
+                                                        let tip = if s.running {
+                                                            full_lbl
+                                                        } else {
+                                                            xbemod_common::tr_fmt(
+                                                                "dashboard.chip_click_hint",
+                                                                &[("label", &full_lbl)],
+                                                            )
+                                                        };
+                                                        let resp = ui
+                                                            .add_enabled(!s.running, chip_btn)
+                                                            .on_hover_text(tip);
+                                                        if resp.clicked() {
+                                                            s.config.general.start_account = Some(slot);
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
                                     widgets::kv_row(ui, xbemod_common::tr("dashboard.row_town_hall"), &th_desc);
                                     widgets::kv_row(
                                         ui,
@@ -2547,7 +2745,6 @@ impl ConfigApp {
                                             |ui| {
                                                 ui.label(
                                                     RichText::new(xbemod_common::tr("dashboard.preview_empty"))
-                                                        .size(12.0)
                                                         .color(TEXT_MUTED),
                                                 );
                                             },
@@ -3295,7 +3492,7 @@ impl ConfigApp {
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             widgets::responsive_kpi_strip(
                 ui,
-                195.0,
+                180.0,
                 &[4, 2, 1],
                 &[
                     widgets::KpiItem {
@@ -3363,7 +3560,7 @@ impl ConfigApp {
                     } else {
                         xbemod_common::tr("attack_report.empty_idle").to_string()
                     };
-                    ui.label(RichText::new(msg).size(12.5).color(TEXT_MUTED));
+                    ui.label(RichText::new(msg).color(TEXT_MUTED));
                     return;
                 }
 
@@ -3380,7 +3577,6 @@ impl ConfigApp {
                                 ("dark", &ad.to_string()),
                             ],
                         ))
-                        .size(12.0)
                         .color(TEXT_SECONDARY),
                     );
                     if rep.total_bonus_gold > 0 || rep.total_bonus_elixir > 0 || rep.total_bonus_dark > 0 {
@@ -3394,7 +3590,6 @@ impl ConfigApp {
                                     ("dark", &xbemod_core::attack::report::format_res_short(rep.total_bonus_dark)),
                                 ],
                             ))
-                            .size(12.0)
                             .color(SUCCESS),
                         );
                     }
@@ -3404,7 +3599,6 @@ impl ConfigApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(xbemod_common::tr("attack_report.filter_account"))
-                            .size(12.0)
                             .color(TEXT_MUTED),
                     );
                     if ui
@@ -3575,7 +3769,6 @@ impl ConfigApp {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new(xbemod_common::tr("village.reward_priority_label"))
-                                    .size(12.0)
                                     .color(TEXT_SECONDARY),
                             );
                             const DAILY_REWARD_SUGGESTIONS: &[&str] = &[
@@ -3745,7 +3938,6 @@ impl ConfigApp {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(xbemod_common::tr("village.upcoming_title"))
-                                .size(12.5)
                                 .strong()
                                 .color(TEXT_SECONDARY),
                         );
@@ -3788,7 +3980,6 @@ impl ConfigApp {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(xbemod_common::tr("village.check_interval"))
-                                .size(12.0)
                                 .color(TEXT_SECONDARY),
                         );
                         ui.add(
@@ -3984,7 +4175,6 @@ impl ConfigApp {
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new(xbemod_common::tr("cg.stop_score"))
-                                    .size(12.0)
                                     .color(TEXT_SECONDARY),
                             )
                             .on_hover_text(xbemod_common::tr("cg.stop_score_tip"));
@@ -4001,7 +4191,6 @@ impl ConfigApp {
 
                             ui.label(
                                 RichText::new(xbemod_common::tr("cg.purge_until_days"))
-                                    .size(12.0)
                                     .color(TEXT_SECONDARY),
                             )
                             .on_hover_text(xbemod_common::tr("cg.purge_until_tip"));
@@ -4011,7 +4200,6 @@ impl ConfigApp {
 
                             ui.label(
                                 RichText::new(xbemod_common::tr("cg.purge_max_mv_attacks"))
-                                    .size(12.0)
                                     .color(TEXT_SECONDARY),
                             )
                             .on_hover_text(xbemod_common::tr("cg.purge_max_mv_attacks_tip"));
@@ -4024,7 +4212,6 @@ impl ConfigApp {
 
                             ui.label(
                                 RichText::new(xbemod_common::tr("cg.normal_full_storage"))
-                                    .size(12.0)
                                     .color(TEXT_SECONDARY),
                             );
                             let normal_lbl = match cg.normal_tier_full_storage {
@@ -4053,7 +4240,6 @@ impl ConfigApp {
 
                             ui.label(
                                 RichText::new(xbemod_common::tr("cg.bonus_full_storage"))
-                                    .size(12.0)
                                     .color(TEXT_SECONDARY),
                             );
                             let bonus_lbl = match cg.bonus_tier_full_storage {
@@ -4085,7 +4271,6 @@ impl ConfigApp {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(xbemod_common::tr("cg.challenge_mode"))
-                                .size(12.0)
                                 .color(TEXT_SECONDARY),
                         );
                         let mode_lbl = match cg.challenge_mode {
@@ -4137,7 +4322,6 @@ impl ConfigApp {
                     ui.add_space(8.0);
                     egui::CollapsingHeader::new(
                         RichText::new(xbemod_common::tr("cg.reward_priority_title"))
-                            .size(12.5)
                             .strong()
                             .color(TEXT_PRIMARY),
                     )
@@ -4175,7 +4359,6 @@ impl ConfigApp {
                                 }
                                 ui.label(
                                     RichText::new(xbemod_common::tr(item.i18n_key()))
-                                        .size(12.0)
                                         .color(TEXT_SECONDARY),
                                 );
                             });
@@ -4204,7 +4387,6 @@ impl ConfigApp {
                     );
                     egui::CollapsingHeader::new(
                         RichText::new(ch_header)
-                            .size(12.5)
                             .strong()
                             .color(TEXT_PRIMARY),
                     )
@@ -4270,7 +4452,7 @@ impl ConfigApp {
                                 cat_all_total
                             );
                             egui::CollapsingHeader::new(
-                                RichText::new(cat_hdr).size(12.0).color(TEXT_SECONDARY),
+                                RichText::new(cat_hdr).color(TEXT_SECONDARY),
                             )
                             .id_source(("cg_cat", cat as u8))
                             .default_open(!query.is_empty())
@@ -4349,7 +4531,6 @@ impl ConfigApp {
                 widgets::status_badge(ui, "LOCKED", WARNING);
                 ui.label(
                     RichText::new("Stop bot to run manual vision diagnostics.")
-                        .size(12.0)
                         .color(TEXT_MUTED),
                 );
             });
@@ -4359,7 +4540,6 @@ impl ConfigApp {
                 ui.spinner();
                 ui.label(
                     RichText::new("Running vision task in background (GUI stays responsive)...")
-                        .size(12.0)
                         .color(ACCENT),
                 );
             });
@@ -4471,7 +4651,7 @@ impl ConfigApp {
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Section:").size(12.0).color(TEXT_MUTED));
+            ui.label(RichText::new("Section:").color(TEXT_MUTED));
             for (idx, label) in [
                 (0usize, "All"),
                 (1, "Screen"),
@@ -6761,13 +6941,12 @@ impl ConfigApp {
         egui::Frame::none()
             .fill(BG_CARD)
             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-            .rounding(Rounding::same(10.0))
-            .inner_margin(Margin::symmetric(14.0, 10.0))
+            .rounding(Rounding::same(8.0))
+            .inner_margin(Margin::symmetric(11.0, 7.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(xbemod_common::tr("logs.level"))
-                            .size(12.5)
                             .color(TEXT_MUTED),
                     );
                     let all_on = self.log_show_info
@@ -6782,13 +6961,13 @@ impl ConfigApp {
                         self.log_show_info = true;
                         self.log_show_warn = true;
                         self.log_show_error = true;
-                        self.log_show_debug = true;
+                        self.set_debug_log_enabled(true);
                     }
                     if widgets::subtab_pill(ui, "", xbemod_common::tr("common.none"), none_on).clicked() {
                         self.log_show_info = false;
                         self.log_show_warn = false;
                         self.log_show_error = false;
-                        self.log_show_debug = false;
+                        self.set_debug_log_enabled(false);
                     }
                     if widgets::subtab_pill(ui, "", "INFO", self.log_show_info).clicked() {
                         self.log_show_info = !self.log_show_info;
@@ -6800,7 +6979,8 @@ impl ConfigApp {
                         self.log_show_error = !self.log_show_error;
                     }
                     if widgets::subtab_pill(ui, "", "DEBUG", self.log_show_debug).clicked() {
-                        self.log_show_debug = !self.log_show_debug;
+                        let next = !self.log_show_debug;
+                        self.set_debug_log_enabled(next);
                     }
                     ui.separator();
                     if widgets::subtab_pill(ui, "", xbemod_common::tr("logs.wrap"), self.log_wrap).clicked() {
@@ -6860,7 +7040,7 @@ impl ConfigApp {
                 });
             });
 
-        ui.add_space(10.0);
+        ui.add_space(6.0);
 
         let (show_info, show_warn, show_error, show_debug, wrap) = (
             self.log_show_info,
@@ -8234,7 +8414,6 @@ impl ConfigApp {
                             );
                             ui.label(
                                 RichText::new(xbemod_common::tr("emulator.row_state"))
-                                    .size(12.5)
                                     .color(TEXT_MUTED),
                             );
                             let st_color = match s.state {
@@ -8834,7 +9013,7 @@ impl ConfigApp {
             widgets::responsive_columns_2_or_1(
                 ui,
                 self,
-                400.0,
+                366.0,
                 |s, ui| {
                     let studio_sub = xbemod_common::tr_fmt(
                         "about.studio_sub",
@@ -8848,13 +9027,12 @@ impl ConfigApp {
                         |_s, ui| {
                             ui.label(
                                 RichText::new(xbemod_common::tr("about.studio_desc"))
-                                    .size(12.5)
                                     .color(TEXT_SECONDARY),
                             );
                             ui.add_space(10.0);
                             ui.label(
                                 RichText::new(xbemod_common::tr("about.what_works"))
-                                    .size(13.5)
+                                    .size(12.5)
                                     .strong()
                                     .color(SUCCESS),
                             );
@@ -8868,8 +9046,8 @@ impl ConfigApp {
                             ] {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(icons::CHECK_CIRCLE).size(13.0).color(SUCCESS));
-                                    ui.label(RichText::new(title).size(12.5).strong().color(TEXT_PRIMARY));
-                                    ui.label(RichText::new(format!("— {}", desc)).size(12.0).color(TEXT_SECONDARY));
+                                    ui.label(RichText::new(title).strong().color(TEXT_PRIMARY));
+                                    ui.label(RichText::new(format!("— {}", desc)).color(TEXT_SECONDARY));
                                 });
                                 ui.add_space(3.0);
                             }
@@ -8889,7 +9067,7 @@ impl ConfigApp {
                             ] {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new("•").size(13.0).strong().color(ACCENT_HOVER));
-                                    ui.label(RichText::new(item).size(12.5).color(TEXT_SECONDARY));
+                                    ui.label(RichText::new(item).color(TEXT_SECONDARY));
                                 });
                                 ui.add_space(3.0);
                             }
@@ -8905,7 +9083,6 @@ impl ConfigApp {
                         |_s, ui| {
                             ui.label(
                                 RichText::new(xbemod_common::tr("about.support_desc"))
-                                    .size(12.5)
                                     .color(TEXT_SECONDARY),
                             );
                             ui.add_space(10.0);
@@ -8971,8 +9148,8 @@ impl ConfigApp {
                                 (xbemod_common::tr("about.issue4_title"), xbemod_common::tr("about.issue4_desc")),
                             ] {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(issue).size(12.5).strong().color(WARNING));
-                                    ui.label(RichText::new(format!("— {}", fix)).size(12.0).color(TEXT_SECONDARY));
+                                    ui.label(RichText::new(issue).strong().color(WARNING));
+                                    ui.label(RichText::new(format!("— {}", fix)).color(TEXT_SECONDARY));
                                 });
                                 ui.add_space(4.0);
                             }

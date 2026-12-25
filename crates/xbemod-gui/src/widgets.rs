@@ -21,33 +21,75 @@ pub fn section_card(
     egui::Frame::none()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::symmetric(16.0, 14.0))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::symmetric(11.0, 9.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                if !icon.is_empty() {
-                    ui.label(RichText::new(icon).size(16.0).color(ACCENT_HOVER));
-                }
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(title).size(15.5).strong().color(TEXT_PRIMARY),
-                    )
-                    .wrap(),
-                );
+            let avail_w = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            let title_w = ui.fonts(|f| {
+                f.layout_no_wrap(title.to_string(), egui::FontId::proportional(13.0), TEXT_PRIMARY)
+                    .size()
+                    .x
             });
-            if let Some(sub) = subtitle {
-                ui.add(
-                    egui::Label::new(RichText::new(sub).size(11.5).color(TEXT_MUTED)).wrap(),
-                );
+            let icon_w = if icon.is_empty() {
+                0.0
+            } else {
+                ui.fonts(|f| {
+                    f.layout_no_wrap(icon.to_string(), egui::FontId::proportional(13.5), ACCENT_HOVER)
+                        .size()
+                        .x
+                        + gap
+                })
+            };
+            let sub_same_row = subtitle.and_then(|sub| {
+                let sub_w = ui.fonts(|f| {
+                    f.layout_no_wrap(sub.to_string(), egui::FontId::proportional(10.5), TEXT_MUTED)
+                        .size()
+                        .x
+                });
+                if icon_w + title_w + 18.0 + sub_w <= avail_w {
+                    Some(sub)
+                } else {
+                    None
+                }
+            });
+
+            if let Some(sub) = sub_same_row {
+                ui.horizontal(|ui| {
+                    if !icon.is_empty() {
+                        ui.label(RichText::new(icon).size(13.5).color(ACCENT_HOVER));
+                    }
+                    ui.label(RichText::new(title).size(13.0).strong().color(TEXT_PRIMARY));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(sub).size(10.5).color(TEXT_MUTED));
+                    });
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    if !icon.is_empty() {
+                        ui.label(RichText::new(icon).size(13.5).color(ACCENT_HOVER));
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(title).size(13.0).strong().color(TEXT_PRIMARY),
+                        )
+                        .wrap(),
+                    );
+                });
+                if let Some(sub) = subtitle {
+                    ui.add(
+                        egui::Label::new(RichText::new(sub).size(10.5).color(TEXT_MUTED)).wrap(),
+                    );
+                }
             }
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
             ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, BORDER_SUBTLE));
-            ui.add_space(8.0);
+            ui.add_space(5.0);
             add(ui);
         });
-    ui.add_space(10.0);
+    ui.add_space(6.0);
 }
 
 /// Compact KPI summary tile for the Dashboard top strip.
@@ -55,18 +97,18 @@ pub fn kpi_tile(ui: &mut egui::Ui, icon: &str, label: &str, value: &str, accent:
     egui::Frame::none()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::symmetric(14.0, 11.0))
+        .rounding(Rounding::same(7.0))
+        .inner_margin(Margin::symmetric(9.0, 6.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(46.0);
+            ui.set_min_height(32.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icon).size(14.0).color(accent));
-                ui.add(egui::Label::new(RichText::new(label).size(11.5).color(TEXT_MUTED)).truncate());
+                ui.label(RichText::new(icon).size(12.0).color(accent));
+                ui.add(egui::Label::new(RichText::new(label).size(10.5).color(TEXT_MUTED)).truncate());
             });
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.add(
-                egui::Label::new(RichText::new(value).size(15.5).strong().color(TEXT_PRIMARY))
+                egui::Label::new(RichText::new(value).size(13.0).strong().color(TEXT_PRIMARY))
                     .truncate(),
             )
             .on_hover_text(value);
@@ -100,7 +142,7 @@ pub fn responsive_kpi_strip(
     if cols_count == 1 {
         for (idx, it) in items.iter().enumerate() {
             if idx > 0 {
-                ui.add_space(6.0);
+                ui.add_space(4.0);
             }
             kpi_tile(ui, it.icon, it.label, &it.value, it.accent);
         }
@@ -109,7 +151,7 @@ pub fn responsive_kpi_strip(
 
     for (row_idx, chunk) in items.chunks(cols_count).enumerate() {
         if row_idx > 0 {
-            ui.add_space(8.0);
+            ui.add_space(5.0);
         }
         ui.columns(cols_count, |cols| {
             for (c_idx, it) in chunk.iter().enumerate() {
@@ -160,7 +202,7 @@ pub fn nav_button_ex(
     selected: bool,
     collapsed: bool,
 ) -> egui::Response {
-    let desired = Vec2::new(ui.available_width(), 36.0);
+    let desired = Vec2::new(ui.available_width(), 28.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 
@@ -172,17 +214,17 @@ pub fn nav_button_ex(
         } else {
             Color32::TRANSPARENT
         };
-        ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
+        ui.painter().rect_filled(rect, Rounding::same(6.0), bg);
 
         if selected {
             ui.painter().rect_stroke(
                 rect,
-                Rounding::same(8.0),
+                Rounding::same(6.0),
                 Stroke::new(1.0_f32, ACCENT.linear_multiply(0.4)),
             );
             let bar = egui::Rect::from_center_size(
                 egui::pos2(rect.left() + 3.0, rect.center().y),
-                Vec2::new(3.0, 18.0),
+                Vec2::new(3.0, 14.0),
             );
             ui.painter().rect_filled(bar, Rounding::same(2.0), ACCENT_HOVER);
         }
@@ -289,13 +331,19 @@ pub fn subtab_pill(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -
         Stroke::new(1.0_f32, BORDER_SUBTLE)
     };
     let color = if selected { TEXT_PRIMARY } else { TEXT_SECONDARY };
-    ui.add(
-        egui::Button::new(RichText::new(text).size(12.5).color(color))
-            .fill(fill)
-            .stroke(stroke)
-            .rounding(Rounding::same(8.0)),
-    )
-    .on_hover_cursor(CursorIcon::PointingHand)
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.add(
+            egui::Button::new(RichText::new(text).size(11.0).color(color))
+                .fill(fill)
+                .stroke(stroke)
+                .rounding(Rounding::same(5.0))
+                .min_size(Vec2::new(0.0, 20.0)),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+    })
+    .inner
 }
 
 /// Colored pill status badge.
@@ -399,8 +447,8 @@ pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Res
 
 /// Key-value row meant to be called inside an `egui::Grid`.
 pub fn kv_row(ui: &mut egui::Ui, key: &str, value: &str) {
-    ui.label(RichText::new(key).size(12.5).color(TEXT_MUTED));
-    ui.add(egui::Label::new(RichText::new(value).size(13.0).color(TEXT_PRIMARY)).wrap());
+    ui.label(RichText::new(key).color(TEXT_MUTED));
+    ui.add(egui::Label::new(RichText::new(value).color(TEXT_PRIMARY)).wrap());
     ui.end_row();
 }
 

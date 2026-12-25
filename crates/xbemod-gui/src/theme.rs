@@ -109,15 +109,15 @@ pub fn apply_modern_theme(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.interact_size.y = 26.0;
-    style.spacing.window_margin = egui::Margin::same(14.0);
+    style.spacing.item_spacing = egui::vec2(6.0, 5.0);
+    style.spacing.button_padding = egui::vec2(7.0, 3.0);
+    style.spacing.interact_size.y = 21.0;
+    style.spacing.window_margin = egui::Margin::same(10.0);
 
-    style.text_styles.insert(TextStyle::Heading, FontId::proportional(17.5));
-    style.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
-    style.text_styles.insert(TextStyle::Button, FontId::proportional(13.0));
-    style.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
+    style.text_styles.insert(TextStyle::Heading, FontId::proportional(15.0));
+    style.text_styles.insert(TextStyle::Body, FontId::proportional(11.5));
+    style.text_styles.insert(TextStyle::Button, FontId::proportional(11.5));
+    style.text_styles.insert(TextStyle::Small, FontId::proportional(10.5));
     style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.0));
 
     ctx.set_style(style);

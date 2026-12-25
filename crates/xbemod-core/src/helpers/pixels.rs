@@ -60,7 +60,9 @@ pub async fn grab_screen(
 ) -> Result<Image> {
     crate::control::check_control().await?;
     emulator.take_screenshot(screenshot_path).await?;
-    Ok(capture.capture(None).await?)
+    let img = capture.capture(None).await?;
+    crate::bot::publish_live_preview_if_due(&img);
+    Ok(img)
 }
 
 /// Draw a rectangle outline on an RGBA image with configurable thickness.

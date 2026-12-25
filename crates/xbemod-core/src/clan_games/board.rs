@@ -260,6 +260,22 @@ pub async fn handle_active_slot1(
     }
 
     let Some((raw_id, _stem, _tile_m)) = best else {
+        let (px, py, exp) = roi.active_slot1_pixel;
+        let act = if px >= 0 && py >= 0 && (px as u32) < screen.width() && (py as u32) < screen.height() {
+            let p = screen.get_pixel(px as u32, py as u32);
+            format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2])
+        } else {
+            "oob".to_string()
+        };
+        tracing::warn!(
+            "Clan Games: slot 1 matched active pixel ({},{})={} (exp #{:02X}{:02X}{:02X}) but no template >= 0.80",
+            px,
+            py,
+            act,
+            exp[0],
+            exp[1],
+            exp[2]
+        );
         return Ok(ActiveSlotOutcome::Unknown);
     };
 
@@ -1258,9 +1274,13 @@ pub async fn open_clan_games_via_new_challenge(
                 cy,
                 waited_ms
             );
-            // Wait for the completed challenge's yellow slot-1 border to clear
-            // before reading score / remaining time / slot-1 state.
-            let mut cur = s;
+            // Wait for the window open + completion/score roll-up animation first,
+            // then poll until the completed challenge's yellow slot-1 border clears.
+            wait_ms(2500).await;
+            if bot.check_abort().is_some() {
+                return Ok(false);
+            }
+            let mut cur = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
             let mut yellow_waited_ms: u64 = 0;
             let yellow_step_ms: u64 = 250;
             let yellow_max_ms: u64 = 5000;
@@ -1274,16 +1294,16 @@ pub async fn open_clan_games_via_new_challenge(
             }
             if is_slot1_active(&cur, roi) {
                 tracing::warn!(
-                    "Clan Games: slot 1 yellow border still active after {}ms; waiting 2500ms and continuing",
+                    "Clan Games: slot 1 yellow border still active after 2500ms + {}ms poll; waiting 1000ms and continuing",
                     yellow_waited_ms
                 );
             } else {
                 tracing::info!(
-                    "Clan Games: slot 1 yellow border cleared after {}ms; waiting 2500ms for settle",
+                    "Clan Games: slot 1 yellow border cleared (2500ms + {}ms poll); waiting 1000ms for settle",
                     yellow_waited_ms
                 );
             }
-            wait_ms(2500).await;
+            wait_ms(1000).await;
             return Ok(true);
         }
         wait_ms(300).await;
