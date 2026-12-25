@@ -37,7 +37,7 @@ pub const SUPER_TROOP_MAX_SCROLL_PAGES: usize = 25;
 pub const SUPER_TROOP_END_DIFF_THRESHOLD: f32 = 1.0;
 pub const SUPER_TROOP_CARD_MIN_CONF: f32 = 0.80;
 pub const SUPER_TROOP_CARD_DIAG_CONF: f32 = 0.45;
-pub const SUPER_TROOP_MAX_SLOTS: usize = 2;
+pub const SUPER_TROOP_MAX_SLOTS: usize = 1;
 
 /// Timer suffix glyph templates (`d.png`, `h.png`, `m.png`) inside offset `(cx-50, cy+50, 100, 100)`.
 pub const SUPER_TROOP_TIMER_DIR: &str = "assets/templates/super_troop/timer";
@@ -254,6 +254,12 @@ pub fn probe_barrel_boost_bar(screen: &Image, cx: i32, cy: i32) -> (bool, Option
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpenBarrelOutcome {
     AlreadyOpen,
+    AlreadyBoostedByBar {
+        template: String,
+        barrel_pos: (i32, i32),
+        conf: f32,
+        bar1_rgb: Option<[u8; 3]>,
+    },
     Opened {
         template: String,
         barrel_pos: (i32, i32),
@@ -787,6 +793,24 @@ pub async fn open_super_troop_window(
     }
 
     let (bar1_present, bar1_rgb) = probe_barrel_boost_bar(&screen, cx, cy);
+    if !force_save_overlay && bar1_present {
+        tracing::info!(
+            "super_troop: {} at ({},{}) conf={:.3} | bar1_3x3({},{})=true ({}) -> skip opening window",
+            best_name,
+            cx,
+            cy,
+            m.confidence,
+            cx + SUPER_TROOP_BAR1_DX,
+            cy + SUPER_TROOP_BAR1_DY,
+            fmt_rgb_hex(bar1_rgb)
+        );
+        return Ok(OpenBarrelOutcome::AlreadyBoostedByBar {
+            template: best_name.to_string(),
+            barrel_pos: (cx, cy),
+            conf: m.confidence,
+            bar1_rgb,
+        });
+    }
     check_control().await?;
     tracing::info!(
         "super_troop: tap {} at ({},{}) conf={:.3} | bar1_3x3({},{})={} ({})",
@@ -1443,6 +1467,18 @@ pub async fn ensure_super_troop_boosted_for_bot(bot: &mut Bot) -> Result<()> {
 
     match open_super_troop_window(bot, false).await? {
         OpenBarrelOutcome::AlreadyOpen => {}
+        OpenBarrelOutcome::AlreadyBoostedByBar { template, barrel_pos, conf, bar1_rgb } => {
+            tracing::info!(
+                "super_troop: slot={} already has active boost bar on {} ({},{}) conf={:.3} rgb={} -> skip boost",
+                slot,
+                template,
+                barrel_pos.0,
+                barrel_pos.1,
+                conf,
+                fmt_rgb_hex(bar1_rgb)
+            );
+            return Ok(());
+        }
         OpenBarrelOutcome::Opened { template, barrel_pos, conf, waited_ms, .. } => {
             tracing::info!(
                 "super_troop: opened window via {} ({},{}) conf={:.3} in {}ms",

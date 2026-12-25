@@ -3865,76 +3865,47 @@ impl ConfigApp {
                             RichText::new(xbemod_common::tr("village.boost_super_troop_label"))
                                 .color(TEXT_SECONDARY),
                         );
-                        let max_slots = xbemod_core::village::super_troop::SUPER_TROOP_MAX_SLOTS;
-                        if s.config.village.boost_super_troop_list.len() > max_slots {
-                            s.config.village.boost_super_troop_list.truncate(max_slots);
+                        if s.config.village.boost_super_troop_list.len() > 1 {
+                            s.config.village.boost_super_troop_list.truncate(1);
                         }
-                        let picker = s
-                            .list_drafts
-                            .entry("boost_super_troop_picker".to_string())
-                            .or_insert_with(|| "SneakyGoblin".to_string());
+                        let mut selected = s
+                            .config
+                            .village
+                            .boost_super_troop_list
+                            .first()
+                            .cloned()
+                            .unwrap_or_default();
+                        let display_txt = if selected.is_empty() {
+                            xbemod_common::tr("village.boost_super_troop_empty").to_string()
+                        } else {
+                            selected.clone()
+                        };
                         ui.horizontal_wrapped(|ui| {
                             egui::ComboBox::from_id_source("boost_super_troop_combo")
-                                .selected_text(picker.as_str())
+                                .selected_text(display_txt)
+                                .width(180.0)
                                 .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut selected,
+                                        String::new(),
+                                        xbemod_common::tr("village.boost_super_troop_empty"),
+                                    );
                                     for &name in xbemod_core::village::super_troop::SUPER_TROOP_NAMES {
-                                        ui.selectable_value(picker, name.to_string(), name);
+                                        ui.selectable_value(&mut selected, name.to_string(), name);
                                     }
                                 });
-                            let exists = s
-                                .config
-                                .village
-                                .boost_super_troop_list
-                                .iter()
-                                .any(|x| x.eq_ignore_ascii_case(picker));
-                            let full = s.config.village.boost_super_troop_list.len() >= max_slots;
-                            if ui
-                                .add_enabled(
-                                    !exists && !full,
-                                    egui::Button::new(format!(
-                                        "{}  {}",
-                                        icons::PLUS,
-                                        xbemod_common::tr("common.add")
-                                    )),
-                                )
-                                .clicked()
-                            {
-                                s.config.village.boost_super_troop_list.push(picker.clone());
-                            }
-                            if !s.config.village.boost_super_troop_list.is_empty()
+                            if !selected.is_empty()
                                 && ui
                                     .button(RichText::new(xbemod_common::tr("common.clear")).color(DANGER))
                                     .clicked()
                             {
-                                s.config.village.boost_super_troop_list.clear();
+                                selected.clear();
                             }
                         });
-                        if s.config.village.boost_super_troop_list.is_empty() {
-                            ui.label(
-                                RichText::new(xbemod_common::tr("village.boost_super_troop_empty"))
-                                    .small()
-                                    .color(TEXT_MUTED),
-                            );
+                        if selected.is_empty() {
+                            s.config.village.boost_super_troop_list.clear();
                         } else {
-                            let mut remove_idx: Option<usize> = None;
-                            for (i, name) in s.config.village.boost_super_troop_list.iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(format!("#{}  {}", i + 1, name)).color(TEXT_PRIMARY));
-                                    if ui.small_button("x").clicked() {
-                                        remove_idx = Some(i);
-                                    }
-                                });
-                            }
-                            if let Some(i) = remove_idx {
-                                s.config.village.boost_super_troop_list.remove(i);
-                            }
-                            if s.config.village.boost_super_troop_list.len() >= max_slots {
-                                ui.label(
-                                    RichText::new(xbemod_common::tr("village.boost_super_troop_max_hint"))
-                                        .small()
-                                        .color(TEXT_MUTED),
-                                );
-                            }
+                            s.config.village.boost_super_troop_list = vec![selected];
                         }
                     });
                     ui.add_space(10.0);

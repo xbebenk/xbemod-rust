@@ -1705,6 +1705,19 @@ pub async fn test_open_super_troop_barrel(bot: &mut crate::Bot) -> Result<String
         OpenBarrelOutcome::AlreadyOpen => Ok(
             "Open Barrel -> BoostSupertroopWindow is already open (no tap needed).".to_string(),
         ),
+        OpenBarrelOutcome::AlreadyBoostedByBar {
+            template,
+            barrel_pos,
+            conf,
+            bar1_rgb,
+        } => Ok(format!(
+            "Open Barrel -> ALREADY BOOSTED (bar1_3x3=true) tmpl={} barrel=({},{}) conf={:.3} rgb={}",
+            template,
+            barrel_pos.0,
+            barrel_pos.1,
+            conf,
+            fmt_rgb_hex(bar1_rgb)
+        )),
         OpenBarrelOutcome::Opened {
             template,
             barrel_pos,
