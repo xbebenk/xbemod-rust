@@ -155,12 +155,18 @@ async fn refresh_drawer_gold_elix(
     }
 }
 
+enum WallScrollSearch {
+    Found(WallRow),
+    NotFound { last_page_rows: Vec<WallRow> },
+}
+
 async fn find_wall_row_in_buildings_scroll(
     bot: &mut Bot,
     target_cost: u32,
-) -> Result<Option<WallRow>> {
+) -> Result<WallScrollSearch> {
     let mut same_cost = 0u32;
     let mut last_bottom: Option<(ResourceType, u64)> = None;
+    let mut last_page_rows: Vec<WallRow> = Vec::new();
 
     for scroll_idx in 1..=15 {
         crate::control::check_control_or(&bot.control).await?;
@@ -177,7 +183,7 @@ async fn find_wall_row_in_buildings_scroll(
         };
 
         let wall_costs_this_page: Vec<u32> = rows.iter().map(|w| w.cost).collect();
-        if let Some(hit) = rows.into_iter().find(|r| r.cost == target_cost) {
+        if let Some(hit) = rows.iter().find(|r| r.cost == target_cost).cloned() {
             tracing::info!(
                 "Wall Pass 2 [scroll {}/15]: target_cost={} KETEMU di y={} | walls_on_page={:?}",
                 scroll_idx,
@@ -185,8 +191,9 @@ async fn find_wall_row_in_buildings_scroll(
                 hit.click_y,
                 wall_costs_this_page
             );
-            return Ok(Some(hit));
+            return Ok(WallScrollSearch::Found(hit));
         }
+        last_page_rows = rows;
 
         if let Some((res, cost)) = bottom_cost {
             if let Some((last_res, last_c)) = last_bottom {
@@ -235,7 +242,7 @@ async fn find_wall_row_in_buildings_scroll(
         }
     }
 
-    Ok(None)
+    Ok(WallScrollSearch::NotFound { last_page_rows })
 }
 
 fn pick_action_bar_btn(
@@ -639,6 +646,7 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
     let mut total_upgraded: u64 = 0;
     let mut cost_idx = 0usize;
     let mut menu_open = true;
+    let mut pending_row: Option<(u32, WallRow)> = None;
 
     for _batch in 0..MAX_WALL_BATCHES_PER_RUN {
         crate::control::check_control_or(&bot.control).await?;
@@ -679,20 +687,63 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
             break;
         };
 
-        let Some(row) = find_wall_row_in_buildings_scroll(bot, target_cost).await? else {
+        let row = if let Some((_, pr)) = pending_row.take().filter(|(pc, _)| *pc == target_cost) {
             tracing::info!(
-                "Wall Pass 2: baris Wall cost={} tidak ditemukan lagi, lanjut tier berikutnya",
-                target_cost
+                "Wall Pass 2: langsung tap target_cost={} dari halaman terakhir (y={}) tanpa scroll ulang",
+                target_cost,
+                pr.click_y
             );
-            if let Some(ref mut c) = bot.main_wall_cache {
-                c.costs.retain(|&x| x != target_cost);
+            pr
+        } else {
+            match find_wall_row_in_buildings_scroll(bot, target_cost).await? {
+                WallScrollSearch::Found(r) => r,
+                WallScrollSearch::NotFound { last_page_rows } => {
+                    tracing::info!(
+                        "Wall Pass 2: baris Wall cost={} tidak ditemukan lagi, lanjut tier berikutnya",
+                        target_cost
+                    );
+                    if let Some(ref mut c) = bot.main_wall_cache {
+                        c.costs.retain(|&x| x != target_cost);
+                    }
+                    cost_idx += 1;
+                    refresh_drawer_gold_elix(bot, has_dark_hint, &mut gold, &mut elixir).await;
+                    while cost_idx < discovered_costs.len() {
+                        let c = discovered_costs[cost_idx];
+                        let e_ok = allow_elix && !elix_unsupported_costs.contains(&c);
+                        if plan_wall_batch(
+                            c,
+                            gold,
+                            elixir,
+                            wall_cfg,
+                            allow_gold,
+                            e_ok,
+                            MAX_WALLS_PER_BATCH,
+                        )
+                        .is_some()
+                        {
+                            break;
+                        }
+                        cost_idx += 1;
+                    }
+                    if cost_idx < discovered_costs.len() {
+                        let next_cost = discovered_costs[cost_idx];
+                        if let Some(next_row) =
+                            last_page_rows.into_iter().find(|r| r.cost == next_cost)
+                        {
+                            tracing::info!(
+                                "Wall Pass 2: tier berikutnya cost={} sudah terlihat di halaman terakhir (y={}) -> skip reset tab Lab->Buildings",
+                                next_cost,
+                                next_row.click_y
+                            );
+                            pending_row = Some((next_cost, next_row));
+                        } else {
+                            let _ = reset_buildings_scroll_to_top(bot).await?;
+                            refresh_drawer_gold_elix(bot, has_dark_hint, &mut gold, &mut elixir).await;
+                        }
+                    }
+                    continue;
+                }
             }
-            cost_idx += 1;
-            if cost_idx < discovered_costs.len() {
-                let _ = reset_buildings_scroll_to_top(bot).await?;
-                refresh_drawer_gold_elix(bot, has_dark_hint, &mut gold, &mut elixir).await;
-            }
-            continue;
         };
 
         // Klik baris Wall -> Builder Menu menutup dan Wall tersorot di map
@@ -970,6 +1021,7 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
             break;
         }
 
+        let was_menu_open = menu_open;
         if !menu_open {
             if !open_main_builder(
                 &*bot.emulator,
@@ -984,6 +1036,47 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
                 break;
             }
             menu_open = true;
+        }
+        refresh_drawer_gold_elix(bot, has_dark_hint, &mut gold, &mut elixir).await;
+        if was_menu_open {
+            if let Some(next_cost) = discovered_costs[cost_idx..].iter().copied().find(|&c| {
+                let e_ok = allow_elix && !elix_unsupported_costs.contains(&c);
+                plan_wall_batch(
+                    c,
+                    gold,
+                    elixir,
+                    wall_cfg,
+                    allow_gold,
+                    e_ok,
+                    MAX_WALLS_PER_BATCH,
+                )
+                .is_some()
+            }) {
+                if let Ok(cur_screen) =
+                    grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await
+                {
+                    let rows = {
+                        let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+                        scan_wall_rows(
+                            &cur_screen,
+                            &bot.auto_upgrade_roi,
+                            &mut ocr,
+                            &bot.auto_upgrade_assets,
+                        )
+                        .map(|(r, _)| r)
+                        .unwrap_or_default()
+                    };
+                    if let Some(hit) = rows.into_iter().find(|r| r.cost == next_cost) {
+                        tracing::info!(
+                            "Wall Pass 2: target_cost={} masih terlihat di layar saat ini (y={}) -> skip reset tab Lab->Buildings",
+                            next_cost,
+                            hit.click_y
+                        );
+                        pending_row = Some((next_cost, hit));
+                        continue;
+                    }
+                }
+            }
         }
         if !reset_buildings_scroll_to_top(bot).await? {
             tracing::warn!("Wall Upgrade: gagal reset scroll Builder Menu untuk batch berikutnya");

@@ -327,14 +327,20 @@ async fn reset_bb_buildings_scroll_to_top(
     switch_bb_tab(bot, assets, roi, UpgradeTab::Buildings).await
 }
 
+enum BbWallScrollSearch {
+    Found(WallRow),
+    NotFound { last_page_rows: Vec<WallRow> },
+}
+
 async fn find_bb_wall_row_in_scroll(
     bot: &mut Bot,
     assets: &AutoUpgradeAssets,
     roi: &AutoUpgradeRoiConfig,
     target_cost: u32,
-) -> Result<Option<WallRow>> {
+) -> Result<BbWallScrollSearch> {
     let mut same_cost = 0u32;
     let mut last_bottom: Option<(ResourceType, u64)> = None;
+    let mut last_page_rows: Vec<WallRow> = Vec::new();
 
     for scroll_idx in 1..=MAX_BB_WALL_SCROLLS {
         crate::control::check_control_or(&bot.control).await?;
@@ -346,7 +352,7 @@ async fn find_bb_wall_row_in_scroll(
         };
 
         let wall_costs_this_page: Vec<u32> = rows.iter().map(|w| w.cost).collect();
-        if let Some(hit) = rows.into_iter().find(|r| r.cost == target_cost) {
+        if let Some(hit) = rows.iter().find(|r| r.cost == target_cost).cloned() {
             tracing::info!(
                 "BB Wall Pass 2 [scroll {}/{}]: target_cost={} KETEMU di y={} | walls_on_page={:?}",
                 scroll_idx,
@@ -355,8 +361,9 @@ async fn find_bb_wall_row_in_scroll(
                 hit.click_y,
                 wall_costs_this_page
             );
-            return Ok(Some(hit));
+            return Ok(BbWallScrollSearch::Found(hit));
         }
+        last_page_rows = rows;
 
         if let Some((res, cost)) = bottom_cost {
             if let Some((last_res, last_c)) = last_bottom {
@@ -388,7 +395,7 @@ async fn find_bb_wall_row_in_scroll(
         }
     }
 
-    Ok(None)
+    Ok(BbWallScrollSearch::NotFound { last_page_rows })
 }
 
 /// Jalankan fase khusus Upgrade Wall di Builder Base lewat Builder Menu.
@@ -670,6 +677,7 @@ pub async fn run_bb_wall_upgrade(
     let mut total_upgraded: u64 = 0;
     let mut cost_idx = 0usize;
     let mut menu_open = true;
+    let mut pending_row: Option<(u32, WallRow)> = None;
 
     for _batch in 0..MAX_BB_WALL_BATCHES_PER_RUN {
         crate::control::check_control_or(&bot.control).await?;
@@ -708,20 +716,62 @@ pub async fn run_bb_wall_upgrade(
             break;
         };
 
-        let Some(row) = find_bb_wall_row_in_scroll(bot, &assets, &roi, target_cost).await? else {
+        let row = if let Some((_, pr)) = pending_row.take().filter(|(pc, _)| *pc == target_cost) {
             tracing::info!(
-                "BB Wall Pass 2: baris Wall cost={} tidak ditemukan lagi, lanjut tier berikutnya",
-                target_cost
+                "BB Wall Pass 2: langsung tap target_cost={} dari halaman terakhir (y={}) tanpa scroll ulang",
+                target_cost,
+                pr.click_y
             );
-            if let Some(ref mut c) = bot.bb_wall_cache {
-                c.costs.retain(|&x| x != target_cost);
+            pr
+        } else {
+            match find_bb_wall_row_in_scroll(bot, &assets, &roi, target_cost).await? {
+                BbWallScrollSearch::Found(r) => r,
+                BbWallScrollSearch::NotFound { last_page_rows } => {
+                    tracing::info!(
+                        "BB Wall Pass 2: baris Wall cost={} tidak ditemukan lagi, lanjut tier berikutnya",
+                        target_cost
+                    );
+                    if let Some(ref mut c) = bot.bb_wall_cache {
+                        c.costs.retain(|&x| x != target_cost);
+                    }
+                    cost_idx += 1;
+                    refresh_bb_drawer_resources(bot, &roi, &mut gold, &mut elixir, false).await;
+                    while cost_idx < discovered_costs.len() {
+                        let c = discovered_costs[cost_idx];
+                        if plan_bb_wall_batch(
+                            c,
+                            gold,
+                            elixir,
+                            &wall_cfg,
+                            allow_gold,
+                            allow_elix,
+                            &elix_unsupported_costs,
+                        )
+                        .is_some()
+                        {
+                            break;
+                        }
+                        cost_idx += 1;
+                    }
+                    if cost_idx < discovered_costs.len() {
+                        let next_cost = discovered_costs[cost_idx];
+                        if let Some(next_row) =
+                            last_page_rows.into_iter().find(|r| r.cost == next_cost)
+                        {
+                            tracing::info!(
+                                "BB Wall Pass 2: tier berikutnya cost={} sudah terlihat di halaman terakhir (y={}) -> skip reset tab Lab->Buildings",
+                                next_cost,
+                                next_row.click_y
+                            );
+                            pending_row = Some((next_cost, next_row));
+                        } else {
+                            let _ = reset_bb_buildings_scroll_to_top(bot, &assets, &roi).await?;
+                            refresh_bb_drawer_resources(bot, &roi, &mut gold, &mut elixir, false).await;
+                        }
+                    }
+                    continue;
+                }
             }
-            cost_idx += 1;
-            if cost_idx < discovered_costs.len() {
-                let _ = reset_bb_buildings_scroll_to_top(bot, &assets, &roi).await?;
-                refresh_bb_drawer_resources(bot, &roi, &mut gold, &mut elixir, false).await;
-            }
-            continue;
         };
 
         tracing::info!(
@@ -1099,11 +1149,49 @@ pub async fn run_bb_wall_upgrade(
             break;
         }
 
-        if !open_bb_builder_menu(bot, bb_roi).await? {
-            tracing::warn!("BB Wall Upgrade: gagal buka ulang Builder Menu untuk batch berikutnya");
-            break;
+        let was_menu_open = menu_open;
+        if !menu_open {
+            if !open_bb_builder_menu(bot, bb_roi).await? {
+                tracing::warn!("BB Wall Upgrade: gagal buka ulang Builder Menu untuk batch berikutnya");
+                break;
+            }
+            menu_open = true;
         }
-        menu_open = true;
+        refresh_bb_drawer_resources(bot, &roi, &mut gold, &mut elixir, false).await;
+        if was_menu_open {
+            if let Some(next_cost) = discovered_costs[cost_idx..].iter().copied().find(|&c| {
+                plan_bb_wall_batch(
+                    c,
+                    gold,
+                    elixir,
+                    &wall_cfg,
+                    allow_gold,
+                    allow_elix,
+                    &elix_unsupported_costs,
+                )
+                .is_some()
+            }) {
+                if let Ok(cur_screen) =
+                    grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await
+                {
+                    let rows = {
+                        let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
+                        scan_wall_rows(&cur_screen, &roi, &mut ocr, &assets)
+                            .map(|(r, _)| r)
+                            .unwrap_or_default()
+                    };
+                    if let Some(hit) = rows.into_iter().find(|r| r.cost == next_cost) {
+                        tracing::info!(
+                            "BB Wall Pass 2: target_cost={} masih terlihat di layar saat ini (y={}) -> skip reset tab Lab->Buildings",
+                            next_cost,
+                            hit.click_y
+                        );
+                        pending_row = Some((next_cost, hit));
+                        continue;
+                    }
+                }
+            }
+        }
         if !reset_bb_buildings_scroll_to_top(bot, &assets, &roi).await? {
             tracing::warn!("BB Wall Upgrade: gagal reset scroll Builder Menu untuk batch berikutnya");
             break;
