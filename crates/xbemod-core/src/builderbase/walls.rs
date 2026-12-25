@@ -13,16 +13,14 @@ use crate::auto_upgrade::assets::AutoUpgradeAssets;
 use crate::auto_upgrade::models::{ResourceType, UpgradeTab};
 use crate::auto_upgrade::roi::AutoUpgradeRoiConfig;
 use crate::auto_upgrade::vision::{read_drawer_resources, scan_wall_rows, WallRow};
-use crate::auto_upgrade::walls::{
-    pick_rightmost_add_wall_btn, plan_wall_batch, WallBatchPlan, WallCostCache,
-};
+use crate::auto_upgrade::walls::{plan_wall_batch, WallBatchPlan, WallCostCache};
 use crate::bot::Bot;
 use crate::builderbase::roi::{asset_paths, BuilderBaseRoiConfig};
 use crate::builderbase::upgrade::{
     load_bb_upgrade_assets, open_bb_builder_menu, read_bb_report_from_image, switch_bb_tab,
 };
 use crate::helpers::click::{click_away, tap, tap_rect_random, wait_ms};
-use crate::helpers::image_search::{match_in_rect, rect_bounds};
+use crate::helpers::image_search::{match_all_in_rect, match_in_rect, rect_bounds};
 use crate::helpers::pixels::grab_screen;
 use crate::screen::{detect_screen, dismiss_screen_step_with_image, ScreenStep};
 use anyhow::Result;
@@ -36,6 +34,7 @@ const MAX_BB_WALL_SCROLLS: usize = 8;
 const MAX_BB_WALL_BATCHES_PER_RUN: u32 = 25;
 const MAX_BB_WALLS_PER_BATCH: u64 = 25;
 const WALL_BTN_MIN_CONF: f32 = 0.80;
+const WALL_ADD_10_EXCLUDE_CONF: f32 = 0.78;
 const CONFIRM_BTN_MIN_CONF: f32 = 0.78;
 /// Di Builder Base, Wall level 1-6 (150k, 240k, dst.) hanya bisa di-upgrade pakai Builder Gold.
 /// Builder Elixir baru terbuka mulai Wall level 7 (>= 400_000).
@@ -45,7 +44,8 @@ struct BbWallAssets {
     up_gold: Option<Template>,
     up_elix: Option<Template>,
     upgrade_more: Option<Template>,
-    add_wall: Option<Template>,
+    add_wall_1: Option<Template>,
+    add_wall_10: Option<Template>,
     confirm_gold: Option<Template>,
     confirm_elix: Option<Template>,
 }
@@ -63,10 +63,96 @@ fn load_bb_wall_assets() -> BbWallAssets {
         up_gold: load_opt_template(asset_paths::WALL_UP_GOLD),
         up_elix: load_opt_template(asset_paths::WALL_UP_ELIX),
         upgrade_more: load_opt_template(asset_paths::WALL_UPGRADE_MORE),
-        add_wall: load_opt_template(asset_paths::WALL_ADD_WALL),
+        add_wall_1: load_opt_template(asset_paths::WALL_ADD_WALL_1),
+        add_wall_10: load_opt_template(asset_paths::WALL_ADD_WALL_10),
         confirm_gold: load_opt_template(asset_paths::UPGRADE_BUTTON_GOLD),
         confirm_elix: load_opt_template(asset_paths::UPGRADE_BUTTON_ELIX),
     }
+}
+
+fn pick_bb_add_wall_1_btn(
+    screen: &xbemod_vision::Image,
+    add_1_tpl: &Template,
+    add_10_tpl: Option<&Template>,
+    action_bar_roi: (i32, i32, u32, u32),
+    min_conf: f32,
+    step_idx: u64,
+    total_steps: u64,
+) -> Option<Match> {
+    let bounds = rect_bounds(action_bar_roi);
+    let hits_1 = match_all_in_rect(screen, add_1_tpl, bounds, min_conf);
+    if hits_1.is_empty() {
+        tracing::info!(
+            "BB Wall add_wall_1 [{}/{}]: tidak ditemukan di {:?} (min_conf={:.2})",
+            step_idx,
+            total_steps,
+            action_bar_roi,
+            min_conf
+        );
+        return None;
+    }
+
+    let hits_10 = add_10_tpl
+        .map(|t10| match_all_in_rect(screen, t10, bounds, WALL_ADD_10_EXCLUDE_CONF))
+        .unwrap_or_default();
+
+    let mut valid: Vec<Match> = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
+    for m in hits_1 {
+        let m_cx = m.x as i32 + m.w as i32 / 2;
+        let m_cy = m.y as i32 + m.h as i32 / 2;
+        let near_10 = hits_10.iter().find(|m10| {
+            let cx10 = m10.x as i32 + m10.w as i32 / 2;
+            let cy10 = m10.y as i32 + m10.h as i32 / 2;
+            (m_cy - cy10).abs() <= 14 && (m_cx - cx10).abs() <= 24
+        });
+        if let Some(m10) = near_10 {
+            excluded.push(format!(
+                "({},{})@{:.2}~+10({},{})@{:.2}",
+                m.x, m.y, m.confidence, m10.x, m10.y, m10.confidence
+            ));
+        } else {
+            valid.push(m);
+        }
+    }
+
+    if valid.is_empty() {
+        tracing::info!(
+            "BB Wall add_wall_1 [{}/{}]: semua kandidat tersaring +10 {:?}, skip aman",
+            step_idx,
+            total_steps,
+            excluded
+        );
+        return None;
+    }
+
+    // Urutkan bottom-then-rightmost: jika beda baris (> 20px) pilih paling bawah; jika sejajar pilih paling kanan.
+    valid.sort_by(|a, b| {
+        if (a.y as i32 - b.y as i32).abs() > 20 {
+            a.y.cmp(&b.y)
+        } else {
+            a.x.cmp(&b.x)
+        }
+        .then_with(|| a.confidence.total_cmp(&b.confidence))
+    });
+    let valid_dbg: Vec<String> = valid
+        .iter()
+        .map(|m| format!("({},{},{}x{})@{:.2}", m.x, m.y, m.w, m.h, m.confidence))
+        .collect();
+    let chosen = valid.pop()?;
+    tracing::info!(
+        "BB Wall add_wall_1 [{}/{}]: valid={:?} excluded_10={:?} -> pilih ({},{},{}x{}) conf={:.2}",
+        step_idx,
+        total_steps,
+        valid_dbg,
+        excluded,
+        chosen.x,
+        chosen.y,
+        chosen.w,
+        chosen.h,
+        chosen.confidence
+    );
+    Some(chosen)
 }
 
 fn plan_bb_wall_batch(
@@ -161,7 +247,7 @@ fn pick_bb_confirm_btn(
 async fn wait_bb_upgrade_window(
     bot: &mut Bot,
     timeout: Duration,
-) -> Result<Option<xbemod_vision::Image>> {
+) -> Result<(Option<xbemod_vision::Image>, ScreenStep)> {
     let analyzer = ColorAnalyzer::new();
     let deadline = Instant::now() + timeout;
     loop {
@@ -170,7 +256,7 @@ async fn wait_bb_upgrade_window(
         let step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
         if step == ScreenStep::UpgradeWindow {
             tracing::info!("BB Wall wait_bb_upgrade_window: matched ScreenStep::UpgradeWindow");
-            return Ok(Some(screen));
+            return Ok((Some(screen), step));
         }
         if Instant::now() >= deadline {
             let dbg_dir = xbemod_common::logs_path("builderbase_crops");
@@ -182,7 +268,7 @@ async fn wait_bb_upgrade_window(
                 step,
                 saved
             );
-            return Ok(None);
+            return Ok((None, step));
         }
         wait_ms(200).await;
     }
@@ -700,7 +786,13 @@ pub async fn run_bb_wall_upgrade(
                 target_cost,
                 roi.wall_action_bar_roi
             );
-            let _ = click_away(&*bot.emulator).await;
+            let analyzer = ColorAnalyzer::new();
+            let cur_step = detect_screen(&analyzer, &map_screen, &bot.screen_cfg);
+            if cur_step == ScreenStep::BuilderMenu {
+                menu_open = true;
+            } else if cur_step != ScreenStep::MainScreen {
+                let _ = click_away(&*bot.emulator).await;
+            }
             break;
         }
 
@@ -722,7 +814,7 @@ pub async fn run_bb_wall_upgrade(
                     wait_ms(450).await;
                     used_upgrade_more = true;
 
-                    if let Some(add_tpl) = &wall_assets.add_wall {
+                    if let Some(add_tpl) = &wall_assets.add_wall_1 {
                         let total_steps = desired_count.saturating_sub(1);
                         for step_idx in 1..desired_count {
                             crate::control::check_control_or(&bot.control).await?;
@@ -732,12 +824,12 @@ pub async fn run_bb_wall_upgrade(
                                 &bot.screenshot_path,
                             )
                             .await?;
-                            if let Some(am) = pick_rightmost_add_wall_btn(
+                            if let Some(am) = pick_bb_add_wall_1_btn(
                                 &add_screen,
                                 add_tpl,
+                                wall_assets.add_wall_10.as_ref(),
                                 roi.wall_action_bar_roi,
                                 WALL_BTN_MIN_CONF,
-                                "BB Wall",
                                 step_idx,
                                 total_steps,
                             ) {
@@ -774,7 +866,13 @@ pub async fn run_bb_wall_upgrade(
                 chosen_res,
                 up_roi
             );
-            let _ = click_away(&*bot.emulator).await;
+            let analyzer = ColorAnalyzer::new();
+            let cur_step = detect_screen(&analyzer, &pre_up_screen, &bot.screen_cfg);
+            if cur_step == ScreenStep::BuilderMenu {
+                menu_open = true;
+            } else if cur_step != ScreenStep::MainScreen {
+                let _ = click_away(&*bot.emulator).await;
+            }
             break;
         };
         {
@@ -801,7 +899,6 @@ pub async fn run_bb_wall_upgrade(
         wait_ms(550).await;
 
         let mut okay_clicked = false;
-        let mut confirmed = false;
 
         // Dialog multi-wall OK (opsional, reuse upgrade_wall_okay.png dari Main Village)
         if used_upgrade_more {
@@ -842,41 +939,95 @@ pub async fn run_bb_wall_upgrade(
             }
         }
 
-        // Konfirmasi BB Wall: tunggu UpgradeWindow (upgrade_window_bb), lalu cari upgrade_button di tengah
-        if let Some(confirm_screen) =
-            wait_bb_upgrade_window(bot, Duration::from_millis(1800)).await?
-        {
-            let matched_btn = pick_bb_confirm_btn(&confirm_screen, &wall_assets, bb_roi, chosen_res);
-            let click_rect = matched_btn
-                .as_ref()
-                .map(|m| (m.x.saturating_sub(150), m.y.saturating_sub(25), 95, 50));
-
-            {
-                let dbg_dir = xbemod_common::logs_path("builderbase_crops");
-                let _ = std::fs::create_dir_all(&dbg_dir);
-                let mut ov = confirm_screen.clone();
-                let sr = bb_roi.upgrade_button_search_rect;
-                crate::helpers::pixels::draw_rect(&mut ov, sr.0, sr.1, sr.2, sr.3, (0, 220, 255, 255), 2);
-                if let Some(ref m) = matched_btn {
-                    crate::helpers::pixels::draw_rect(&mut ov, m.x, m.y, m.w, m.h, (0, 255, 90, 255), 2);
-                }
-                if let Some(cr) = click_rect {
-                    crate::helpers::pixels::draw_rect(&mut ov, cr.0, cr.1, cr.2, cr.3, (255, 200, 0, 255), 2);
-                }
-                let _ = ov.save(dbg_dir.join("bb_wall_confirm_overlay.png"));
+        if okay_clicked {
+            // Multi-wall: tidak membuka UpgradeWindow kedua; setelah OK langsung kembali ke BuilderMenu / MainScreen.
+            let analyzer = ColorAnalyzer::new();
+            let post_ok = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let post_step = detect_screen(&analyzer, &post_ok, &bot.screen_cfg);
+            if post_step == ScreenStep::BuilderMenu {
+                menu_open = true;
+            } else if post_step == ScreenStep::MainScreen {
+                menu_open = false;
+            } else {
+                tracing::warn!(
+                    "BB Wall Upgrade: setelah klik OK dialog layar menjadi {:?} (bukan BuilderMenu/MainScreen), batal & tutup popup",
+                    post_step
+                );
+                let _ = click_away(&*bot.emulator).await;
+                wait_ms(400).await;
+                break;
             }
+        } else {
+            // Single-wall: tunggu UpgradeWindow (upgrade_window_bb), lalu klik tombol konfirmasi resource.
+            let (wait_img, wait_last_step) =
+                wait_bb_upgrade_window(bot, Duration::from_millis(1800)).await?;
+            if let Some(confirm_screen) = wait_img {
+                let matched_btn = pick_bb_confirm_btn(&confirm_screen, &wall_assets, bb_roi, chosen_res);
+                let click_rect = matched_btn
+                    .as_ref()
+                    .map(|m| (m.x.saturating_sub(150), m.y.saturating_sub(25), 95, 50));
 
-            if let (Some(cm), Some(cr)) = (matched_btn, click_rect) {
-                if is_test {
+                {
+                    let dbg_dir = xbemod_common::logs_path("builderbase_crops");
+                    let _ = std::fs::create_dir_all(&dbg_dir);
+                    let mut ov = confirm_screen.clone();
+                    let sr = bb_roi.upgrade_button_search_rect;
+                    crate::helpers::pixels::draw_rect(&mut ov, sr.0, sr.1, sr.2, sr.3, (0, 220, 255, 255), 2);
+                    if let Some(ref m) = matched_btn {
+                        crate::helpers::pixels::draw_rect(&mut ov, m.x, m.y, m.w, m.h, (0, 255, 90, 255), 2);
+                    }
+                    if let Some(cr) = click_rect {
+                        crate::helpers::pixels::draw_rect(&mut ov, cr.0, cr.1, cr.2, cr.3, (255, 200, 0, 255), 2);
+                    }
+                    let _ = ov.save(dbg_dir.join("bb_wall_confirm_overlay.png"));
+                }
+
+                if let (Some(cm), Some(cr)) = (matched_btn, click_rect) {
+                    if is_test {
+                        tracing::info!(
+                            "[BB TEST MODE] Wall confirm UpgradeWindow cocok untuk {}x Wall (cost={}, {:?}, btn=({},{}) conf={:.2} rect={:?}), dismiss",
+                            actual_count,
+                            target_cost,
+                            chosen_res,
+                            cm.x,
+                            cm.y,
+                            cm.confidence,
+                            cr
+                        );
+                        let _ = dismiss_screen_step_with_image(
+                            &*bot.emulator,
+                            ScreenStep::UpgradeWindow,
+                            Some(&confirm_screen),
+                            &bot.screen_cfg,
+                        )
+                        .await;
+                        wait_ms(400).await;
+                        let analyzer = ColorAnalyzer::new();
+                        if let Ok(s_after) = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await {
+                            menu_open = detect_screen(&analyzer, &s_after, &bot.screen_cfg) == ScreenStep::BuilderMenu;
+                        }
+                        break;
+                    }
                     tracing::info!(
-                        "[BB TEST MODE] Wall confirm UpgradeWindow cocok untuk {}x Wall (cost={}, {:?}, btn=({},{}) conf={:.2} rect={:?}), dismiss",
-                        actual_count,
-                        target_cost,
-                        chosen_res,
+                        "BB Wall confirm button ditemukan di ({},{},{}x{}) conf={:.2} -> tap safe rect {:?}",
                         cm.x,
                         cm.y,
+                        cm.w,
+                        cm.h,
                         cm.confidence,
                         cr
+                    );
+                    tap_rect_random(&*bot.emulator, cr).await?;
+                    wait_ms(550).await;
+                    let analyzer = ColorAnalyzer::new();
+                    if let Ok(s_after) = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await {
+                        menu_open = detect_screen(&analyzer, &s_after, &bot.screen_cfg) == ScreenStep::BuilderMenu;
+                    }
+                } else {
+                    tracing::warn!(
+                        "BB Wall Upgrade: UpgradeWindow terbuka tapi upgrade_button {:?} tidak ditemukan di {:?}, dismiss",
+                        chosen_res,
+                        bb_roi.upgrade_button_search_rect
                     );
                     let _ = dismiss_screen_step_with_image(
                         &*bot.emulator,
@@ -886,48 +1037,28 @@ pub async fn run_bb_wall_upgrade(
                     )
                     .await;
                     wait_ms(400).await;
+                    let analyzer = ColorAnalyzer::new();
+                    if let Ok(s_after) = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await {
+                        menu_open = detect_screen(&analyzer, &s_after, &bot.screen_cfg) == ScreenStep::BuilderMenu;
+                    }
                     break;
                 }
-                tracing::info!(
-                    "BB Wall confirm button ditemukan di ({},{},{}x{}) conf={:.2} -> tap safe rect {:?}",
-                    cm.x,
-                    cm.y,
-                    cm.w,
-                    cm.h,
-                    cm.confidence,
-                    cr
-                );
-                tap_rect_random(&*bot.emulator, cr).await?;
-                wait_ms(550).await;
-                confirmed = true;
             } else {
                 tracing::warn!(
-                    "BB Wall Upgrade: UpgradeWindow terbuka tapi upgrade_button {:?} tidak ditemukan di {:?}, dismiss",
+                    "BB Wall Upgrade: UpgradeWindow tidak muncul untuk {:?} (last_step={:?}), batal",
                     chosen_res,
-                    bb_roi.upgrade_button_search_rect
+                    wait_last_step
                 );
-                let _ = dismiss_screen_step_with_image(
-                    &*bot.emulator,
-                    ScreenStep::UpgradeWindow,
-                    Some(&confirm_screen),
-                    &bot.screen_cfg,
-                )
-                .await;
-                wait_ms(400).await;
+                if wait_last_step == ScreenStep::BuilderMenu {
+                    menu_open = true;
+                } else if wait_last_step != ScreenStep::MainScreen {
+                    let _ = click_away(&*bot.emulator).await;
+                }
                 break;
             }
-        } else if okay_clicked {
-            confirmed = true;
         }
 
-        if !confirmed {
-            tracing::warn!(
-                "BB Wall Upgrade: UpgradeWindow / OK dialog tidak muncul untuk {:?}, batal",
-                chosen_res
-            );
-            let _ = click_away(&*bot.emulator).await;
-            break;
-        }
+
 
         let spent = actual_count.saturating_mul(target_cost as u64);
         match chosen_res {
@@ -1068,5 +1199,46 @@ mod tests {
         };
         assert!(!bb_cache_allows_upgrade(&low_only, 69_213, 2_900_000, &cfg, true, true));
         assert!(bb_cache_allows_upgrade(&low_only, 210_000, 2_900_000, &cfg, true, true));
+    }
+
+    #[test]
+    fn bb_add_wall_1_excludes_plus10_regardless_of_row_or_column() {
+        use xbemod_vision::ImageBuf;
+
+        let mut screen = ImageBuf::from_pixel(520, 220, image::Rgba([30, 35, 45, 255]));
+        let mut tpl_1_img = ImageBuf::new(24, 12);
+        let mut tpl_10_img = ImageBuf::new(30, 12);
+        for y in 0..12u32 {
+            for x in 0..24u32 {
+                let px = image::Rgba([((x * 11 + y * 7) % 256) as u8, 220, 70, 255]);
+                tpl_1_img.put_pixel(x, y, px);
+                // Put +1 pattern on bottom-left (275, 160) AND upper-right (383, 60, simulating +1 prefix inside +10)
+                screen.put_pixel(275 + x, 160 + y, px);
+                screen.put_pixel(383 + x, 60 + y, px);
+            }
+            for x in 0..30u32 {
+                let px10 = if x < 24 {
+                    *tpl_1_img.get_pixel(x, y)
+                } else {
+                    image::Rgba([255, ((x * 17 + y) % 256) as u8, 40, 255])
+                };
+                tpl_10_img.put_pixel(x, y, px10);
+                // Put full +10 pattern at (383, 60)
+                screen.put_pixel(383 + x, 60 + y, px10);
+            }
+        }
+        let tpl_1 = Template::from_image(tpl_1_img).with_scales(vec![1.0]);
+        let tpl_10 = Template::from_image(tpl_10_img).with_scales(vec![1.0]);
+        let picked = pick_bb_add_wall_1_btn(
+            &screen,
+            &tpl_1,
+            Some(&tpl_10),
+            (100, 20, 380, 180),
+            0.80,
+            1,
+            5,
+        )
+        .expect("should pick +1 and exclude +10");
+        assert_eq!((picked.x, picked.y), (275, 160));
     }
 }

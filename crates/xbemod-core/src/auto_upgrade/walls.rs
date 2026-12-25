@@ -24,14 +24,17 @@ use crate::bot::Bot;
 use crate::helpers::click::{click_away, tap, tap_rect_random, wait_ms};
 use crate::helpers::image_search::{match_all_in_rect, match_in_rect, rect_bounds};
 use crate::helpers::pixels::grab_screen;
+use crate::screen::{detect_screen, ScreenStep};
 use anyhow::Result;
 use std::collections::HashSet;
 use std::time::Duration;
 use xbemod_common::WallConfig;
+use xbemod_vision::ColorAnalyzer;
 
 const MAX_WALL_BATCHES_PER_RUN: u32 = 25;
 const MAX_WALLS_PER_BATCH: u64 = 25;
 const WALL_BTN_MIN_CONF: f32 = 0.80;
+const WALL_ADD_10_EXCLUDE_CONF: f32 = 0.78;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WallBatchPlan {
@@ -265,19 +268,21 @@ fn pick_confirm_btn(
 
 /// Cari semua tombol `add_wall` (`+`) di `wall_action_bar_roi` lalu pilih kandidat paling kanan.
 /// Di CoC (Main & BB), bila `+10` dan `+1` sama-sama muncul, `+10` selalu di kiri dan `+1` di kanan.
-pub fn pick_rightmost_add_wall_btn(
+pub fn pick_add_wall_1_btn(
     screen: &xbemod_vision::Image,
-    add_tpl: &xbemod_vision::Template,
+    add_1_tpl: &xbemod_vision::Template,
+    add_10_tpl: Option<&xbemod_vision::Template>,
     action_bar_roi: (i32, i32, u32, u32),
     min_conf: f32,
     tag: &str,
     step_idx: u64,
     total_steps: u64,
 ) -> Option<xbemod_vision::Match> {
-    let mut hits = match_all_in_rect(screen, add_tpl, rect_bounds(action_bar_roi), min_conf);
-    if hits.is_empty() {
+    let bounds = rect_bounds(action_bar_roi);
+    let hits_1 = match_all_in_rect(screen, add_1_tpl, bounds, min_conf);
+    if hits_1.is_empty() {
         tracing::info!(
-            "{} add_wall [{}/{}]: tidak ditemukan di {:?} (min_conf={:.2})",
+            "{} add_wall_1 [{}/{}]: tidak ditemukan di {:?} (min_conf={:.2})",
             tag,
             step_idx,
             total_steps,
@@ -287,41 +292,67 @@ pub fn pick_rightmost_add_wall_btn(
         return None;
     }
 
-    hits.sort_by(|a, b| a.x.cmp(&b.x).then_with(|| a.confidence.total_cmp(&b.confidence)));
-    let candidates: Vec<String> = hits
+    let hits_10 = add_10_tpl
+        .map(|t10| match_all_in_rect(screen, t10, bounds, WALL_ADD_10_EXCLUDE_CONF))
+        .unwrap_or_default();
+
+    let mut valid: Vec<xbemod_vision::Match> = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
+    for m in hits_1 {
+        let m_cx = m.x as i32 + m.w as i32 / 2;
+        let m_cy = m.y as i32 + m.h as i32 / 2;
+        let near_10 = hits_10.iter().find(|m10| {
+            let cx10 = m10.x as i32 + m10.w as i32 / 2;
+            let cy10 = m10.y as i32 + m10.h as i32 / 2;
+            (m_cy - cy10).abs() <= 14 && (m_cx - cx10).abs() <= 24
+        });
+        if let Some(m10) = near_10 {
+            excluded.push(format!(
+                "({},{})@{:.2}~+10({},{})@{:.2}",
+                m.x, m.y, m.confidence, m10.x, m10.y, m10.confidence
+            ));
+        } else {
+            valid.push(m);
+        }
+    }
+
+    if valid.is_empty() {
+        tracing::info!(
+            "{} add_wall_1 [{}/{}]: semua kandidat tersaring +10 {:?}, skip aman",
+            tag,
+            step_idx,
+            total_steps,
+            excluded
+        );
+        return None;
+    }
+
+    valid.sort_by(|a, b| {
+        if (a.y as i32 - b.y as i32).abs() > 20 {
+            a.y.cmp(&b.y)
+        } else {
+            a.x.cmp(&b.x)
+        }
+        .then_with(|| a.confidence.total_cmp(&b.confidence))
+    });
+    let valid_dbg: Vec<String> = valid
         .iter()
         .map(|m| format!("({},{},{}x{})@{:.2}", m.x, m.y, m.w, m.h, m.confidence))
         .collect();
-    let chosen = hits.pop()?;
-
-    if candidates.len() > 1 {
-        tracing::info!(
-            "{} add_wall [{}/{}]: {} kandidat {:?} -> pilih paling kanan (+1) di ({},{},{}x{}) conf={:.2}",
-            tag,
-            step_idx,
-            total_steps,
-            candidates.len(),
-            candidates,
-            chosen.x,
-            chosen.y,
-            chosen.w,
-            chosen.h,
-            chosen.confidence
-        );
-    } else {
-        tracing::info!(
-            "{} add_wall [{}/{}]: 1 kandidat {} -> tap ({},{},{}x{}) conf={:.2}",
-            tag,
-            step_idx,
-            total_steps,
-            candidates[0],
-            chosen.x,
-            chosen.y,
-            chosen.w,
-            chosen.h,
-            chosen.confidence
-        );
-    }
+    let chosen = valid.pop()?;
+    tracing::info!(
+        "{} add_wall_1 [{}/{}]: valid={:?} excluded_10={:?} -> pilih ({},{},{}x{}) conf={:.2}",
+        tag,
+        step_idx,
+        total_steps,
+        valid_dbg,
+        excluded,
+        chosen.x,
+        chosen.y,
+        chosen.w,
+        chosen.h,
+        chosen.confidence
+    );
     Some(chosen)
 }
 
@@ -726,7 +757,13 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
                 chosen_res,
                 bot.auto_upgrade_roi.wall_action_bar_roi
             );
-            let _ = click_away(&*bot.emulator).await;
+            let analyzer = ColorAnalyzer::new();
+            let cur_step = detect_screen(&analyzer, &map_screen, &bot.screen_cfg);
+            if cur_step == ScreenStep::BuilderMenu {
+                menu_open = true;
+            } else if cur_step != ScreenStep::MainScreen {
+                let _ = click_away(&*bot.emulator).await;
+            }
             break;
         }
 
@@ -744,7 +781,7 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
                     wait_ms(450).await;
                     used_upgrade_more = true;
 
-                    if let Some(add_tpl) = &bot.auto_upgrade_assets.wall_add_wall {
+                    if let Some(add_tpl) = &bot.auto_upgrade_assets.wall_add_wall_1 {
                         let total_steps = desired_count.saturating_sub(1);
                         for step_idx in 1..desired_count {
                             crate::control::check_control_or(&bot.control).await?;
@@ -754,9 +791,10 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
                                 &bot.screenshot_path,
                             )
                             .await?;
-                            if let Some(am) = pick_rightmost_add_wall_btn(
+                            if let Some(am) = pick_add_wall_1_btn(
                                 &add_screen,
                                 add_tpl,
+                                bot.auto_upgrade_assets.wall_add_wall_10.as_ref(),
                                 bot.auto_upgrade_roi.wall_action_bar_roi,
                                 WALL_BTN_MIN_CONF,
                                 "Wall",
@@ -790,7 +828,13 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
             chosen_res,
         ) else {
             tracing::warn!("Wall Upgrade: tombol {:?} hilang sebelum klik upgrade", chosen_res);
-            let _ = click_away(&*bot.emulator).await;
+            let analyzer = ColorAnalyzer::new();
+            let cur_step = detect_screen(&analyzer, &pre_up_screen, &bot.screen_cfg);
+            if cur_step == ScreenStep::BuilderMenu {
+                menu_open = true;
+            } else if cur_step != ScreenStep::MainScreen {
+                let _ = click_away(&*bot.emulator).await;
+            }
             break;
         };
         tap_rect_random(&*bot.emulator, (up_btn.x, up_btn.y, up_btn.w, up_btn.h)).await?;
@@ -799,7 +843,6 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
         let mut confirm_screen =
             grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         let mut okay_clicked = false;
-        let mut confirmed = false;
 
         if used_upgrade_more {
             if let Some(ok_tpl) = &bot.auto_upgrade_assets.wall_okay {
@@ -828,7 +871,24 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
             }
         }
 
-        if let Some(cm) = pick_confirm_btn(
+        if okay_clicked {
+            // Multi-wall: tidak membuka UpgradeWindow kedua; setelah OK langsung kembali ke BuilderMenu / MainScreen.
+            let analyzer = ColorAnalyzer::new();
+            let post_step = detect_screen(&analyzer, &confirm_screen, &bot.screen_cfg);
+            if post_step == ScreenStep::BuilderMenu {
+                menu_open = true;
+            } else if post_step == ScreenStep::MainScreen {
+                menu_open = false;
+            } else {
+                tracing::warn!(
+                    "Wall Upgrade: setelah klik OK dialog layar menjadi {:?} (bukan BuilderMenu/MainScreen), batal & tutup popup",
+                    post_step
+                );
+                let _ = click_away(&*bot.emulator).await;
+                wait_ms(400).await;
+                break;
+            }
+        } else if let Some(cm) = pick_confirm_btn(
             &confirm_screen,
             &bot.auto_upgrade_assets,
             &bot.auto_upgrade_roi,
@@ -846,17 +906,22 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
             }
             tap_rect_random(&*bot.emulator, (cm.x, cm.y, cm.w, cm.h)).await?;
             wait_ms(500).await;
-            confirmed = true;
-        } else if okay_clicked {
-            confirmed = true;
-        }
-
-        if !confirmed {
+            let analyzer = ColorAnalyzer::new();
+            if let Ok(s_after) = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await {
+                menu_open = detect_screen(&analyzer, &s_after, &bot.screen_cfg) == ScreenStep::BuilderMenu;
+            }
+        } else {
             tracing::warn!(
                 "Wall Upgrade: popup konfirmasi (okay/confirm {:?}) tidak ditemukan, batal",
                 chosen_res
             );
-            let _ = click_away(&*bot.emulator).await;
+            let analyzer = ColorAnalyzer::new();
+            let cur_step = detect_screen(&analyzer, &confirm_screen, &bot.screen_cfg);
+            if cur_step == ScreenStep::BuilderMenu {
+                menu_open = true;
+            } else if cur_step != ScreenStep::MainScreen {
+                let _ = click_away(&*bot.emulator).await;
+            }
             break;
         }
 
@@ -885,7 +950,6 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
             elixir
         );
 
-        let _ = click_away(&*bot.emulator).await;
         wait_ms(300).await;
 
         // Cek apakah masih cukup untuk lanjut batch berikutnya
@@ -906,19 +970,21 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
             break;
         }
 
-        if !open_main_builder(
-            &*bot.emulator,
-            &mut *bot.capture,
-            &bot.screenshot_path,
-            &bot.auto_upgrade_roi,
-            &bot.screen_cfg,
-        )
-        .await?
-        {
-            tracing::warn!("Wall Upgrade: gagal buka ulang Builder Menu untuk batch berikutnya");
-            break;
+        if !menu_open {
+            if !open_main_builder(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.auto_upgrade_roi,
+                &bot.screen_cfg,
+            )
+            .await?
+            {
+                tracing::warn!("Wall Upgrade: gagal buka ulang Builder Menu untuk batch berikutnya");
+                break;
+            }
+            menu_open = true;
         }
-        menu_open = true;
         if !reset_buildings_scroll_to_top(bot).await? {
             tracing::warn!("Wall Upgrade: gagal reset scroll Builder Menu untuk batch berikutnya");
             break;
@@ -1006,41 +1072,53 @@ mod tests {
     }
 
     #[test]
-    fn pick_rightmost_add_wall_btn_selects_rightmost_when_two_buttons_present() {
+    fn pick_add_wall_1_excludes_plus10_even_with_higher_conf() {
         use xbemod_vision::{ImageBuf, Template};
 
-        let mut screen = ImageBuf::from_pixel(520, 120, image::Rgba([30, 35, 45, 255]));
-        let mut tmpl_img = ImageBuf::new(18, 18);
-        for y in 0..18u32 {
-            for x in 0..18u32 {
+        let mut screen = ImageBuf::from_pixel(520, 200, image::Rgba([30, 35, 45, 255]));
+        let mut tpl_1_img = ImageBuf::new(24, 12);
+        let mut tpl_10_img = ImageBuf::new(30, 12);
+        for y in 0..12u32 {
+            for x in 0..24u32 {
                 let r = ((x * 19 + y * 7) % 256) as u8;
                 let g = ((y * 23 + x * 5) % 256) as u8;
                 let b = (((x + y) * 13) % 256) as u8;
                 let px = image::Rgba([r, g, b, 255]);
-                tmpl_img.put_pixel(x, y, px);
-                // Tombol kiri (+10) di x=150: identik 100%
-                screen.put_pixel(150 + x, 40 + y, px);
-                // Tombol kanan (+1) di x=260: sedikit berbeda agar confidence lebih rendah dari +10
-                let px_right = if x == 0 && y == 0 {
+                tpl_1_img.put_pixel(x, y, px);
+                // Tombol +10 di kanan/atas (360, 40): prefix 24px identik 100%
+                screen.put_pixel(360 + x, 40 + y, px);
+                // Tombol +1 di (260, 140): sedikit berbeda 1px agar conf < +10 jika tidak di-exclude
+                let px_1 = if x == 0 && y == 0 {
                     image::Rgba([255 - r, g, b, 255])
                 } else {
                     px
                 };
-                screen.put_pixel(260 + x, 40 + y, px_right);
+                screen.put_pixel(260 + x, 140 + y, px_1);
+            }
+            for x in 0..30u32 {
+                let px10 = if x < 24 {
+                    *tpl_1_img.get_pixel(x, y)
+                } else {
+                    image::Rgba([250, ((x * 17 + y) % 256) as u8, 45, 255])
+                };
+                tpl_10_img.put_pixel(x, y, px10);
+                screen.put_pixel(360 + x, 40 + y, px10);
             }
         }
-        let tpl = Template::from_image(tmpl_img).with_scales(vec![1.0]);
-        let picked = pick_rightmost_add_wall_btn(
+        let tpl_1 = Template::from_image(tpl_1_img).with_scales(vec![1.0]);
+        let tpl_10 = Template::from_image(tpl_10_img).with_scales(vec![1.0]);
+        let picked = pick_add_wall_1_btn(
             &screen,
-            &tpl,
-            (100, 20, 300, 80),
+            &tpl_1,
+            Some(&tpl_10),
+            (100, 20, 360, 160),
             0.80,
             "Test",
             1,
             3,
         )
-        .expect("should pick rightmost button");
-        assert_eq!((picked.x, picked.y), (260, 40));
+        .expect("should pick +1 and exclude +10");
+        assert_eq!((picked.x, picked.y), (260, 140));
     }
 
     #[test]

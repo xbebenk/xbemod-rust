@@ -49,7 +49,8 @@ pub struct AutoUpgradeAssets {
     pub wall_up_gold: Option<Template>,
     pub wall_up_elix: Option<Template>,
     pub wall_upgrade_more: Option<Template>,
-    pub wall_add_wall: Option<Template>,
+    pub wall_add_wall_1: Option<Template>,
+    pub wall_add_wall_10: Option<Template>,
     pub wall_confirm_gold: Option<Template>,
     pub wall_confirm_elix: Option<Template>,
     pub wall_okay: Option<Template>,
@@ -158,7 +159,8 @@ impl AutoUpgradeAssets {
         assets.wall_up_gold = load_opt("walls/up_with_gold.png");
         assets.wall_up_elix = load_opt("walls/up_with_elix.png");
         assets.wall_upgrade_more = load_opt("walls/upgrade_more.png");
-        assets.wall_add_wall = load_opt("walls/add_wall.png");
+        assets.wall_add_wall_1 = load_opt("walls/add_wall_1.png");
+        assets.wall_add_wall_10 = load_opt("walls/add_wall_10.png");
         assets.wall_confirm_gold = load_opt("walls/confirm_gold.png");
         assets.wall_confirm_elix = load_opt("walls/confirm_elix.png");
         assets.wall_okay = load_opt("walls/upgrade_wall_okay.png");
