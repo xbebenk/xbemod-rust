@@ -1870,6 +1870,78 @@ pub async fn test_scan_super_troops(bot: &mut crate::Bot) -> Result<String> {
         )),
     }
 }
+
+/// Vision Tester: in open ArmyOverviewWindow, detect activate.png in (470,290,545,45), tap, wait 1s,
+/// verify pixel (820,180)==#EB1115, match potion/DE icon in (325,500,420,90), and tap payment ROI.
+pub async fn test_army_overview_super_troop(bot: &mut crate::Bot) -> Result<String> {
+    use crate::village::super_troop::{
+        fmt_rgb_hex, try_boost_super_troop_in_army_overview, ArmyOverviewBoostOutcome,
+    };
+    let priority = bot.config.village.effective_super_troop_priority();
+    match try_boost_super_troop_in_army_overview(bot, priority, true).await? {
+        ArmyOverviewBoostOutcome::ActivateButtonNotFound { best_conf } => Ok(format!(
+            "Army Overview Boost -> activate.png NOT FOUND in (470,290,545,45) best_conf={:?} | saved army_st_activate_overlay.png",
+            best_conf
+        )),
+        ArmyOverviewBoostOutcome::BoostWindowNotOpened {
+            activate_pos,
+            activate_conf,
+            actual_rgb,
+            expected_rgb,
+            max_diff,
+        } => Ok(format!(
+            "Army Overview Boost -> POPUP PIXEL MISMATCH after tap ({},{}) conf={:.3} | px(820,180)={} exp={} max_diff={:?} | saved army_st_activate_overlay.png, army_st_popup_raw.png",
+            activate_pos.0,
+            activate_pos.1,
+            activate_conf,
+            fmt_rgb_hex(actual_rgb),
+            fmt_rgb_hex(Some(expected_rgb)),
+            max_diff
+        )),
+        ArmyOverviewBoostOutcome::PaymentButtonNotFound {
+            activate_pos,
+            priority,
+            potion_conf,
+            de_conf,
+        } => Ok(format!(
+            "Army Overview Boost -> PAYMENT BUTTON NOT FOUND (activate=({},{}), priority={:?}, potion_conf={:?}, de_conf={:?}) | saved army_st_activate_overlay.png, army_st_popup_raw.png, army_st_pay_overlay.png",
+            activate_pos.0,
+            activate_pos.1,
+            priority,
+            potion_conf,
+            de_conf
+        )),
+        ArmyOverviewBoostOutcome::PaymentClicked {
+            activate_pos,
+            activate_conf,
+            check_rgb,
+            method,
+            priority,
+            potion_conf,
+            de_conf,
+            clicked_pos,
+            after_step,
+        } => Ok(format!(
+            "Army Overview Boost -> CLICKED {} at ({},{}) | activate=({},{}) conf={:.3} px(820,180)={} priority={:?} potion_conf={:?} de_conf={:?} after_step={:?} | saved army_st_activate_overlay.png, army_st_popup_raw.png, army_st_pay_overlay.png, army_st_after_pay.png",
+            method.as_str(),
+            clicked_pos.0,
+            clicked_pos.1,
+            activate_pos.0,
+            activate_pos.1,
+            activate_conf,
+            fmt_rgb_hex(Some(check_rgb)),
+            priority,
+            potion_conf,
+            de_conf,
+            after_step
+        )),
+        ArmyOverviewBoostOutcome::MissingTemplate(p) => Ok(format!(
+            "Army Overview Boost -> MISSING TEMPLATE {}",
+            p
+        )),
+    }
+}
+
 fn draw_rect_bounds(
     img: &mut xbemod_vision::Image,
     bounds: (i32, i32, i32, i32),

@@ -700,6 +700,48 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
                             continue;
                         }
                     }
+                    if bot.config.village.boost_super_troop {
+                        use crate::village::super_troop::{
+                            try_boost_super_troop_in_army_overview, ArmyOverviewBoostOutcome,
+                        };
+                        let prio = bot.config.village.effective_super_troop_priority();
+                        match try_boost_super_troop_in_army_overview(bot, prio, false).await {
+                            Ok(ArmyOverviewBoostOutcome::ActivateButtonNotFound { .. }) => {}
+                            Ok(ArmyOverviewBoostOutcome::PaymentClicked { method, after_step, .. }) => {
+                                tracing::info!(
+                                    "Search: ArmyOverview Super Troop boosted via {} (after_step={:?})",
+                                    method.as_str(),
+                                    after_step
+                                );
+                                if after_step != ScreenStep::ArmyOverviewWindow {
+                                    let back_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                                    let mut back_on_overview = false;
+                                    while tokio::time::Instant::now() < back_deadline {
+                                        let f2 = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                                        if detect_screen(&analyzer, &f2, &bot.screen_cfg) == ScreenStep::ArmyOverviewWindow {
+                                            back_on_overview = true;
+                                            break;
+                                        }
+                                        sleep_control(Duration::from_millis(200)).await?;
+                                    }
+                                    if !back_on_overview {
+                                        tracing::warn!("Search: belum kembali ke ArmyOverviewWindow setelah boost Super Troop; re-check loop.");
+                                        continue;
+                                    }
+                                }
+                            }
+                            Ok(ArmyOverviewBoostOutcome::MissingTemplate(p)) => {
+                                tracing::warn!("Search: ArmyOverview boost Super Troop missing template: {}", p);
+                            }
+                            Ok(other) => {
+                                tracing::warn!("Search: ArmyOverview boost Super Troop tidak selesai: {:?}", other);
+                                continue;
+                            }
+                            Err(e) => {
+                                tracing::warn!("Search: error saat cek boost Super Troop di ArmyOverview: {}", e);
+                            }
+                        }
+                    }
                     tracing::info!("Search: ArmyOverviewWindow -> tap Attack!");
                     tap_rect_random(&*bot.emulator, bot.attack_roi.army_overview_attack_btn).await?;
                     clicked_overview = true;

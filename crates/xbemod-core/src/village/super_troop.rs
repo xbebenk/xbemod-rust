@@ -1279,7 +1279,6 @@ pub async fn activate_super_troop_from_open_window(
             }
         }
         SuperTroopBoostPriority::DarkElixirFirst => (BoostMethod::DarkElixir, potion_avail),
-        SuperTroopBoostPriority::DarkElixirOnly => (BoostMethod::DarkElixir, false),
     };
 
     let (bx, by) = tap_rect_rand_inset(method.button_roi(), 12);
@@ -1557,10 +1556,331 @@ pub async fn ensure_super_troop_boosted_for_bot(bot: &mut Bot) -> Result<()> {
     Ok(())
 }
 
+/// ArmyOverview expired Super Troop `Activate` button template & ROI (`1080x760`).
+pub const ARMY_OVERVIEW_ACTIVATE_TEMPLATE: &str = "assets/templates/super_troop/activate.png";
+pub const ARMY_OVERVIEW_ACTIVATE_ROI_XYWH: (i32, i32, u32, u32) = (470, 290, 545, 45);
+pub const ARMY_OVERVIEW_ACTIVATE_MIN_CONF: f32 = 0.80;
+pub const ARMY_OVERVIEW_ACTIVATE_DIAG_CONF: f32 = 0.45;
+
+/// Boost popup window opened from ArmyOverview `Activate` button.
+pub const ARMY_OVERVIEW_BOOST_CHECK_PIXEL: (i32, i32) = (820, 180);
+pub const ARMY_OVERVIEW_BOOST_CHECK_RGB: [u8; 3] = [0xEB, 0x11, 0x15];
+pub const ARMY_OVERVIEW_BOOST_CHECK_TOLERANCE: u8 = 25;
+
+/// Payment template search ROI and tap ROIs inside the ArmyOverview boost popup.
+pub const ARMY_OVERVIEW_PAY_SEARCH_ROI_XYWH: (i32, i32, u32, u32) = (325, 500, 420, 90);
+pub const ARMY_OVERVIEW_POTION_TEMPLATE: &str = "assets/templates/super_troop/potion_activate_1.png";
+pub const ARMY_OVERVIEW_DE_TEMPLATE: &str = "assets/templates/super_troop/dark_elixir_activate_1.png";
+pub const ARMY_OVERVIEW_PAY_BTN_MIN_CONF: f32 = 0.78;
+pub const ARMY_OVERVIEW_PAY_BTN_DIAG_CONF: f32 = 0.40;
+pub const ARMY_OVERVIEW_POTION_CLICK_ROI_XYWH: (i32, i32, u32, u32) = (340, 505, 170, 65);
+pub const ARMY_OVERVIEW_DE_CLICK_ROI_XYWH: (i32, i32, u32, u32) = (565, 505, 170, 65);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArmyOverviewBoostOutcome {
+    ActivateButtonNotFound {
+        best_conf: Option<f32>,
+    },
+    BoostWindowNotOpened {
+        activate_pos: (i32, i32),
+        activate_conf: f32,
+        actual_rgb: Option<[u8; 3]>,
+        expected_rgb: [u8; 3],
+        max_diff: Option<u8>,
+    },
+    PaymentButtonNotFound {
+        activate_pos: (i32, i32),
+        priority: xbemod_common::config::SuperTroopBoostPriority,
+        potion_conf: Option<f32>,
+        de_conf: Option<f32>,
+    },
+    PaymentClicked {
+        activate_pos: (i32, i32),
+        activate_conf: f32,
+        check_rgb: [u8; 3],
+        method: BoostMethod,
+        priority: xbemod_common::config::SuperTroopBoostPriority,
+        potion_conf: Option<f32>,
+        de_conf: Option<f32>,
+        clicked_pos: (i32, i32),
+        after_step: ScreenStep,
+    },
+    MissingTemplate(String),
+}
+
+pub fn pick_army_overview_pay_method(
+    priority: xbemod_common::config::SuperTroopBoostPriority,
+    potion_ok: bool,
+    de_ok: bool,
+) -> Option<BoostMethod> {
+    use xbemod_common::config::SuperTroopBoostPriority;
+    match priority {
+        SuperTroopBoostPriority::PotionFirst => {
+            if potion_ok {
+                Some(BoostMethod::Potion)
+            } else if de_ok {
+                Some(BoostMethod::DarkElixir)
+            } else {
+                None
+            }
+        }
+        SuperTroopBoostPriority::DarkElixirFirst => {
+            if de_ok {
+                Some(BoostMethod::DarkElixir)
+            } else if potion_ok {
+                Some(BoostMethod::Potion)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn army_overview_click_roi(method: BoostMethod) -> (i32, i32, u32, u32) {
+    match method {
+        BoostMethod::Potion => ARMY_OVERVIEW_POTION_CLICK_ROI_XYWH,
+        BoostMethod::DarkElixir => ARMY_OVERVIEW_DE_CLICK_ROI_XYWH,
+    }
+}
+
+fn save_army_activate_overlay(
+    screen: &Image,
+    hit: Option<((i32, i32, u32, u32), f32, bool)>,
+) -> bool {
+    let mut ov = screen.clone();
+    let r = ARMY_OVERVIEW_ACTIVATE_ROI_XYWH;
+    draw_rect(&mut ov, r.0, r.1, r.2, r.3, (0, 220, 255, 255), 2);
+    if let Some(((mx, my, mw, mh), conf, ok)) = hit {
+        let col = if ok { (0, 255, 90, 255) } else { (255, 70, 70, 255) };
+        draw_rect(&mut ov, mx, my, mw, mh, col, 2);
+        draw_text_5x7(&mut ov, mx, (my - 10).max(2), &format!("act {:.2}", conf), 1, col);
+    } else {
+        draw_text_5x7(&mut ov, r.0, (r.1 - 10).max(2), "activate MISS", 1, (255, 70, 70, 255));
+    }
+    save_debug_png(&ov, "army_st_activate_overlay.png")
+}
+
+fn save_army_pay_overlay(
+    screen: &Image,
+    potion_hit: Option<((i32, i32, u32, u32), f32, bool)>,
+    de_hit: Option<((i32, i32, u32, u32), f32, bool)>,
+) -> bool {
+    let mut ov = screen.clone();
+    let rs = ARMY_OVERVIEW_PAY_SEARCH_ROI_XYWH;
+    let rp = ARMY_OVERVIEW_POTION_CLICK_ROI_XYWH;
+    let rd = ARMY_OVERVIEW_DE_CLICK_ROI_XYWH;
+    draw_rect(&mut ov, rs.0, rs.1, rs.2, rs.3, (0, 220, 255, 255), 2);
+    draw_rect(&mut ov, rp.0, rp.1, rp.2, rp.3, (70, 170, 255, 255), 1);
+    draw_rect(&mut ov, rd.0, rd.1, rd.2, rd.3, (220, 90, 255, 255), 1);
+    if let Some(((mx, my, mw, mh), conf, ok)) = potion_hit {
+        let col = if ok { (0, 255, 90, 255) } else { (255, 190, 40, 255) };
+        draw_rect(&mut ov, mx, my, mw, mh, col, 2);
+        draw_text_5x7(&mut ov, rp.0, (rp.1 - 10).max(2), &format!("POT {:.2}", conf), 1, col);
+    } else {
+        draw_text_5x7(&mut ov, rp.0, (rp.1 - 10).max(2), "POT MISS", 1, (255, 70, 70, 255));
+    }
+    if let Some(((mx, my, mw, mh), conf, ok)) = de_hit {
+        let col = if ok { (0, 255, 90, 255) } else { (255, 190, 40, 255) };
+        draw_rect(&mut ov, mx, my, mw, mh, col, 2);
+        draw_text_5x7(&mut ov, rd.0, (rd.1 - 10).max(2), &format!("DE {:.2}", conf), 1, col);
+    } else {
+        draw_text_5x7(&mut ov, rd.0, (rd.1 - 10).max(2), "DE MISS", 1, (255, 70, 70, 255));
+    }
+    save_debug_png(&ov, "army_st_pay_overlay.png")
+}
+
+/// Detect expired Super Troop `Activate` button in `ArmyOverviewWindow`, tap it, wait 1s,
+/// verify popup pixel `(820,180) == #EB1115`, scan `potion_activate_1.png` / `dark_elixir_activate_1.png`
+/// inside `(325,500,420,90)`, and tap the chosen button ROI (returns directly to ArmyOverviewWindow once boosted).
+pub async fn try_boost_super_troop_in_army_overview(
+    bot: &mut Bot,
+    priority: xbemod_common::config::SuperTroopBoostPriority,
+    force_save_overlay: bool,
+) -> Result<ArmyOverviewBoostOutcome> {
+    for rel in [
+        ARMY_OVERVIEW_ACTIVATE_TEMPLATE,
+        ARMY_OVERVIEW_POTION_TEMPLATE,
+        ARMY_OVERVIEW_DE_TEMPLATE,
+    ] {
+        if !xbemod_vision::assets::exists(Path::new(rel)) {
+            return Ok(ArmyOverviewBoostOutcome::MissingTemplate(rel.to_string()));
+        }
+    }
+
+    let activate_tmpl = Template::load(Path::new(ARMY_OVERVIEW_ACTIVATE_TEMPLATE))?;
+    let potion_tmpl = Template::load(Path::new(ARMY_OVERVIEW_POTION_TEMPLATE))?;
+    let de_tmpl = Template::load(Path::new(ARMY_OVERVIEW_DE_TEMPLATE))?;
+
+    let save_dbg =
+        force_save_overlay || xbemod_common::save_debug_images(bot.config.advanced.debug_images);
+    let screen = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let (act_roi, act_ox, act_oy) = crop_roi(&screen, ARMY_OVERVIEW_ACTIVATE_ROI_XYWH);
+
+    let act_matcher = TemplateMatcher {
+        min_confidence: ARMY_OVERVIEW_ACTIVATE_DIAG_CONF,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let act_hit = act_matcher
+        .find_all(&act_roi, &activate_tmpl)
+        .into_iter()
+        .max_by(|a, b| a.confidence.total_cmp(&b.confidence))
+        .map(|m| {
+            let rect = (m.x + act_ox, m.y + act_oy, m.w, m.h);
+            (rect, m.confidence, m.confidence >= ARMY_OVERVIEW_ACTIVATE_MIN_CONF)
+        });
+
+    if save_dbg {
+        let _ = save_army_activate_overlay(&screen, act_hit);
+    }
+
+    let Some(((ax, ay, aw, ah), activate_conf, true)) = act_hit else {
+        let best_conf = act_hit.map(|h| h.1);
+        tracing::debug!(
+            "super_troop: army overview activate.png not found (best_conf={:?})",
+            best_conf
+        );
+        return Ok(ArmyOverviewBoostOutcome::ActivateButtonNotFound { best_conf });
+    };
+
+    let activate_pos = (ax + aw as i32 / 2, ay + ah as i32 / 2);
+    check_control().await?;
+    tracing::info!(
+        "super_troop: army overview tap activate.png at ({},{}) conf={:.3}",
+        activate_pos.0,
+        activate_pos.1,
+        activate_conf
+    );
+    tap(&*bot.emulator, activate_pos.0, activate_pos.1).await?;
+    sleep_control(SUPER_TROOP_STEP_DELAY).await?;
+
+    let popup = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if save_dbg {
+        let _ = save_debug_png(&popup, "army_st_popup_raw.png");
+    }
+
+    let actual_rgb = pixel_rgb_opt(
+        &popup,
+        ARMY_OVERVIEW_BOOST_CHECK_PIXEL.0,
+        ARMY_OVERVIEW_BOOST_CHECK_PIXEL.1,
+    );
+    let expected_rgb = ARMY_OVERVIEW_BOOST_CHECK_RGB;
+    let max_diff = actual_rgb.map(|rgb| rgb_max_diff(rgb, expected_rgb));
+    let popup_ok = max_diff
+        .map(|d| d <= ARMY_OVERVIEW_BOOST_CHECK_TOLERANCE)
+        .unwrap_or(false);
+    if !popup_ok {
+        tracing::warn!(
+            "super_troop: army overview popup pixel ({},{}) mismatch (actual={} exp={} max_diff={:?})",
+            ARMY_OVERVIEW_BOOST_CHECK_PIXEL.0,
+            ARMY_OVERVIEW_BOOST_CHECK_PIXEL.1,
+            fmt_rgb_hex(actual_rgb),
+            fmt_rgb_hex(Some(expected_rgb)),
+            max_diff
+        );
+        return Ok(ArmyOverviewBoostOutcome::BoostWindowNotOpened {
+            activate_pos,
+            activate_conf,
+            actual_rgb,
+            expected_rgb,
+            max_diff,
+        });
+    }
+
+    let (pay_roi, pay_ox, pay_oy) = crop_roi(&popup, ARMY_OVERVIEW_PAY_SEARCH_ROI_XYWH);
+    let pay_matcher = TemplateMatcher {
+        min_confidence: ARMY_OVERVIEW_PAY_BTN_DIAG_CONF,
+        scales: vec![1.0],
+        ..Default::default()
+    };
+    let scan_pay = |tmpl: &Template| -> Option<((i32, i32, u32, u32), f32, bool)> {
+        pay_matcher
+            .find_all(&pay_roi, tmpl)
+            .into_iter()
+            .max_by(|a, b| a.confidence.total_cmp(&b.confidence))
+            .map(|m| {
+                let rect = (m.x + pay_ox, m.y + pay_oy, m.w, m.h);
+                (rect, m.confidence, m.confidence >= ARMY_OVERVIEW_PAY_BTN_MIN_CONF)
+            })
+    };
+
+    let potion_hit = scan_pay(&potion_tmpl);
+    let de_hit = scan_pay(&de_tmpl);
+    let potion_conf = potion_hit.map(|h| h.1);
+    let de_conf = de_hit.map(|h| h.1);
+    let potion_ok = potion_hit.map(|h| h.2).unwrap_or(false);
+    let de_ok = de_hit.map(|h| h.2).unwrap_or(false);
+
+    if save_dbg {
+        let _ = save_army_pay_overlay(&popup, potion_hit, de_hit);
+    }
+
+    tracing::info!(
+        "super_troop: army overview popup OK ({}) | priority={:?} potion_conf={:?}({}) de_conf={:?}({})",
+        fmt_rgb_hex(actual_rgb),
+        priority,
+        potion_conf,
+        potion_ok,
+        de_conf,
+        de_ok
+    );
+
+    let Some(method) = pick_army_overview_pay_method(priority, potion_ok, de_ok) else {
+        return Ok(ArmyOverviewBoostOutcome::PaymentButtonNotFound {
+            activate_pos,
+            priority,
+            potion_conf,
+            de_conf,
+        });
+    };
+
+    let clicked_pos = tap_rect_rand_inset(army_overview_click_roi(method), 10);
+    check_control().await?;
+    tracing::info!(
+        "super_troop: army overview tap {} ROI at ({},{})",
+        method.as_str(),
+        clicked_pos.0,
+        clicked_pos.1
+    );
+    tap(&*bot.emulator, clicked_pos.0, clicked_pos.1).await?;
+    sleep_control(SUPER_TROOP_STEP_DELAY).await?;
+
+    let after = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    if save_dbg {
+        let _ = save_debug_png(&after, "army_st_after_pay.png");
+    }
+    let analyzer = ColorAnalyzer::new();
+    let after_step = detect_screen(&analyzer, &after, &bot.screen_cfg);
+
+    Ok(ArmyOverviewBoostOutcome::PaymentClicked {
+        activate_pos,
+        activate_conf,
+        check_rgb: actual_rgb.unwrap_or(expected_rgb),
+        method,
+        priority,
+        potion_conf,
+        de_conf,
+        clicked_pos,
+        after_step,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn army_overview_pay_method_respects_priority() {
+        use xbemod_common::config::SuperTroopBoostPriority as P;
+        assert_eq!(pick_army_overview_pay_method(P::PotionFirst, true, true), Some(BoostMethod::Potion));
+        assert_eq!(pick_army_overview_pay_method(P::PotionFirst, false, true), Some(BoostMethod::DarkElixir));
+        assert_eq!(pick_army_overview_pay_method(P::PotionFirst, false, false), None);
+
+        assert_eq!(pick_army_overview_pay_method(P::DarkElixirFirst, true, true), Some(BoostMethod::DarkElixir));
+        assert_eq!(pick_army_overview_pay_method(P::DarkElixirFirst, true, false), Some(BoostMethod::Potion));
+        assert_eq!(pick_army_overview_pay_method(P::DarkElixirFirst, false, false), None);
+    }
 
     #[test]
     fn fmt_rgb_hex_formats_values() {

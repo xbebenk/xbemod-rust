@@ -3825,9 +3825,6 @@ impl ConfigApp {
                             let mut cur_prio = s.config.village.effective_super_troop_priority();
                             let prio_label = |p: SuperTroopBoostPriority| -> &str {
                                 match p {
-                                    SuperTroopBoostPriority::DarkElixirOnly => {
-                                        xbemod_common::tr("village.boost_super_troop_prio_de_only")
-                                    }
                                     SuperTroopBoostPriority::DarkElixirFirst => {
                                         xbemod_common::tr("village.boost_super_troop_prio_de_first")
                                     }
@@ -3846,7 +3843,6 @@ impl ConfigApp {
                                     .width(210.0)
                                     .show_ui(ui, |ui| {
                                         for opt in [
-                                            SuperTroopBoostPriority::DarkElixirOnly,
                                             SuperTroopBoostPriority::DarkElixirFirst,
                                             SuperTroopBoostPriority::PotionFirst,
                                         ] {
@@ -5236,6 +5232,25 @@ impl ConfigApp {
                                 "Scanning Super Troops...",
                                 |mut b| async move {
                                     let msg = xbemod_core::vision_test::test_scan_super_troops(&mut b).await?;
+                                    Ok(VisionTaskResult::ok(VisionTarget::Village, msg))
+                                },
+                            );
+                        }
+                        if ui
+                            .button("Army Overview Boost")
+                            .on_hover_text(
+                                "Requires ArmyOverviewWindow open: find activate.png in (470,290,545,45), tap, verify px(820,180)==#EB1115, match potion/DE in (325,500,420,90), tap payment ROI & save army_st_after_pay.png",
+                            )
+                            .clicked()
+                        {
+                            s.add_log("INFO", "VisionTester: running Army Overview Boost (Super Troop)...");
+                            s.spawn_vision_task(
+                                VisionTarget::Village,
+                                false,
+                                false,
+                                "Testing Army Overview Boost...",
+                                |mut b| async move {
+                                    let msg = xbemod_core::vision_test::test_army_overview_super_troop(&mut b).await?;
                                     Ok(VisionTaskResult::ok(VisionTarget::Village, msg))
                                 },
                             );

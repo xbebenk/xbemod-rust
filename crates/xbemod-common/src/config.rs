@@ -752,7 +752,7 @@ pub struct VillageTasksConfig {
     /// Legacy flag kept for backward compatibility with older config.toml files.
     #[serde(default)]
     pub boost_super_troop_use_potion: bool,
-    /// Payment priority when boosting Super Troops (`dark_elixir_only`, `dark_elixir_first`, `potion_first`).
+    /// Payment priority when boosting Super Troops (`dark_elixir_first`, `potion_first`).
     /// Falls back to `boost_super_troop_use_potion` when unset.
     #[serde(default)]
     pub boost_super_troop_priority: Option<SuperTroopBoostPriority>,
@@ -830,12 +830,11 @@ pub struct VillageTasksConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SuperTroopBoostPriority {
-    /// Always boost using Dark Elixir (never consume a Super Potion).
+    /// Try Dark Elixir first; fall back to Super Potion if DE fails and Potion is available.
     #[default]
-    DarkElixirOnly,
-    /// Try Dark Elixir first; fall back to Super Potion if DE confirm fails and Potion is available.
+    #[serde(alias = "dark_elixir_only")]
     DarkElixirFirst,
-    /// Try Super Potion first; fall back to Dark Elixir if Potion button is grey/unavailable.
+    /// Try Super Potion first; fall back to Dark Elixir if Potion is unavailable.
     PotionFirst,
 }
 
@@ -848,7 +847,7 @@ impl VillageTasksConfig {
         } else if self.boost_super_troop_use_potion {
             SuperTroopBoostPriority::PotionFirst
         } else {
-            SuperTroopBoostPriority::DarkElixirOnly
+            SuperTroopBoostPriority::DarkElixirFirst
         }
     }
 }
