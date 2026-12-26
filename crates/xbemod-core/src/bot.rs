@@ -1714,6 +1714,41 @@ impl Bot {
                     None,
                 );
             }
+            crate::capital::CapitalRoutineOutcome::StorageAlmostFull {
+                battles_run,
+                report,
+                screenshot_path,
+            } => {
+                self.record_capital_outcome("GoldFull", None, report.as_ref(), None);
+                let cc_gold_str = report
+                    .as_ref()
+                    .and_then(|r| r.cc_gold.value)
+                    .or(self.last_cc_gold)
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "?".to_string());
+                let rep_str = fmt_report(&report);
+                tracing::warn!(
+                    "Capital routine: Capital Gold storage almost full (gold={}, battles_done={}). {}",
+                    cc_gold_str,
+                    battles_run,
+                    rep_str
+                );
+                let detail = xbemod_common::tr_fmt(
+                    "notify.capital_gold_full_detail",
+                    &[
+                        ("gold", &cc_gold_str),
+                        ("battles", &battles_run.to_string()),
+                        ("report", &rep_str),
+                    ],
+                );
+                self.notifier.notify_manual_action(
+                    xbemod_common::tr("notify.capital_gold_full_title"),
+                    &detail,
+                    Some(format!("capital_gold_full_{}", acc_slot)),
+                    Duration::from_secs(6 * 3600),
+                    screenshot_path,
+                );
+            }
             crate::capital::CapitalRoutineOutcome::NotReady { report } => {
                 self.record_capital_outcome("NotReady", None, report.as_ref(), None);
             }

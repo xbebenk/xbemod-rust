@@ -11,7 +11,7 @@ use crate::control::{check_control, sleep_control};
 use crate::helpers::click::{rand_range, tap_rect_random};
 use crate::helpers::pixels::{draw_rect, grab_screen};
 use super::scenery::{center_capital_camera, CAPITAL_REF_DIAMOND};
-use crate::screen::{is_attack_page_capital, is_capital_raid_map, is_next_raid_capital, is_return_map_capital};
+use crate::screen::{detect_screen, is_attack_page_capital, is_capital_raid_map, is_next_raid_capital, is_return_map_capital, ScreenStep};
 use crate::village::scenery::{diamond_center, is_inside_diamond};
 use anyhow::Result;
 use std::path::Path;
@@ -525,6 +525,40 @@ pub fn predict_frost_target_safe(
     Some((tx.clamp(80, 920), ty.clamp(135, 575), cl))
 }
 
+pub const CAPITAL_LIGHTNING_MAX_DIST_PX: i32 = 220;
+pub const CAPITAL_LIGHTNING_COOLDOWN_MS: u64 = 1200;
+
+/// Pick the nearest enemy defense/hero healthbar within `max_dist_px` of the visible Super Miner healthbar cluster.
+pub fn pick_lightning_target(
+    enemy_bars: &[(i32, i32)],
+    troop_bars: &[HealthBarHit],
+    diamond: (i32, i32, i32, i32),
+    max_dist_px: i32,
+) -> Option<(i32, i32)> {
+    if enemy_bars.is_empty() || troop_bars.is_empty() {
+        return None;
+    }
+    let sx: i64 = troop_bars.iter().map(|h| h.x as i64).sum();
+    let sy: i64 = troop_bars.iter().map(|h| h.y as i64).sum();
+    let n = troop_bars.len() as i64;
+    let cx = (sx / n) as i32;
+    let cy = (sy / n) as i32;
+    let max_d_sq = (max_dist_px as i64) * (max_dist_px as i64);
+
+    enemy_bars
+        .iter()
+        .copied()
+        .filter(|&(ex, ey)| is_inside_diamond(ex, ey, diamond))
+        .map(|(ex, ey)| {
+            let dx = (ex - cx) as i64;
+            let dy = (ey - cy) as i64;
+            ((ex, ey), dx * dx + dy * dy)
+        })
+        .filter(|&(_, d_sq)| d_sq <= max_d_sq)
+        .min_by_key(|&(_, d_sq)| d_sq)
+        .map(|(pt, _)| pt)
+}
+
 /// Summary of running a single Clan Capital District battle.
 #[derive(Debug, Clone)]
 pub struct CapitalBattleOutcome {
@@ -562,6 +596,35 @@ pub async fn run_capital_single_battle(
         && !is_capital_battle_hud_visible(&analyzer, &screen, &bot.screen_cfg)
         && Instant::now() < enter_deadline
     {
+        if detect_screen(&analyzer, &screen, &bot.screen_cfg) == ScreenStep::ConfirmAttackWindow {
+            let crops_dir = dump_dir
+                .map(|d| d.to_path_buf())
+                .unwrap_or_else(|| xbemod_common::logs_path("capital_crops"));
+            let shot_path = crops_dir.join("capital_gold_almost_full.png");
+            let saved_path = if std::fs::create_dir_all(&crops_dir).is_ok()
+                && screen.save(&shot_path).is_ok()
+            {
+                Some(shot_path)
+            } else {
+                None
+            };
+            tracing::warn!(
+                "Capital Battle: ConfirmAttackWindow (Capital Gold almost full) terdeteksi | saved={:?} -> tap Cancel {:?}",
+                saved_path,
+                bot.screen_cfg.confirm_attack_close
+            );
+            tap_rect_random(&*bot.emulator, bot.screen_cfg.confirm_attack_close).await?;
+            sleep_control(Duration::from_millis(800)).await?;
+            return Ok(CapitalBattleOutcome {
+                executed: false,
+                super_miners_deployed: 0,
+                frosts_cast: 0,
+                deploy_point: None,
+                returned_to_raid_map: false,
+                elapsed_secs: started.elapsed().as_secs_f32(),
+                note: "storage_almost_full".to_string(),
+            });
+        }
         sleep_control(Duration::from_millis(300)).await?;
         screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     }
@@ -593,15 +656,24 @@ pub async fn run_capital_single_battle(
             note: "no_super_miner_in_attack_bar".to_string(),
         });
     };
+    let battleram_slot_init = find_slot_by_name(&bar, "battleram", Some(UnitKind::Troop)).cloned();
     let frost_slot_init = find_slot_by_name(&bar, "frost", Some(UnitKind::Spell)).cloned();
+    let graveyard_slot_init = find_slot_by_name(&bar, "graveyard", Some(UnitKind::Spell)).cloned();
+    let lightning_slot_init = find_slot_by_name(&bar, "lightning", Some(UnitKind::Spell)).cloned();
+    let battleram_remaining = battleram_slot_init.as_ref().map(|s| s.amount).unwrap_or(0);
     let mut frost_remaining = frost_slot_init.as_ref().map(|s| s.amount).unwrap_or(0);
+    let graveyard_remaining = graveyard_slot_init.as_ref().map(|s| s.amount).unwrap_or(0);
+    let mut lightning_remaining = lightning_slot_init.as_ref().map(|s| s.amount).unwrap_or(0);
     let initial_sm_count = sm_slot.amount;
     tracing::info!(
-        "Capital Battle: awal bar SuperMiner=x{}@({},{}) FrostSpell=x{}",
+        "Capital Battle: awal bar SuperMiner=x{}@({},{}) BattleRamp=x{} FrostSpell=x{} GraveyardSpell=x{} LightningSpell=x{}",
         initial_sm_count,
         sm_slot.tap_x,
         sm_slot.tap_y,
-        frost_remaining
+        battleram_remaining,
+        frost_remaining,
+        graveyard_remaining,
+        lightning_remaining
     );
 
     // Center camera on `pillar_693_543.png` (no zoom-out) & compute dynamic Capital diamond.
@@ -729,25 +801,69 @@ pub async fn run_capital_single_battle(
         });
     };
 
+    let mut battlerams_cast = 0u32;
+    if battleram_remaining > 0 {
+        if let Some(br) = &battleram_slot_init {
+            tracing::info!(
+                "Capital Battle: deploy {} BattleRamp di start point SuperMiner ({},{})",
+                battleram_remaining,
+                deploy_origin.0,
+                deploy_origin.1
+            );
+            bot.emulator.tap(br.tap_x, br.tap_y).await?;
+            sleep_control(Duration::from_millis(140)).await?;
+            for _ in 0..battleram_remaining {
+                tap_with_jitter(bot, deploy_origin.0, deploy_origin.1, 6).await?;
+                battlerams_cast += 1;
+                sleep_control(Duration::from_millis(110)).await?;
+            }
+        }
+    }
+
+    let mut graveyards_cast = 0u32;
+    if graveyard_remaining > 0 {
+        if let Some(gs) = &graveyard_slot_init {
+            tracing::info!(
+                "Capital Battle: deploy {} GraveyardSpell di start point SuperMiner ({},{})",
+                graveyard_remaining,
+                deploy_origin.0,
+                deploy_origin.1
+            );
+            bot.emulator.tap(gs.tap_x, gs.tap_y).await?;
+            sleep_control(Duration::from_millis(140)).await?;
+            for _ in 0..graveyard_remaining {
+                tap_with_jitter(bot, deploy_origin.0, deploy_origin.1, 6).await?;
+                graveyards_cast += 1;
+                sleep_control(Duration::from_millis(140)).await?;
+            }
+        }
+    }
+
     tracing::info!(
-        "Capital Battle: {} SuperMiner dideploy keroyokan di ({},{}); Frost={} | tunggu 2.5s sebelum tracking healthbar & Frost",
+        "Capital Battle: {} SuperMiner dideploy keroyokan di ({},{}); BattleRamp={} Graveyard={} Frost={} Lightning={} | tunggu 2.5s sebelum tracking healthbar & spell",
         deployed_count,
         deploy_origin.0,
         deploy_origin.1,
-        frost_remaining
+        battlerams_cast,
+        graveyards_cast,
+        frost_remaining,
+        lightning_remaining
     );
     let deploy_finished_at = Instant::now();
     sleep_control(Duration::from_millis(2500)).await?;
 
-    // Track healthbars & cast Frost Spells ahead of Super Miner movement.
-    // Track `frost_remaining` locally so card selection scaling never falsely zeroes it out.
+    // Track healthbars & cast Frost / Lightning Spells near Super Miner movement.
+    // Track remaining counts locally so card selection scaling never falsely zeroes them out.
     let mut prev_cluster: Option<(i32, i32)> = Some(deploy_origin);
     let mut frost_history: Vec<(i32, i32)> = Vec::new();
     let mut last_frost_at: Option<Instant> = None;
+    let mut last_lightning_at: Option<Instant> = None;
     let mut frosts_cast = 0u32;
+    let mut lightnings_cast = 0u32;
     let mut saved_frost_probe = false;
     let mut poll_tick = 0u32;
     let frost_cooldown = Duration::from_millis(roi.frost_cooldown_ms);
+    let lightning_cooldown = Duration::from_millis(CAPITAL_LIGHTNING_COOLDOWN_MS);
     let battle_deadline = Instant::now() + Duration::from_secs(roi.capital_max_battle_secs);
 
     while Instant::now() < battle_deadline {
@@ -776,75 +892,126 @@ pub async fn run_capital_single_battle(
         }
 
         poll_tick += 1;
-        let cooldown_ok = last_frost_at
+        let frost_cd_ok = last_frost_at
             .map(|t| t.elapsed() >= frost_cooldown)
             .unwrap_or(true);
+        let lightning_cd_ok = last_lightning_at
+            .map(|t| t.elapsed() >= lightning_cooldown)
+            .unwrap_or(true);
+        let need_frost = frost_remaining > 0 && frost_cd_ok && frost_slot_init.is_some();
+        let need_lightning = lightning_remaining > 0 && lightning_cd_ok && lightning_slot_init.is_some();
 
-        if frost_remaining > 0 && cooldown_ok {
-            if let Some(fs) = &frost_slot_init {
-                let bars = detect_capital_troop_health_bars(&frame, diamond);
-                if poll_tick == 1 || poll_tick % 10 == 0 || !bars.is_empty() {
-                    tracing::info!(
-                        "Capital Battle [tick {}]: frost_rem={} HPBars={}",
-                        poll_tick,
-                        frost_remaining,
-                        bars.len()
-                    );
-                }
-                if !saved_frost_probe {
-                    if let Some(dir) = dump_dir {
-                        let _ = std::fs::create_dir_all(dir);
-                        let mut ov = frame.clone();
-                        for b in &bars {
-                            draw_rect(&mut ov, b.x - 8, b.y - 4, 16, 8, (0, 255, 0, 255), 1);
-                        }
-                        let _ = ov.save(dir.join("frost_scan_01.png"));
-                        saved_frost_probe = true;
+        if need_frost || need_lightning {
+            let bars = detect_capital_troop_health_bars(&frame, diamond);
+            if poll_tick == 1 || poll_tick % 10 == 0 || !bars.is_empty() {
+                tracing::info!(
+                    "Capital Battle [tick {}]: frost_rem={} lightning_rem={} HPBars={}",
+                    poll_tick,
+                    frost_remaining,
+                    lightning_remaining,
+                    bars.len()
+                );
+            }
+            if !saved_frost_probe {
+                if let Some(dir) = dump_dir {
+                    let _ = std::fs::create_dir_all(dir);
+                    let mut ov = frame.clone();
+                    for b in &bars {
+                        draw_rect(&mut ov, b.x - 8, b.y - 4, 16, 8, (0, 255, 0, 255), 1);
                     }
+                    let _ = ov.save(dir.join("frost_scan_01.png"));
+                    saved_frost_probe = true;
                 }
+            }
 
-                if let Some((fx, fy, cluster_pt)) = predict_frost_target_safe(
-                    &frame,
-                    &bars,
-                    deploy_origin,
-                    prev_cluster,
-                    &frost_history,
-                    roi,
-                    diamond,
-                    deploy_finished_at.elapsed().as_secs_f32(),
-                ) {
-                    tracing::info!(
-                        "Capital Battle: Frost #{} (rem={}) cluster=({},{}) prev={:?} -> cast lead target ({},{}) [bars={}]",
-                        frosts_cast + 1,
-                        frost_remaining,
-                        cluster_pt.0,
-                        cluster_pt.1,
+            if need_frost {
+                if let Some(fs) = &frost_slot_init {
+                    if let Some((fx, fy, cluster_pt)) = predict_frost_target_safe(
+                        &frame,
+                        &bars,
+                        deploy_origin,
                         prev_cluster,
-                        fx,
-                        fy,
-                        bars.len()
-                    );
-                    if let Some(dir) = dump_dir {
-                        let _ = std::fs::create_dir_all(dir);
-                        let mut ov = frame.clone();
-                        for b in &bars {
-                            draw_rect(&mut ov, b.x - 8, b.y - 4, 16, 8, (0, 255, 0, 255), 1);
+                        &frost_history,
+                        roi,
+                        diamond,
+                        deploy_finished_at.elapsed().as_secs_f32(),
+                    ) {
+                        tracing::info!(
+                            "Capital Battle: Frost #{} (rem={}) cluster=({},{}) prev={:?} -> cast lead target ({},{}) [bars={}]",
+                            frosts_cast + 1,
+                            frost_remaining,
+                            cluster_pt.0,
+                            cluster_pt.1,
+                            prev_cluster,
+                            fx,
+                            fy,
+                            bars.len()
+                        );
+                        if let Some(dir) = dump_dir {
+                            let _ = std::fs::create_dir_all(dir);
+                            let mut ov = frame.clone();
+                            for b in &bars {
+                                draw_rect(&mut ov, b.x - 8, b.y - 4, 16, 8, (0, 255, 0, 255), 1);
+                            }
+                            draw_rect(&mut ov, cluster_pt.0 - 10, cluster_pt.1 - 10, 20, 20, (255, 220, 0, 255), 2);
+                            draw_rect(&mut ov, fx - 14, fy - 14, 28, 28, (0, 220, 255, 255), 3);
+                            let _ = ov.save(dir.join(format!("frost_cast_{:02}.png", frosts_cast + 1)));
                         }
-                        draw_rect(&mut ov, cluster_pt.0 - 10, cluster_pt.1 - 10, 20, 20, (255, 220, 0, 255), 2);
-                        draw_rect(&mut ov, fx - 14, fy - 14, 28, 28, (0, 220, 255, 255), 3);
-                        let _ = ov.save(dir.join(format!("frost_cast_{:02}.png", frosts_cast + 1)));
-                    }
 
-                    bot.emulator.tap(fs.tap_x, fs.tap_y).await?;
-                    sleep_control(Duration::from_millis(140)).await?;
-                    tap_with_jitter(bot, fx, fy, 4).await?;
-                    frost_history.push((fx, fy));
-                    prev_cluster = Some(cluster_pt);
-                    last_frost_at = Some(Instant::now());
-                    frost_remaining = frost_remaining.saturating_sub(1);
-                    frosts_cast += 1;
-                    sleep_control(Duration::from_millis(300)).await?;
-                    continue;
+                        bot.emulator.tap(fs.tap_x, fs.tap_y).await?;
+                        sleep_control(Duration::from_millis(140)).await?;
+                        tap_with_jitter(bot, fx, fy, 4).await?;
+                        frost_history.push((fx, fy));
+                        prev_cluster = Some(cluster_pt);
+                        last_frost_at = Some(Instant::now());
+                        frost_remaining = frost_remaining.saturating_sub(1);
+                        frosts_cast += 1;
+                        sleep_control(Duration::from_millis(300)).await?;
+                        continue;
+                    }
+                }
+            }
+
+            if need_lightning {
+                if let Some(ls) = &lightning_slot_init {
+                    let enemy_bars = detect_capital_enemy_bars(&frame, diamond);
+                    if let Some((lx, ly)) = pick_lightning_target(
+                        &enemy_bars,
+                        &bars,
+                        diamond,
+                        CAPITAL_LIGHTNING_MAX_DIST_PX,
+                    ) {
+                        tracing::info!(
+                            "Capital Battle: Lightning #{} (rem={}) -> enemy bar ({},{}) [troop_bars={} enemy_bars={}]",
+                            lightnings_cast + 1,
+                            lightning_remaining,
+                            lx,
+                            ly,
+                            bars.len(),
+                            enemy_bars.len()
+                        );
+                        if let Some(dir) = dump_dir {
+                            let _ = std::fs::create_dir_all(dir);
+                            let mut ov = frame.clone();
+                            for b in &bars {
+                                draw_rect(&mut ov, b.x - 8, b.y - 4, 16, 8, (0, 255, 0, 255), 1);
+                            }
+                            for &(ex, ey) in &enemy_bars {
+                                draw_rect(&mut ov, ex - 6, ey - 3, 12, 6, (255, 80, 80, 255), 1);
+                            }
+                            draw_rect(&mut ov, lx - 14, ly - 14, 28, 28, (255, 255, 0, 255), 3);
+                            let _ = ov.save(dir.join(format!("lightning_cast_{:02}.png", lightnings_cast + 1)));
+                        }
+
+                        bot.emulator.tap(ls.tap_x, ls.tap_y).await?;
+                        sleep_control(Duration::from_millis(140)).await?;
+                        tap_with_jitter(bot, lx, ly, 4).await?;
+                        last_lightning_at = Some(Instant::now());
+                        lightning_remaining = lightning_remaining.saturating_sub(1);
+                        lightnings_cast += 1;
+                        sleep_control(Duration::from_millis(300)).await?;
+                        continue;
+                    }
                 }
             }
         }
@@ -890,7 +1057,7 @@ pub async fn run_capital_single_battle(
         deploy_point: Some(deploy_origin),
         returned_to_raid_map,
         elapsed_secs: started.elapsed().as_secs_f32(),
-        note: "ok".to_string(),
+        note: format!("ok br={} gy={} zap={}", battlerams_cast, graveyards_cast, lightnings_cast),
     })
 }
 
@@ -909,5 +1076,27 @@ mod tests {
             .expect("should predict frost target");
         assert!(fx < 660, "expected lead left (fx={}) < 660", fx);
         assert!(fy < 280, "expected lead up (fy={}) < 280", fy);
+    }
+
+    #[test]
+    fn pick_lightning_target_selects_nearest_enemy_near_troop_cluster() {
+        let diamond = CAPITAL_REF_DIAMOND;
+        let troops = vec![
+            HealthBarHit { x: 500, y: 360, damaged: false },
+            HealthBarHit { x: 520, y: 360, damaged: false },
+        ];
+        // No troop bars -> wait for Super Miner to surface
+        assert_eq!(pick_lightning_target(&[(530, 350)], &[], diamond, 220), None);
+        // Picks nearest inside 220px
+        let enemies = vec![(690, 360), (545, 345), (200, 360)];
+        assert_eq!(
+            pick_lightning_target(&enemies, &troops, diamond, 220),
+            Some((545, 345))
+        );
+        // Ignores enemy beyond max_dist_px
+        assert_eq!(
+            pick_lightning_target(&[(200, 360)], &troops, diamond, 220),
+            None
+        );
     }
 }

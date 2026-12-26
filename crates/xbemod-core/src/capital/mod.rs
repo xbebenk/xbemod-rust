@@ -10,8 +10,8 @@ use crate::helpers::click::{random_center_drag, tap_rect_random};
 use crate::helpers::image_search::{rect_bounds, Rect, RectBounds};
 use crate::helpers::pixels::grab_screen;
 use crate::screen::{
-    check_main_screen, detect_screen, is_capital_raid_map, is_clan_capital, wait_for_main_kind,
-    wait_main_screen_kind, MainKind, ScreenStep,
+    check_main_screen, detect_screen, is_capital_raid_map, is_clan_capital, is_next_raid_capital,
+    wait_for_main_kind, wait_main_screen_kind, MainKind, ScreenStep,
 };
 use crate::village::view::converge_view;
 use anyhow::Result;
@@ -22,6 +22,8 @@ use xbemod_vision::{ColorAnalyzer, Image, ImageBuf, Match, SymbolOcr, Template, 
 
 const MAX_AIRSHIP_ATTEMPTS: usize = 3;
 const MAX_RETURN_ATTEMPTS: usize = 3;
+const MAX_NEXT_RAID_DISMISS: usize = 3;
+const NEXT_RAID_CAPITAL_BTN_RECT: Rect = (460, 650, 160, 55);
 
 /// Detection result for the Clan Capital Airship on Home Village.
 #[derive(Debug, Clone)]
@@ -243,20 +245,49 @@ pub async fn wait_for_capital_raid_map(bot: &mut Bot, timeout: Duration) -> Resu
 pub async fn enter_raid_map(bot: &mut Bot, timeout: Duration) -> Result<EnterRaidOutcome> {
     let roi = CapitalRoiConfig::default();
     let analyzer = ColorAnalyzer::new();
-    let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let mut dismissed_next_raid = 0usize;
+    let screen = loop {
+        crate::control::check_control().await?;
+        let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
 
-    if !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
-        && is_capital_raid_map(&analyzer, &screen, &bot.screen_cfg)
-    {
-        return Ok(EnterRaidOutcome::Entered);
-    }
+        if !crate::screen::is_main_screen(&analyzer, &img, &bot.screen_cfg)
+            && is_capital_raid_map(&analyzer, &img, &bot.screen_cfg)
+        {
+            return Ok(EnterRaidOutcome::Entered);
+        }
 
-    let on_capital = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
-        && is_clan_capital(&analyzer, &screen, &bot.screen_cfg);
-    if !on_capital {
+        if !crate::screen::is_main_screen(&analyzer, &img, &bot.screen_cfg)
+            && is_next_raid_capital(&analyzer, &img, &bot.screen_cfg)
+            && dismissed_next_raid < MAX_NEXT_RAID_DISMISS
+        {
+            dismissed_next_raid += 1;
+            tracing::info!(
+                "Capital: NextRaidCapital menutupi Capital Map ({}/{}) -> tap dismiss {:?} & re-scan tombol Raid",
+                dismissed_next_raid,
+                MAX_NEXT_RAID_DISMISS,
+                NEXT_RAID_CAPITAL_BTN_RECT
+            );
+            tap_rect_random(&*bot.emulator, NEXT_RAID_CAPITAL_BTN_RECT).await?;
+            crate::control::sleep_control(Duration::from_millis(800)).await?;
+            continue;
+        }
+
+        let on_capital = !crate::screen::is_main_screen(&analyzer, &img, &bot.screen_cfg)
+            && is_clan_capital(&analyzer, &img, &bot.screen_cfg);
+        if on_capital {
+            break img;
+        }
+
+        if dismissed_next_raid > 0 && dismissed_next_raid < MAX_NEXT_RAID_DISMISS + 2 {
+            // Give the map a brief moment to settle after dismissing NextRaidCapital.
+            dismissed_next_raid += 1;
+            crate::control::sleep_control(Duration::from_millis(400)).await?;
+            continue;
+        }
+
         tracing::warn!("Capital: enter_raid_map dipanggil di luar ClanCapital");
         return Ok(EnterRaidOutcome::NotReady);
-    }
+    };
 
     let (state, start_det, raid_det) = detect_capital_raid_state(&screen, &roi);
     match state {
@@ -386,6 +417,7 @@ pub async fn pan_camera_for_airship(
 pub async fn wait_for_clan_capital(bot: &mut Bot, timeout: Duration) -> Result<Option<Image>> {
     let analyzer = ColorAnalyzer::new();
     let deadline = Instant::now() + timeout;
+    let mut dismissed_next_raid = 0usize;
 
     loop {
         crate::control::check_control().await?;
@@ -396,6 +428,65 @@ pub async fn wait_for_clan_capital(bot: &mut Bot, timeout: Duration) -> Result<O
             && is_clan_capital(&analyzer, &img, &bot.screen_cfg)
         {
             return Ok(Some(img));
+        }
+
+        if !crate::screen::is_main_screen(&analyzer, &img, &bot.screen_cfg)
+            && is_next_raid_capital(&analyzer, &img, &bot.screen_cfg)
+            && dismissed_next_raid < MAX_NEXT_RAID_DISMISS
+        {
+            dismissed_next_raid += 1;
+            tracing::info!(
+                "Capital: NextRaidCapital terdeteksi saat menunggu ClanCapital ({}/{}) -> tap dismiss {:?}",
+                dismissed_next_raid,
+                MAX_NEXT_RAID_DISMISS,
+                NEXT_RAID_CAPITAL_BTN_RECT
+            );
+            tap_rect_random(&*bot.emulator, NEXT_RAID_CAPITAL_BTN_RECT).await?;
+            crate::control::sleep_control(Duration::from_millis(800)).await?;
+            continue;
+        }
+
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+
+        crate::control::sleep_control(Duration::from_millis(250)).await?;
+    }
+}
+
+/// Poll until either `ClanCapital` or `CapitalRaidMap` is reached, dismissing `NextRaidCapital` if shown.
+/// Returns `Ok(Some((img, is_raid_map)))` on success.
+async fn wait_for_capital_entry(bot: &mut Bot, timeout: Duration) -> Result<Option<(Image, bool)>> {
+    let analyzer = ColorAnalyzer::new();
+    let deadline = Instant::now() + timeout;
+    let mut dismissed_next_raid = 0usize;
+
+    loop {
+        crate::control::check_control().await?;
+        let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        crate::control::check_control().await?;
+
+        if !crate::screen::is_main_screen(&analyzer, &img, &bot.screen_cfg) {
+            if is_clan_capital(&analyzer, &img, &bot.screen_cfg) {
+                return Ok(Some((img, false)));
+            }
+            if is_capital_raid_map(&analyzer, &img, &bot.screen_cfg) {
+                return Ok(Some((img, true)));
+            }
+            if is_next_raid_capital(&analyzer, &img, &bot.screen_cfg)
+                && dismissed_next_raid < MAX_NEXT_RAID_DISMISS
+            {
+                dismissed_next_raid += 1;
+                tracing::info!(
+                    "Capital: NextRaidCapital terdeteksi saat masuk Capital ({}/{}) -> tap dismiss {:?}",
+                    dismissed_next_raid,
+                    MAX_NEXT_RAID_DISMISS,
+                    NEXT_RAID_CAPITAL_BTN_RECT
+                );
+                tap_rect_random(&*bot.emulator, NEXT_RAID_CAPITAL_BTN_RECT).await?;
+                crate::control::sleep_control(Duration::from_millis(800)).await?;
+                continue;
+            }
         }
 
         if Instant::now() >= deadline {
@@ -419,7 +510,8 @@ pub async fn switch_to_capital_map(bot: &mut Bot, timeout: Duration) -> Result<b
     let initial = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
 
     if !crate::screen::is_main_screen(&analyzer, &initial, &bot.screen_cfg)
-        && is_clan_capital(&analyzer, &initial, &bot.screen_cfg)
+        && (is_clan_capital(&analyzer, &initial, &bot.screen_cfg)
+            || is_capital_raid_map(&analyzer, &initial, &bot.screen_cfg))
     {
         return Ok(true);
     }
@@ -454,7 +546,8 @@ pub async fn switch_to_capital_map(bot: &mut Bot, timeout: Duration) -> Result<b
         crate::control::check_control().await?;
         let pre = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         if !crate::screen::is_main_screen(&analyzer, &pre, &bot.screen_cfg)
-            && is_clan_capital(&analyzer, &pre, &bot.screen_cfg)
+            && (is_clan_capital(&analyzer, &pre, &bot.screen_cfg)
+                || is_capital_raid_map(&analyzer, &pre, &bot.screen_cfg))
         {
             return Ok(true);
         }
@@ -488,12 +581,12 @@ pub async fn switch_to_capital_map(bot: &mut Bot, timeout: Duration) -> Result<b
         tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
 
         crate::control::sleep_control(Duration::from_millis(roi.airship_initial_wait_ms)).await?;
-        if wait_for_clan_capital(bot, Duration::from_millis(roi.airship_poll_timeout_ms))
-            .await?
-            .is_some()
+        if let Some((_, is_raid_map)) =
+            wait_for_capital_entry(bot, Duration::from_millis(roi.airship_poll_timeout_ms)).await?
         {
             tracing::info!(
-                "Capital: berhasil masuk Clan Capital Map (attempt {}/{})",
+                "Capital: berhasil masuk {} (attempt {}/{})",
+                if is_raid_map { "CapitalRaidMap" } else { "Clan Capital Map" },
                 attempt,
                 MAX_AIRSHIP_ATTEMPTS
             );
@@ -504,6 +597,17 @@ pub async fn switch_to_capital_map(bot: &mut Bot, timeout: Duration) -> Result<b
 
         let after = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         let step = detect_screen(&analyzer, &after, &bot.screen_cfg);
+        if step == ScreenStep::CapitalRaidMap || step == ScreenStep::ClanCapital {
+            tracing::info!(
+                "Capital: berhasil masuk {:?} setelah tap Airship (attempt {}/{})",
+                step,
+                attempt,
+                MAX_AIRSHIP_ATTEMPTS
+            );
+            bot.needs_converge = true;
+            bot.village_diamond = None;
+            return Ok(true);
+        }
         tracing::warn!(
             "Capital: belum masuk ClanCapital setelah tap Airship (attempt {}/{}, step={:?})",
             attempt,
@@ -511,7 +615,7 @@ pub async fn switch_to_capital_map(bot: &mut Bot, timeout: Duration) -> Result<b
             step
         );
         if step == ScreenStep::Loading {
-            if wait_for_clan_capital(bot, Duration::from_secs(6))
+            if wait_for_capital_entry(bot, Duration::from_secs(6))
                 .await?
                 .is_some()
             {
@@ -976,6 +1080,7 @@ pub struct PreAttackEntryResult {
     pub attack_2_hit: Option<Match>,
     pub attack_2_near: Option<Match>,
     pub attack_2_clicked: bool,
+    pub confirm_popup_path: Option<std::path::PathBuf>,
     pub stage_reached: &'static str,
 }
 
@@ -1014,6 +1119,7 @@ pub async fn prepare_capital_attack_to_attack_now(
         attack_2_hit: None,
         attack_2_near: None,
         attack_2_clicked: false,
+        confirm_popup_path: None,
         stage_reached: "init",
     };
 
@@ -1119,7 +1225,8 @@ pub async fn prepare_capital_attack_to_attack_now(
     tap_rect_random(&*bot.emulator, roi.attack_1_rect).await?;
     crate::control::sleep_control(Duration::from_millis(1000)).await?;
 
-    // Wait for AttackNow window via close_attacknow.png in (940, 120, 75, 75)
+    // Wait for AttackNow window via close_attacknow.png in (940, 120, 75, 75),
+    // and catch ConfirmAttackWindow ("Capital Gold storage is almost full") before tapping Cancel.
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut attack_now_screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     let (mut close_hit, mut close_near) = detect_template_in_roi(
@@ -1128,7 +1235,36 @@ pub async fn prepare_capital_attack_to_attack_now(
         roi.close_attacknow_rect,
         roi.attack_min_confidence,
     );
-    while close_hit.is_none() && Instant::now() < deadline {
+    loop {
+        if close_hit.is_some() {
+            break;
+        }
+        if detect_screen(&analyzer, &attack_now_screen, &bot.screen_cfg) == ScreenStep::ConfirmAttackWindow {
+            let crops_dir = dump_dir
+                .map(|d| d.to_path_buf())
+                .unwrap_or_else(|| xbemod_common::logs_path("capital_crops"));
+            let shot_path = crops_dir.join("capital_gold_almost_full.png");
+            let saved_path = if std::fs::create_dir_all(&crops_dir).is_ok()
+                && attack_now_screen.save(&shot_path).is_ok()
+            {
+                Some(shot_path)
+            } else {
+                None
+            };
+            tracing::warn!(
+                "Capital: ConfirmAttackWindow (Capital Gold almost full) terdeteksi | saved={:?} -> tap Cancel {:?}",
+                saved_path,
+                bot.screen_cfg.confirm_attack_close
+            );
+            res.confirm_popup_path = saved_path;
+            tap_rect_random(&*bot.emulator, bot.screen_cfg.confirm_attack_close).await?;
+            crate::control::sleep_control(Duration::from_millis(800)).await?;
+            res.stage_reached = "storage_almost_full";
+            return Ok(res);
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
         crate::control::sleep_control(Duration::from_millis(250)).await?;
         attack_now_screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         let pair = detect_template_in_roi(
@@ -1365,6 +1501,13 @@ pub enum CapitalRoutineOutcome {
         battles_run: u32,
         report: Option<CapitalReport>,
     },
+    /// `ConfirmAttackWindow` ("Capital Gold storage is almost full") appeared after `attack_1.png`;
+    /// screenshot captured before tapping Cancel.
+    StorageAlmostFull {
+        battles_run: u32,
+        report: Option<CapitalReport>,
+        screenshot_path: Option<std::path::PathBuf>,
+    },
     /// Could not switch from Home Village to Clan Capital Map.
     SwitchFailed,
 }
@@ -1398,7 +1541,17 @@ pub async fn run_capital_routine(bot: &mut Bot) -> Result<CapitalRoutineOutcome>
     }
 
     let report_before = match grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await {
-        Ok(screen) => Some(try_read_capital_report_and_cache(bot, &screen, &roi)),
+        Ok(screen) => {
+            let analyzer = ColorAnalyzer::new();
+            if !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+                && is_clan_capital(&analyzer, &screen, &bot.screen_cfg)
+            {
+                Some(try_read_capital_report_and_cache(bot, &screen, &roi))
+            } else {
+                tracing::info!("Capital routine: langsung di luar ClanCapital (mis. CapitalRaidMap) -> skip HUD awal");
+                None
+            }
+        }
         Err(e) => {
             tracing::warn!("Capital routine: gagal capture HUD awal: {}", e);
             None
@@ -1437,6 +1590,8 @@ pub async fn run_capital_routine(bot: &mut Bot) -> Result<CapitalRoutineOutcome>
     let mut battles_run = 0u32;
     let mut last_remain: Option<u8> = None;
     let mut no_super_miner = false;
+    let mut storage_almost_full = false;
+    let mut storage_full_screenshot: Option<std::path::PathBuf> = None;
 
     for idx in 1..=MAX_CAPITAL_BATTLES_PER_VISIT {
         crate::control::check_control().await?;
@@ -1472,6 +1627,15 @@ pub async fn run_capital_routine(bot: &mut Bot) -> Result<CapitalRoutineOutcome>
                         last_remain,
                     );
                 }
+                if battle.note == "storage_almost_full" {
+                    tracing::warn!("Capital routine: Capital Gold hampir penuh (ConfirmAttackWindow setelah attack_2) -> Cancel & pulang.");
+                    storage_almost_full = true;
+                    let shot = xbemod_common::logs_path("capital_crops").join("capital_gold_almost_full.png");
+                    if shot.exists() {
+                        storage_full_screenshot = Some(shot);
+                    }
+                    break;
+                }
                 if !battle.returned_to_raid_map {
                     tracing::warn!("Capital routine: tidak kembali ke CapitalRaidMap setelah battle -> stop loop.");
                     break;
@@ -1484,6 +1648,12 @@ pub async fn run_capital_routine(bot: &mut Bot) -> Result<CapitalRoutineOutcome>
             "no_super_miner" => {
                 tracing::warn!("Capital routine: super_miner.png tidak tersedia -> tandai NoSuperMiner & keluar.");
                 no_super_miner = true;
+                break;
+            }
+            "storage_almost_full" => {
+                tracing::warn!("Capital routine: Capital Gold hampir penuh (ConfirmAttackWindow) -> Cancel & pulang.");
+                storage_almost_full = true;
+                storage_full_screenshot = entry.confirm_popup_path;
                 break;
             }
             "no_attacks_left" => {
@@ -1520,6 +1690,14 @@ pub async fn run_capital_routine(bot: &mut Bot) -> Result<CapitalRoutineOutcome>
         return Ok(CapitalRoutineOutcome::NoSuperMiner {
             battles_run,
             report: report_after.or(report_before),
+        });
+    }
+
+    if storage_almost_full {
+        return Ok(CapitalRoutineOutcome::StorageAlmostFull {
+            battles_run,
+            report: report_after.or(report_before),
+            screenshot_path: storage_full_screenshot,
         });
     }
 
