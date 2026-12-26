@@ -11,9 +11,10 @@ use std::time::Duration;
 use xbemod_vision::{Image, Match, Template, TemplateMatcher};
 
 pub const CAPITAL_PILLAR_TEMPLATE: &str = "assets/templates/capital/pillar_837_516.png";
-pub const CAPITAL_PEAK_PILLAR_TEMPLATE: &str = "assets/templates/capital/capitalpeak_pillar_683_415.png";
-pub const CAPITAL_PEAK_DEFAULT_PILLAR_REF: (i32, i32) = (683, 415);
-pub const CAPITAL_PEAK_REF_DIAMOND: (i32, i32, i32, i32) = (-110, 840, 16, 680);
+pub const CAPITAL_PEAK_PILLAR_TEMPLATE: &str = "assets/templates/capital/capitalpeak_pillar_890_532.png";
+pub const CAPITAL_PEAK_DEFAULT_PILLAR_REF: (i32, i32) = (890, 532);
+/// Reference diamond `(left, right, top, bottom)` when Capital Peak pillar is at `(890, 532)`.
+pub const CAPITAL_PEAK_REF_DIAMOND: (i32, i32, i32, i32) = (95, 1006, -11, 674);
 pub const CAPITAL_STONE_TEMPLATE: &str = "assets/templates/capital/stone_649_97.png";
 
 pub const CAPITAL_REF_DISTANCE: f32 = 448.17;
@@ -63,15 +64,17 @@ fn find_anchor(img: &Image, path_str: &str, region: (i32, i32, i32, i32), min_co
     matcher.find_best_region(img, &tmpl, region)
 }
 
-/// Compute dynamic diamond `(left, right, top, bottom)` anchored at live `pillar` `(px, py)` and `zoom`.
-pub fn compute_capital_diamond(
+/// Compute dynamic diamond `(left, right, top, bottom)` anchored at live `pillar` `(px, py)` and `zoom`
+/// using the supplied `ref_diamond`.
+pub fn compute_capital_diamond_with_ref(
     pillar_pos: (i32, i32),
     pillar_ref: (i32, i32),
+    ref_diamond: (i32, i32, i32, i32),
     zoom: f32,
 ) -> (i32, i32, i32, i32) {
     let (px, py) = pillar_pos;
     let (rx, ry) = pillar_ref;
-    let (rl, rr, rt, rb) = CAPITAL_REF_DIAMOND;
+    let (rl, rr, rt, rb) = ref_diamond;
     let left = px + (((rl - rx) as f32) * zoom).round() as i32;
     let right = px + (((rr - rx) as f32) * zoom).round() as i32;
     let top = py + (((rt - ry) as f32) * zoom).round() as i32;
@@ -79,17 +82,26 @@ pub fn compute_capital_diamond(
     (left, right, top, bottom)
 }
 
+/// Compute dynamic diamond `(left, right, top, bottom)` anchored at live `pillar` `(px, py)` and `zoom`.
+pub fn compute_capital_diamond(
+    pillar_pos: (i32, i32),
+    pillar_ref: (i32, i32),
+    zoom: f32,
+) -> (i32, i32, i32, i32) {
+    compute_capital_diamond_with_ref(pillar_pos, pillar_ref, CAPITAL_REF_DIAMOND, zoom)
+}
+
 /// Measure Clan Capital district scenery using `pillar_837_516.png` and `stone_649_97.png`.
 pub fn measure_capital_scenery(img: &Image) -> CapitalSceneryResult {
     let (iw, ih) = (img.width() as i32, img.height() as i32);
 
-    // Try Capital Peak pillar first around (683, 415)
+    // Try Capital Peak pillar first (single-anchor; Capital Peak top-right stone varies by level)
     let cp_ref = parse_ref_coords_from_filename(CAPITAL_PEAK_PILLAR_TEMPLATE)
         .unwrap_or(CAPITAL_PEAK_DEFAULT_PILLAR_REF);
     let cp_roi = (450.min(iw), 240.min(ih), iw, ih);
     if let Some(cp_match) = find_anchor(img, CAPITAL_PEAK_PILLAR_TEMPLATE, cp_roi, 0.76) {
         let (px, py) = cp_match.center();
-        let diamond = compute_capital_diamond((px, py), cp_ref, 1.0);
+        let diamond = compute_capital_diamond_with_ref((px, py), cp_ref, CAPITAL_PEAK_REF_DIAMOND, 1.0);
         return CapitalSceneryResult {
             pillar: Some(cp_match),
             stone: None,
@@ -178,11 +190,20 @@ pub async fn center_capital_camera(
             tracing::warn!("Capital Scenery: pillar belum ketemu (iter {}/{}), pakai diamond default", iter, max_iters);
             break;
         };
+        let (pinfo, pconf) = res
+            .pillar
+            .as_ref()
+            .map(|m| (m.center(), m.confidence))
+            .unwrap_or(((0, 0), 0.0));
         if dx.abs() <= tol && dy.abs() <= tol {
             tracing::info!(
-                "Capital Scenery: CENTER OK (iter {}/{}) zoom={:.3} delta=({},{}) diamond={:?}",
+                "Capital Scenery: CENTER OK (iter {}/{}) ref={:?} pillar={:?} conf={:.3} stone={} zoom={:.3} delta=({},{}) diamond={:?}",
                 iter,
                 max_iters,
+                res.pillar_ref,
+                pinfo,
+                pconf,
+                res.stone.is_some(),
                 res.zoom,
                 dx,
                 dy,
@@ -193,9 +214,13 @@ pub async fn center_capital_camera(
         let cdx = dx.clamp(-240, 240);
         let cdy = dy.clamp(-220, 220);
         tracing::info!(
-            "Capital Scenery: pan kamera (iter {}/{}) delta=({},{}) -> drag ({},{}) zoom={:.3}",
+            "Capital Scenery: pan kamera (iter {}/{}) ref={:?} pillar={:?} conf={:.3} stone={} delta=({},{}) -> drag ({},{}) zoom={:.3}",
             iter,
             max_iters,
+            res.pillar_ref,
+            pinfo,
+            pconf,
+            res.stone.is_some(),
             dx,
             dy,
             cdx,
@@ -244,5 +269,11 @@ mod tests {
         assert_eq!(d_shift, (-20, 935, -59, 653));
         let dist = (((693 - 649) as f32).powi(2) + ((543 - 97) as f32).powi(2)).sqrt();
         assert!((dist - CAPITAL_REF_DISTANCE).abs() < 0.05);
+
+        assert_eq!(parse_ref_coords_from_filename(CAPITAL_PEAK_PILLAR_TEMPLATE), Some((890, 532)));
+        let cp_ref = compute_capital_diamond_with_ref((890, 532), (890, 532), CAPITAL_PEAK_REF_DIAMOND, 1.0);
+        assert_eq!(cp_ref, CAPITAL_PEAK_REF_DIAMOND);
+        let cp_shift = compute_capital_diamond_with_ref((840, 522), (890, 532), CAPITAL_PEAK_REF_DIAMOND, 1.0);
+        assert_eq!(cp_shift, (45, 956, -21, 664));
     }
 }

@@ -169,69 +169,20 @@ fn has_nearby_frost_glow(img: &Image, cx: i32, cy: i32, half: i32) -> bool {
     false
 }
 
-fn is_white_deploy_line_pixel(p: [u8; 4]) -> bool {
-    if is_frost_glow_pixel(p) {
-        return false;
-    }
-    let min_c = p[0].min(p[1]).min(p[2]);
-    let max_c = p[0].max(p[1]).max(p[2]);
-    min_c >= 212 && max_c.saturating_sub(min_c) <= 42
-}
-
-fn is_orange_outer_stripe_pixel(p: [u8; 4]) -> bool {
-    p[0] >= 200 && p[1] >= 115 && p[1] <= 200 && p[2] <= 95 && p[0] > p[1].saturating_add(25)
-}
-
-fn is_deploy_grass_pixel(p: [u8; 4]) -> bool {
-    // Normal or glowing milky-green deployable grass.
-    p[1] >= 105 && p[1] >= p[0].saturating_add(6) && p[1] >= p[2].saturating_add(8)
-}
 
 fn is_pale_highlighted_grass_pixel(p: [u8; 4]) -> bool {
-    if is_frost_glow_pixel(p) {
+    if is_frost_glow_pixel(p) || is_water_pixel(p) {
         return false;
     }
-    // Glowing pale green/lavender-white grass seen on Clan Capital deployable zone.
-    p[1] >= 155 && p[0] >= 128 && p[2] >= 115 && p[1] >= p[0].saturating_sub(15)
+    // Glowing pale-green Clan Capital deployable strip (probed on Wizard Valley:
+    // deploy strip R=120..175 G=154..237 B=90..128 vs normal/outer grass B=62..82).
+    p[0] >= 115
+        && p[1] >= 150
+        && p[2] >= 88
+        && p[1] >= p[0].saturating_add(12)
+        && p[1] >= p[2].saturating_add(20)
 }
 
-fn sample_zone_patch(img: &Image, cx: i32, cy: i32, half: i32) -> (usize, usize, usize, usize, usize, usize) {
-    let (iw, ih) = (img.width() as i32, img.height() as i32);
-    let mut total = 0usize;
-    let mut grass = 0usize;
-    let mut pale_grass = 0usize;
-    let mut water = 0usize;
-    let mut white_line = 0usize;
-    let mut orange_stripe = 0usize;
-
-    for dy in (-half..=half).step_by(2) {
-        let py = cy + dy;
-        if py < 0 || py >= ih {
-            continue;
-        }
-        for dx in (-half..=half).step_by(2) {
-            let px = cx + dx;
-            if px < 0 || px >= iw {
-                continue;
-            }
-            let p = img.get_pixel(px as u32, py as u32).0;
-            total += 1;
-            if is_water_pixel(p) {
-                water += 1;
-            } else if is_white_deploy_line_pixel(p) {
-                white_line += 1;
-            } else if is_orange_outer_stripe_pixel(p) {
-                orange_stripe += 1;
-            } else if is_pale_highlighted_grass_pixel(p) {
-                pale_grass += 1;
-                grass += 1;
-            } else if is_deploy_grass_pixel(p) {
-                grass += 1;
-            }
-        }
-    }
-    (total, grass, pale_grass, water, white_line, orange_stripe)
-}
 
 fn push_unique_candidate(out: &mut Vec<(i32, i32)>, pt: (i32, i32), min_dist: i32) {
     if is_in_capital_hud(pt.0, pt.1) {
@@ -255,126 +206,277 @@ pub fn find_capital_deploy_candidates(img: &Image) -> Vec<(i32, i32)> {
 }
 
 /// Find ranked single-point deploy candidates inside the live Capital `diamond`.
-pub fn find_capital_deploy_candidates_in_diamond(img: &Image, diamond: (i32, i32, i32, i32)) -> Vec<(i32, i32)> {
-    let center = diamond_center(diamond);
-    // Prioritize bottom-right & bottom edges, then right/left/top.
-    let angles_deg: [f32; 16] = [
-        42.0, 58.0, 74.0, 92.0, 112.0, 26.0, 130.0, 10.0, 150.0, 350.0, 175.0, 205.0, 235.0, 265.0,
-        295.0, 325.0,
-    ];
-    let mut white_edge_pts: Vec<(i32, i32)> = Vec::new();
-    let mut pale_pts: Vec<(i32, i32)> = Vec::new();
-    let mut orange_pts: Vec<(i32, i32)> = Vec::new();
+pub const CAPITAL_DEPLOY_RAY_ANGLES_DEG: [f32; 16] = [
+    42.0, 58.0, 74.0, 92.0, 112.0, 26.0, 130.0, 10.0, 150.0, 350.0, 175.0, 205.0, 235.0, 265.0,
+    295.0, 325.0,
+];
+pub const CAPITAL_DEPLOY_RAY_MAX_R: i32 = 420;
+pub const CAPITAL_DEPLOY_RAY_MIN_R: i32 = 90;
+pub const CAPITAL_DEPLOY_PATCH_HALF: i32 = 10; // 21x21 step 2 -> 121 samples
+pub const CAPITAL_DEPLOY_MIN_PALE: usize = 25;
+pub const CAPITAL_DEPLOY_MAX_BLD: usize = 2;
+pub const CAPITAL_DEPLOY_MIN_DIST_PX: i32 = 36;
 
-    for deg in angles_deg {
+#[derive(Debug, Clone, Copy)]
+pub struct DeployCandidateTrace {
+    pub x: i32,
+    pub y: i32,
+    pub deg: f32,
+    pub radius: i32,
+    pub pale: usize,
+    pub total: usize,
+    pub water: usize,
+    pub bld: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DeployRayTrace {
+    pub deg: f32,
+    pub outer_pt: (i32, i32),
+    pub inner_pt: (i32, i32),
+    pub best: Option<DeployCandidateTrace>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeployPlanTrace {
+    pub center: (i32, i32),
+    pub rays: Vec<DeployRayTrace>,
+    pub candidates: Vec<DeployCandidateTrace>,
+}
+
+/// Sample a `21x21` (step 2 -> up to 121 pixels) patch around `(cx, cy)` for glowing
+/// pale-green deployable meadow pixels vs water and warm building/wall pixels.
+fn sample_deploy_strip_patch(img: &Image, cx: i32, cy: i32) -> (usize, usize, usize, usize) {
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    let mut total = 0usize;
+    let mut pale = 0usize;
+    let mut water = 0usize;
+    let mut bld = 0usize;
+
+    for dy in (-CAPITAL_DEPLOY_PATCH_HALF..=CAPITAL_DEPLOY_PATCH_HALF).step_by(2) {
+        let py = cy + dy;
+        if py < 0 || py >= ih {
+            continue;
+        }
+        for dx in (-CAPITAL_DEPLOY_PATCH_HALF..=CAPITAL_DEPLOY_PATCH_HALF).step_by(2) {
+            let px = cx + dx;
+            if px < 0 || px >= iw {
+                continue;
+            }
+            let p = img.get_pixel(px as u32, py as u32).0;
+            total += 1;
+            if is_water_pixel(p) {
+                water += 1;
+            } else if is_pale_highlighted_grass_pixel(p) {
+                pale += 1;
+            } else if p[0] >= 145 && p[0] > p[1].saturating_add(20) && p[2] < 110 {
+                bld += 1;
+            }
+        }
+    }
+    (total, pale, water, bld)
+}
+
+/// Pure dynamic Clan Capital deploy planner (zero hardcoded points, zero orange/meadow hacks):
+/// scans all 16 pizza-slice rays (`r=90..420`, step `10px`) inside `diamond` & outside HUD,
+/// picks the densest glowing pale-green deploy strip patch (`water=0`, `bld<=2`, `pale>=25/121`)
+/// per ray, sorts highest `pale` first, and deduplicates points closer than `36px`.
+pub fn trace_capital_deploy_candidates(
+    img: &Image,
+    diamond: (i32, i32, i32, i32),
+) -> DeployPlanTrace {
+    let center = diamond_center(diamond);
+    let mut rays: Vec<DeployRayTrace> = Vec::with_capacity(CAPITAL_DEPLOY_RAY_ANGLES_DEG.len());
+    let mut raw_hits: Vec<DeployCandidateTrace> = Vec::new();
+
+    for deg in CAPITAL_DEPLOY_RAY_ANGLES_DEG {
         let rad = deg.to_radians();
         let cos_a = rad.cos();
         let sin_a = rad.sin();
+        let outer_pt = (
+            center.0 + (CAPITAL_DEPLOY_RAY_MAX_R as f32 * cos_a) as i32,
+            center.1 + (CAPITAL_DEPLOY_RAY_MAX_R as f32 * sin_a) as i32,
+        );
+        let inner_pt = (
+            center.0 + (CAPITAL_DEPLOY_RAY_MIN_R as f32 * cos_a) as i32,
+            center.1 + (CAPITAL_DEPLOY_RAY_MIN_R as f32 * sin_a) as i32,
+        );
 
-        let mut last_pale: Option<(i32, i32)> = None;
-        let mut last_grass: Option<(i32, i32)> = None;
-        let mut passed_orange = false;
-
-        let mut r = 430i32;
-        while r >= 90 {
+        let mut best: Option<DeployCandidateTrace> = None;
+        let mut r = CAPITAL_DEPLOY_RAY_MIN_R;
+        while r <= CAPITAL_DEPLOY_RAY_MAX_R {
             let x = center.0 + (r as f32 * cos_a) as i32;
             let y = center.1 + (r as f32 * sin_a) as i32;
-            if is_in_capital_hud(x, y) || !is_inside_diamond(x, y, diamond) || has_nearby_frost_glow(img, x, y, 28) {
-                r -= 10;
-                continue;
-            }
-            let (tot, grass, pale, water, white_line, orange_stripe) = sample_zone_patch(img, x, y, 8);
-            if tot == 0 {
-                r -= 10;
-                continue;
-            }
-
-            if orange_stripe >= 4 && !passed_orange {
-                passed_orange = true;
-                let ix = center.0 + ((r - 28).max(90) as f32 * cos_a) as i32;
-                let iy = center.1 + ((r - 28).max(90) as f32 * sin_a) as i32;
-                let (_, _, _, iw_cnt, _, _) = sample_zone_patch(img, ix, iy, 6);
-                if iw_cnt == 0 {
-                    push_unique_candidate(&mut orange_pts, (ix, iy), 42);
+            if !is_in_capital_hud(x, y)
+                && is_inside_diamond(x, y, diamond)
+                && !has_nearby_frost_glow(img, x, y, 24)
+            {
+                let (total, pale, water, bld) = sample_deploy_strip_patch(img, x, y);
+                if total > 0
+                    && water == 0
+                    && bld <= CAPITAL_DEPLOY_MAX_BLD
+                    && pale >= CAPITAL_DEPLOY_MIN_PALE
+                    && best.as_ref().map_or(true, |b| pale > b.pale)
+                {
+                    best = Some(DeployCandidateTrace {
+                        x,
+                        y,
+                        deg,
+                        radius: r,
+                        pale,
+                        total,
+                        water,
+                        bld,
+                    });
                 }
             }
-
-            if white_line >= 4 && grass >= 6 && water == 0 {
-                // Step ~18px outward from the glowing white boundary onto the deployable side.
-                let ox = center.0 + ((r + 18) as f32 * cos_a) as i32;
-                let oy = center.1 + ((r + 18) as f32 * sin_a) as i32;
-                let (otot, ograss, _, owater, _, _) = sample_zone_patch(img, ox, oy, 8);
-                if otot > 0 && owater == 0 && ograss * 2 >= otot {
-                    push_unique_candidate(&mut white_edge_pts, (ox, oy), 42);
-                    break;
-                }
-                if let Some(lp) = last_pale.or(last_grass) {
-                    push_unique_candidate(&mut white_edge_pts, lp, 42);
-                    break;
-                }
-            }
-
-            if water == 0 && pale * 3 >= tot {
-                last_pale = Some((x, y));
-                last_grass = Some((x, y));
-            } else if water == 0 && grass * 2 >= tot {
-                last_grass = Some((x, y));
-            }
-            r -= 10;
+            r += 10;
         }
 
-        if let Some(lp) = last_pale {
-            push_unique_candidate(&mut pale_pts, lp, 42);
+        if let Some(b) = best {
+            raw_hits.push(b);
         }
+        rays.push(DeployRayTrace {
+            deg,
+            outer_pt,
+            inner_pt,
+            best,
+        });
     }
 
-    let mut out: Vec<(i32, i32)> = Vec::new();
-    for pt in white_edge_pts.into_iter().chain(pale_pts).chain(orange_pts) {
-        push_unique_candidate(&mut out, pt, 42);
-    }
-
-    // Inner meadow grid for dense lavender/pale deploy islands (like Capital Peak center patch).
-    let mut meadow_hits: Vec<(i32, i32, usize)> = Vec::new();
-    for my in (390..=540).step_by(22) {
-        for mx in (390..=570).step_by(22) {
-            if is_in_capital_hud(mx, my) || has_nearby_frost_glow(img, mx, my, 22) {
-                continue;
-            }
-            let (tot, grass, pale, water, _, _) = sample_zone_patch(img, mx, my, 10);
-            if water == 0 && (pale * 2 >= tot || (pale >= 6 && grass * 3 >= tot * 2)) {
-                meadow_hits.push((mx, my, pale));
-            }
+    raw_hits.sort_by(|a, b| b.pale.cmp(&a.pale).then_with(|| a.bld.cmp(&b.bld)));
+    let min_sq = (CAPITAL_DEPLOY_MIN_DIST_PX as i64) * (CAPITAL_DEPLOY_MIN_DIST_PX as i64);
+    let mut candidates: Vec<DeployCandidateTrace> = Vec::new();
+    for hit in raw_hits {
+        if candidates.iter().any(|c| {
+            let dx = (c.x - hit.x) as i64;
+            let dy = (c.y - hit.y) as i64;
+            dx * dx + dy * dy < min_sq
+        }) {
+            continue;
         }
-    }
-    meadow_hits.sort_by(|a, b| b.2.cmp(&a.2));
-    let mut prioritized: Vec<(i32, i32)> = Vec::new();
-    for (mx, my, _) in meadow_hits {
-        push_unique_candidate(&mut prioritized, (mx, my), 36);
+        candidates.push(hit);
     }
 
-    // Capital Peak center meadow & district corridor fallbacks
-    for pt in [
-        (480, 470),
-        (510, 490),
-        (450, 440),
-        (650, 445),
-        (585, 505),
-        (495, 565),
-        (390, 585),
-        (715, 415),
-        (295, 575),
-    ] {
-        let (_, _, _, water, _, _) = sample_zone_patch(img, pt.0, pt.1, 6);
-        if water == 0 && !has_nearby_frost_glow(img, pt.0, pt.1, 22) {
-            push_unique_candidate(&mut prioritized, pt, 36);
-        }
+    DeployPlanTrace {
+        center,
+        rays,
+        candidates,
+    }
+}
+
+pub fn find_capital_deploy_candidates_in_diamond(img: &Image, diamond: (i32, i32, i32, i32)) -> Vec<(i32, i32)> {
+    trace_capital_deploy_candidates(img, diamond)
+        .candidates
+        .into_iter()
+        .map(|c| (c.x, c.y))
+        .collect()
+}
+
+/// Render diamond, center crosshair, all 16 pizza-slice rays (r=90..420), and numbered
+/// dynamic pale-green deploy candidates with score legend.
+pub fn render_deploy_plan_overlay(
+    img: &Image,
+    diamond: (i32, i32, i32, i32),
+    plan: &DeployPlanTrace,
+) -> Image {
+    let mut ov = img.clone();
+    let iw = ov.width() as i32;
+    let ih = ov.height() as i32;
+
+    // 1. Diamond polygon (magenta)
+    draw_diamond_overlay(&mut ov, diamond);
+
+    // 2. 16 pizza-slice rays from center -> outer_pt (r=420) with r=90 inner tick & angle label
+    for ray in &plan.rays {
+        let ray_col = if ray.best.is_some() {
+            (0, 255, 110, 255)
+        } else {
+            (0, 190, 220, 255)
+        };
+        crate::helpers::pixels::draw_line(&mut ov, plan.center, ray.outer_pt, ray_col, 1);
+        crate::helpers::pixels::draw_rect(
+            &mut ov,
+            ray.inner_pt.0 - 2,
+            ray.inner_pt.1 - 2,
+            5,
+            5,
+            (255, 255, 255, 255),
+            1,
+        );
+        let rad = ray.deg.to_radians();
+        let lx = (plan.center.0 + (365.0 * rad.cos()) as i32).clamp(6, iw - 28);
+        let ly = (plan.center.1 + (365.0 * rad.sin()) as i32).clamp(50, ih - 135);
+        let deg_lbl = format!("{}", ray.deg as i32);
+        crate::helpers::pixels::draw_filled_rect_alpha(
+            &mut ov,
+            lx - 2,
+            ly - 2,
+            (deg_lbl.len() as u32) * 6 + 3,
+            11,
+            (0, 0, 0, 175),
+        );
+        crate::helpers::pixels::draw_text_5x7(&mut ov, lx, ly, &deg_lbl, 1, ray_col);
     }
 
-    for pt in out {
-        push_unique_candidate(&mut prioritized, pt, 36);
+    // 3. Center crosshair & label
+    let (cx, cy) = plan.center;
+    crate::helpers::pixels::draw_line(&mut ov, (cx - 18, cy), (cx + 18, cy), (255, 255, 255, 255), 3);
+    crate::helpers::pixels::draw_line(&mut ov, (cx, cy - 18), (cx, cy + 18), (255, 255, 255, 255), 3);
+    crate::helpers::pixels::draw_line(&mut ov, (cx - 14, cy), (cx + 14, cy), (255, 40, 40, 255), 2);
+    crate::helpers::pixels::draw_line(&mut ov, (cx, cy - 14), (cx, cy + 14), (255, 40, 40, 255), 2);
+    let clbl = format!("C({},{})", cx, cy);
+    crate::helpers::pixels::draw_filled_rect_alpha(
+        &mut ov,
+        cx + 8,
+        cy - 18,
+        (clbl.len() as u32) * 6 + 4,
+        11,
+        (0, 0, 0, 200),
+    );
+    crate::helpers::pixels::draw_text_5x7(&mut ov, cx + 10, cy - 16, &clbl, 1, (255, 255, 255, 255));
+
+    // 4. Numbered dynamic candidates (all green = pure pale-strip detection)
+    for (i, c) in plan.candidates.iter().enumerate() {
+        let col = (0, 255, 80, 255);
+        crate::helpers::pixels::draw_rect(
+            &mut ov,
+            c.x - CAPITAL_DEPLOY_PATCH_HALF,
+            c.y - CAPITAL_DEPLOY_PATCH_HALF,
+            (CAPITAL_DEPLOY_PATCH_HALF * 2 + 1) as u32,
+            (CAPITAL_DEPLOY_PATCH_HALF * 2 + 1) as u32,
+            (0, 0, 0, 255),
+            2,
+        );
+        crate::helpers::pixels::draw_rect(
+            &mut ov,
+            c.x - CAPITAL_DEPLOY_PATCH_HALF + 1,
+            c.y - CAPITAL_DEPLOY_PATCH_HALF + 1,
+            (CAPITAL_DEPLOY_PATCH_HALF * 2 - 1) as u32,
+            (CAPITAL_DEPLOY_PATCH_HALF * 2 - 1) as u32,
+            col,
+            2,
+        );
+        let num = format!("{}", i + 1);
+        let tw = (num.len() as u32) * 12;
+        let tx = (c.x - (tw as i32) / 2).clamp(2, iw - tw as i32 - 2);
+        let ty = (c.y - 28).clamp(50, ih - 20);
+        crate::helpers::pixels::draw_filled_rect_alpha(&mut ov, tx - 2, ty - 2, tw + 4, 18, (0, 0, 0, 215));
+        crate::helpers::pixels::draw_text_5x7(&mut ov, tx, ty, &num, 2, col);
     }
 
-    prioritized
+    // 5. Compact legend bar
+    let legend = format!(
+        "DYNAMIC DEPLOY TOTAL={} (0 HARDCODE) | MIN_PALE={} MAX_BLD={} | 16 RAYS R={}..{}",
+        plan.candidates.len(),
+        CAPITAL_DEPLOY_MIN_PALE,
+        CAPITAL_DEPLOY_MAX_BLD,
+        CAPITAL_DEPLOY_RAY_MIN_R,
+        CAPITAL_DEPLOY_RAY_MAX_R
+    );
+    crate::helpers::pixels::draw_filled_rect_alpha(&mut ov, 10, 50, (legend.len() as u32) * 6 + 10, 14, (0, 0, 0, 210));
+    crate::helpers::pixels::draw_text_5x7(&mut ov, 15, 53, &legend, 1, (0, 255, 110, 255));
+    ov
 }
 
 /// Merge glowing deploy candidates across up to `frames` captures (`200ms` apart) so pulsed

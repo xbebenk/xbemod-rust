@@ -4743,9 +4743,29 @@ fn loaded_capital_return_to_capital_template() -> Option<&'static Template> {
     TMPL.get_or_init(|| Template::load(&resolve_capital_template("return_to_capital.png")).ok()).as_ref()
 }
 
+fn resolve_screen_template(file: &str) -> PathBuf {
+    let local = Path::new("assets").join("templates").join("screens").join(file);
+    if xbemod_vision::assets::exists(&local) {
+        local
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("templates")
+            .join("screens")
+            .join(file)
+    }
+}
+
+fn loaded_capital_end_battle_template() -> Option<&'static Template> {
+    static TMPL: OnceLock<Option<Template>> = OnceLock::new();
+    TMPL.get_or_init(|| Template::load(&resolve_screen_template("attack_page.png")).ok()).as_ref()
+}
+
 fn loaded_capital_surrender_template() -> Option<&'static Template> {
     static TMPL: OnceLock<Option<Template>> = OnceLock::new();
-    TMPL.get_or_init(|| Template::load(&resolve_capital_template("attackpage_surrender.png")).ok()).as_ref()
+    TMPL.get_or_init(|| Template::load(&resolve_screen_template("attack_page_surrender.png")).ok()).as_ref()
 }
 
 fn loaded_capital_return_map_template() -> Option<&'static Template> {
@@ -4794,20 +4814,39 @@ pub fn probe_capital_raid_map(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCS
 pub fn is_attack_page_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> bool {
     let pxs = [PixelPoint::rgb(29, 121, 0xAA, 0x0C, 0xD3), PixelPoint::rgb(1044, 99, 0x92, 0xB3, 0xCC)];
     if !all_match(analyzer, img, &pxs, 35) { return false; }
-    let Some(tmpl) = loaded_capital_surrender_template() else { return false; };
-    verify_template_in_rect(img, tmpl, ATTACK_PAGE_CAPITAL_SURRENDER_ROI, 0.80, "attackpage_surrender")
+    let end_ok = loaded_capital_end_battle_template()
+        .map(|tmpl| verify_template_in_rect(img, tmpl, ATTACK_PAGE_CAPITAL_SURRENDER_ROI, 0.80, "attack_page"))
+        .unwrap_or(false);
+    if end_ok {
+        return true;
+    }
+    loaded_capital_surrender_template()
+        .map(|tmpl| verify_template_in_rect(img, tmpl, ATTACK_PAGE_CAPITAL_SURRENDER_ROI, 0.80, "attack_page_surrender"))
+        .unwrap_or(false)
 }
 
 pub fn probe_attack_page_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> (bool, bool, Option<f32>) {
     let pxs = [PixelPoint::rgb(29, 121, 0xAA, 0x0C, 0xD3), PixelPoint::rgb(1044, 99, 0x92, 0xB3, 0xCC)];
     let ok0 = analyzer.color_at(img, pxs[0].x, pxs[0].y, pxs[0].color, 35);
     let ok1 = analyzer.color_at(img, pxs[1].x, pxs[1].y, pxs[1].color, 35);
-    let conf = loaded_capital_surrender_template().and_then(|t| {
-        TemplateMatcher { min_confidence: 0.0, ..Default::default() }
-            .find_best_region(img, t, (ATTACK_PAGE_CAPITAL_SURRENDER_ROI.0, ATTACK_PAGE_CAPITAL_SURRENDER_ROI.1, ATTACK_PAGE_CAPITAL_SURRENDER_ROI.0 + ATTACK_PAGE_CAPITAL_SURRENDER_ROI.2 as i32, ATTACK_PAGE_CAPITAL_SURRENDER_ROI.1 + ATTACK_PAGE_CAPITAL_SURRENDER_ROI.3 as i32))
-            .map(|m| m.confidence)
-    });
-    (ok0, ok1, conf)
+    let region = (
+        ATTACK_PAGE_CAPITAL_SURRENDER_ROI.0,
+        ATTACK_PAGE_CAPITAL_SURRENDER_ROI.1,
+        ATTACK_PAGE_CAPITAL_SURRENDER_ROI.0 + ATTACK_PAGE_CAPITAL_SURRENDER_ROI.2 as i32,
+        ATTACK_PAGE_CAPITAL_SURRENDER_ROI.1 + ATTACK_PAGE_CAPITAL_SURRENDER_ROI.3 as i32,
+    );
+    let matcher = TemplateMatcher { min_confidence: 0.0, ..Default::default() };
+    let end_conf = loaded_capital_end_battle_template()
+        .and_then(|t| matcher.find_best_region(img, t, region).map(|m| m.confidence));
+    let sur_conf = loaded_capital_surrender_template()
+        .and_then(|t| matcher.find_best_region(img, t, region).map(|m| m.confidence));
+    let best_conf = match (end_conf, sur_conf) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    (ok0, ok1, best_conf)
 }
 
 pub fn is_return_map_capital(analyzer: &ColorAnalyzer, img: &Image, _cfg: &CoCScreenConfig) -> bool {

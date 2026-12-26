@@ -6210,6 +6210,24 @@ impl ConfigApp {
                                     },
                                 );
                             }
+
+                            if ui
+                                .button(format!("{}  Test Deploy Plan", icons::CROSSHAIR))
+                                .on_hover_text("Read-only (requires AttackPageCapital with attack bar): center camera, draw diamond + center + 16 pizza-slice rays + numbered candidates color-coded by source, save Logs/capital_crops/deploy_plan_raw.png & deploy_plan_overlay.png (NO troop tap)")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Deploy Plan...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    false,
+                                    false,
+                                    "Planning Capital Deploy...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_deploy_plan(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
                         });
                     });
                     if s.vision_pending {

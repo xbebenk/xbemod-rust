@@ -3609,6 +3609,95 @@ pub async fn test_capital_frost_density(bot: &mut crate::Bot) -> Result<String> 
     ))
 }
 
+/// Vision Tester (read-only, zero troop taps): requires `AttackPageCapital` with visible attack bar.
+/// Centers camera using the live `center_capital_camera` helper, saves `deploy_plan_raw.png` and
+/// `deploy_plan_overlay.png` with diamond, center crosshair, all 16 pizza-slice rays (r=90..430),
+/// and numbered deploy candidates color-coded by origin.
+pub async fn test_capital_deploy_plan(bot: &mut crate::Bot) -> Result<String> {
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let initial = crate::helpers::pixels::grab_screen(
+        &*bot.emulator,
+        &mut *bot.capture,
+        &bot.screenshot_path,
+    )
+    .await?;
+    let is_cap_page = crate::screen::is_attack_page_capital(&analyzer, &initial, &bot.screen_cfg);
+    let is_cap_hud = crate::capital::attack::is_capital_battle_hud_visible(&analyzer, &initial, &bot.screen_cfg);
+    if !is_cap_page && !is_cap_hud {
+        let step = crate::screen::detect_screen(&analyzer, &initial, &bot.screen_cfg);
+        return Ok(format!(
+            "DeployPlan ABORTED: requires AttackPageCapital (is_cap_page={} is_cap_hud={} current={:?})",
+            is_cap_page, is_cap_hud, step
+        ));
+    }
+    tracing::info!(
+        "DeployPlan: Capital screen OK (is_cap_page={} is_cap_hud={})",
+        is_cap_page,
+        is_cap_hud
+    );
+
+    let (centered, scenery) = crate::capital::scenery::center_capital_camera(bot, 35, 3).await?;
+    let diamond = scenery.diamond;
+    let plan = crate::capital::attack::trace_capital_deploy_candidates(&centered, diamond);
+
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = centered.save(dbg_dir.join("deploy_plan_raw.png"));
+    let ov = crate::capital::attack::render_deploy_plan_overlay(&centered, diamond, &plan);
+    let _ = ov.save(dbg_dir.join("deploy_plan_overlay.png"));
+
+    let cand_desc = plan
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            format!(
+                "#{}({},{})[{}deg r={} pale={}/{} wat={} bld={}]",
+                i + 1,
+                c.x,
+                c.y,
+                c.deg as i32,
+                c.radius,
+                c.pale,
+                c.total,
+                c.water,
+                c.bld
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let ray_desc = plan
+        .rays
+        .iter()
+        .map(|r| match r.best {
+            Some(b) => format!("{}deg->({},{})[pale={}/{}]", r.deg as i32, b.x, b.y, b.pale, b.total),
+            None => format!("{}deg->none", r.deg as i32),
+        })
+        .collect::<Vec<_>>()
+        .join(" ; ");
+
+    tracing::info!(
+        "DeployPlan: measured={} zoom={:.3} diamond={:?} center={:?} total={} (0 hardcoded)",
+        scenery.measured,
+        scenery.zoom,
+        diamond,
+        plan.center,
+        plan.candidates.len()
+    );
+    tracing::info!("DeployPlan Candidates: {}", cand_desc);
+    tracing::info!("DeployPlan Rays(16): {}", ray_desc);
+
+    Ok(format!(
+        "DeployPlan | measured={} zoom={:.3} diamond={:?} center={:?} | total={} | [{}] | saved Logs/capital_crops/deploy_plan_raw.png & deploy_plan_overlay.png",
+        scenery.measured,
+        scenery.zoom,
+        diamond,
+        plan.center,
+        plan.candidates.len(),
+        cand_desc
+    ))
+}
+
 /// Inspect Clan Games schedule/calibration/template counts and save a fresh 1080x760 capture
 /// under `Logs/cg_capture_YYYYMMDD_HHMMSS.png` for template cropping.
 pub async fn test_clan_games_status(bot: &mut crate::Bot) -> Result<String> {
