@@ -1745,6 +1745,24 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(6.0);
 
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.attack.battle_speed,
+                    xbemod_common::tr("settings.strategy.battle_speed"),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(xbemod_common::tr("settings.strategy.battle_speed_desc"))
+                            .small()
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(xbemod_common::tr("settings.strategy.saved_army"))

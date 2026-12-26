@@ -2,6 +2,7 @@
 //! and live battle monitor.
 
 use crate::attack::bar::{merge_post_event_bar, sync_hero_positions};
+use crate::attack::battle_speed::try_activate_battle_speed;
 use crate::attack::models::{AttackBar, AttackSummary, LootInfo, UnitKind};
 use crate::attack::roi::AttackRoiConfig;
 use crate::attack::search::{
@@ -1851,6 +1852,7 @@ pub(crate) async fn monitor_battle_with_spells(
     }
     let mut hero_sync_at: Option<Instant> =
         event_rescan_at.map(|_| Instant::now() + Duration::from_millis(1200));
+    let mut battle_speed_activated = false;
 
     loop {
         check_control().await?;
@@ -1927,6 +1929,9 @@ pub(crate) async fn monitor_battle_with_spells(
                 }
             }
             ScreenStep::AttackPage => {
+                // Click the Battle Speed button as soon as it appears (once per battle).
+                try_activate_battle_speed(bot, &img, &mut battle_speed_activated).await?;
+
                 if let Some(due_sync) = hero_sync_at {
                     let any_hero_due = dropped_heroes.iter().any(|h| {
                         let d = Duration::from_secs(

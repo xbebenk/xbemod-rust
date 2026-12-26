@@ -1,6 +1,7 @@
 //! Search, AttackBar detection, and Attack execution modules (SmartFarm & CSV).
 
 pub mod bar;
+pub mod battle_speed;
 pub mod csv;
 pub mod models;
 pub mod report;
