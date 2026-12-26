@@ -3550,6 +3550,49 @@ pub async fn test_capital_scenery(bot: &mut crate::Bot) -> Result<String> {
     ))
 }
 
+/// Vision Tester (read-only): inspect brown building density vs active frost glow in scout/battle mode,
+/// saving `Logs/capital_crops/frost_density_raw.png` and `Logs/capital_crops/frost_density_overlay.png`.
+pub async fn test_capital_frost_density(bot: &mut crate::Bot) -> Result<String> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("frost_density_raw.png"));
+
+    let scenery = crate::capital::scenery::measure_capital_scenery(&screen);
+    let diamond = scenery.diamond;
+    let (cells, top) = crate::capital::attack::score_frost_density_grid(&screen, diamond);
+    let frozen_cnt = cells.iter().filter(|c| c.frozen).count();
+
+    let mut overlay = screen.clone();
+    crate::capital::attack::draw_frost_density_overlay(&mut overlay, &cells, &top);
+    let _ = overlay.save(dbg_dir.join("frost_density_overlay.png"));
+
+    let top_desc = top
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            format!(
+                "#{}({},{}) b={}({:.0}%) f={}",
+                i + 1,
+                c.x,
+                c.y,
+                c.brown_count,
+                c.brown_ratio * 100.0,
+                c.frost_count
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    Ok(format!(
+        "FrostDensity | measured={} diamond={:?} | cells={} frozen={} | top=[{}] | saved frost_density_raw.png & frost_density_overlay.png",
+        scenery.measured, diamond, cells.len(), frozen_cnt, top_desc
+    ))
+}
+
 /// Inspect Clan Games schedule/calibration/template counts and save a fresh 1080x760 capture
 /// under `Logs/cg_capture_YYYYMMDD_HHMMSS.png` for template cropping.
 pub async fn test_clan_games_status(bot: &mut crate::Bot) -> Result<String> {

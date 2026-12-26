@@ -1,4 +1,4 @@
-//! Clan Capital district scenery measurement & camera centering using `pillar_693_543.png`
+//! Clan Capital district scenery measurement & camera centering using `pillar_837_516.png`
 //! and `stone_649_97.png` (no zoom-out needed; computes live zoom + dynamic diamond).
 
 use crate::bot::Bot;
@@ -10,19 +10,19 @@ use std::path::Path;
 use std::time::Duration;
 use xbemod_vision::{Image, Match, Template, TemplateMatcher};
 
-pub const CAPITAL_PILLAR_TEMPLATE: &str = "assets/templates/capital/pillar_693_543.png";
+pub const CAPITAL_PILLAR_TEMPLATE: &str = "assets/templates/capital/pillar_837_516.png";
 pub const CAPITAL_PEAK_PILLAR_TEMPLATE: &str = "assets/templates/capital/capitalpeak_pillar_683_415.png";
 pub const CAPITAL_PEAK_DEFAULT_PILLAR_REF: (i32, i32) = (683, 415);
 pub const CAPITAL_PEAK_REF_DIAMOND: (i32, i32, i32, i32) = (-110, 840, 16, 680);
 pub const CAPITAL_STONE_TEMPLATE: &str = "assets/templates/capital/stone_649_97.png";
 
 pub const CAPITAL_REF_DISTANCE: f32 = 448.17;
-/// Reference diamond `(left, right, top, bottom)` when pillar is at `(693, 543)` and stone at `(649, 97)`.
-pub const CAPITAL_REF_DIAMOND: (i32, i32, i32, i32) = (-100, 838, 16, 694);
-pub const CAPITAL_DEFAULT_PILLAR_REF: (i32, i32) = (693, 543);
+/// Reference diamond `(left, right, top, bottom)` when pillar is at `(837, 516)` and stone at `(649, 97)`.
+pub const CAPITAL_REF_DIAMOND: (i32, i32, i32, i32) = (30, 985, -49, 663);
+pub const CAPITAL_DEFAULT_PILLAR_REF: (i32, i32) = (837, 516);
 pub const CAPITAL_DEFAULT_STONE_REF: (i32, i32) = (649, 97);
 
-/// Parse reference coordinates from filenames like `pillar_693_543.png` or `stone_649_97.png`.
+/// Parse reference coordinates from filenames like `pillar_837_516.png` or `stone_649_97.png`.
 pub fn parse_ref_coords_from_filename(path: &str) -> Option<(i32, i32)> {
     let stem = Path::new(path).file_stem()?.to_str()?;
     let parts: Vec<&str> = stem.split('_').collect();
@@ -79,7 +79,7 @@ pub fn compute_capital_diamond(
     (left, right, top, bottom)
 }
 
-/// Measure Clan Capital district scenery using `pillar_693_543.png` and `stone_649_97.png`.
+/// Measure Clan Capital district scenery using `pillar_837_516.png` and `stone_649_97.png`.
 pub fn measure_capital_scenery(img: &Image) -> CapitalSceneryResult {
     let (iw, ih) = (img.width() as i32, img.height() as i32);
 
@@ -164,7 +164,7 @@ pub fn measure_capital_scenery(img: &Image) -> CapitalSceneryResult {
     }
 }
 
-/// Center Clan Capital district camera using `pillar_693_543.png` (without zoom-out).
+/// Center Clan Capital district camera using `pillar_837_516.png` (without zoom-out).
 pub async fn center_capital_camera(
     bot: &mut Bot,
     tol: i32,
@@ -236,12 +236,12 @@ mod tests {
 
     #[test]
     fn parses_capital_anchor_coords_and_computes_ref_diamond() {
-        assert_eq!(parse_ref_coords_from_filename(CAPITAL_PILLAR_TEMPLATE), Some((693, 543)));
+        assert_eq!(parse_ref_coords_from_filename(CAPITAL_PILLAR_TEMPLATE), Some((837, 516)));
         assert_eq!(parse_ref_coords_from_filename(CAPITAL_STONE_TEMPLATE), Some((649, 97)));
-        let d_ref = compute_capital_diamond((693, 543), (693, 543), 1.0);
+        let d_ref = compute_capital_diamond((837, 516), (837, 516), 1.0);
         assert_eq!(d_ref, CAPITAL_REF_DIAMOND);
-        let d_shift = compute_capital_diamond((643, 533), (693, 543), 1.0);
-        assert_eq!(d_shift, (-150, 788, 6, 684));
+        let d_shift = compute_capital_diamond((787, 506), (837, 516), 1.0);
+        assert_eq!(d_shift, (-20, 935, -59, 653));
         let dist = (((693 - 649) as f32).powi(2) + ((543 - 97) as f32).powi(2)).sqrt();
         assert!((dist - CAPITAL_REF_DISTANCE).abs() < 0.05);
     }

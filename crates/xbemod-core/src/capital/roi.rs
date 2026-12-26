@@ -121,7 +121,7 @@ impl Default for CapitalRoiConfig {
             district_tap_offset: (0, 0, 60, 100),
             attack_1_rect: (595, 670, 95, 38),
             close_attacknow_rect: (940, 120, 75, 75),
-            super_miner_rect: (89, 263, 87, 87),
+            super_miner_rect: (85, 265, 820, 80),
             attack_2_rect: (830, 405, 145, 45),
             attack_min_confidence: 0.78,
             attackpage_surrender_rect: (20, 585, 115, 35),
@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(cfg.report_medal_rect, (910, 88, 105, 20));
         assert_eq!(cfg.report_trophy_rect, (90, 109, 58, 22));
         assert_eq!(cfg.attack_1_rect, (595, 670, 95, 38));
-        assert_eq!(cfg.super_miner_rect, (89, 263, 87, 87));
+        assert_eq!(cfg.super_miner_rect, (85, 265, 820, 80));
         assert_eq!(cfg.attack_2_rect, (830, 405, 145, 45));
         assert!(cfg.camera_pan_dy < 0);
     }

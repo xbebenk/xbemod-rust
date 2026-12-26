@@ -9,7 +9,7 @@ use crate::attack::spells::{detect_troop_health_bars, HealthBarHit};
 use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
 use crate::helpers::click::{rand_range, tap_rect_random};
-use crate::helpers::pixels::{draw_rect, grab_screen};
+use crate::helpers::pixels::{draw_line, draw_rect, draw_text_5x7, grab_screen};
 use super::scenery::{center_capital_camera, CAPITAL_REF_DIAMOND};
 use crate::screen::{detect_screen, is_attack_page_capital, is_capital_raid_map, is_next_raid_capital, is_return_map_capital, ScreenStep};
 use crate::village::scenery::{diamond_center, is_inside_diamond};
@@ -111,6 +111,36 @@ fn is_in_capital_hud(x: i32, y: i32) -> bool {
     false
 }
 
+fn draw_diamond_overlay(ov: &mut Image, diamond: (i32, i32, i32, i32)) {
+    let (l, r, t, b) = diamond;
+    let cx = (l + r) / 2;
+    let cy = (t + b) / 2;
+    let col = (255, 0, 255, 255);
+    draw_line(ov, (l, cy), (cx, t), col, 2);
+    draw_line(ov, (cx, t), (r, cy), col, 2);
+    draw_line(ov, (r, cy), (cx, b), col, 2);
+    draw_line(ov, (cx, b), (l, cy), col, 2);
+}
+/// HUD exclusion mask dedicated to density scanning (x=60..=980, y=65..=635,
+/// without altering `is_in_capital_hud` used for troop deploy).
+fn is_in_capital_density_hud(x: i32, y: i32) -> bool {
+    if y < 65 || y > 635 || x < 60 || x > 980 {
+        return true;
+    }
+    if x < 215 && y < 205 {
+        return true;
+    }
+    if x > 790 && y < 135 {
+        return true;
+    }
+    if x < 165 && y > 555 {
+        return true;
+    }
+    if x > 785 && y > 535 {
+        return true;
+    }
+    false
+}
 fn is_water_pixel(p: [u8; 4]) -> bool {
     p[2] >= 120 && p[2] > p[1].saturating_add(15) && p[2] > p[0].saturating_add(30)
 }
@@ -447,6 +477,321 @@ pub fn detect_capital_enemy_bars(img: &Image, diamond: (i32, i32, i32, i32)) -> 
         .collect()
 }
 
+/// Pure density-based Frost targeting (independent of troop healthbars):
+/// - Rejects cells that are frozen, `< 120px` from any detected frozen cell (Frost diameter 120px),
+///   `< 120px` from any prior cast in `frost_history`, or overlapping water.
+/// - Picks the remaining cell with the highest `brown_count` across the diamond.
+pub const FROST_RADIUS_PX: i64 = 60;
+pub const FROST_DIAMETER_PX: i64 = 120;
+
+/// Sum `brown_count` of all non-frozen cells within `radius_px` of `(cx, cy)`.
+pub fn cluster_brown_score(cells: &[FrostDensityCell], cx: i32, cy: i32, radius_px: i64) -> usize {
+    let r_sq = radius_px * radius_px;
+    cells
+        .iter()
+        .filter(|c| {
+            !c.frozen && {
+                let dx = (c.x - cx) as i64;
+                let dy = (c.y - cy) as i64;
+                dx * dx + dy * dy <= r_sq
+            }
+        })
+        .map(|c| c.brown_count)
+        .sum()
+}
+
+/// Pick best Frost target cell using `FROST_RADIUS_PX` (60px) cluster score.
+/// Pass 1 avoids any overlap (`< 120px` from frozen cells or `frost_history`).
+/// Pass 2 (fallback) allows overlap when no separated cluster remains.
+/// Returns `(cell, cluster_score, used_overlap_fallback)`.
+pub const FROST_DEPLOY_DIST_SCALE_PX: f32 = 300.0;
+pub const FROST_MIN_DEPLOY_DIST_PX: i64 = 120;
+pub const FROST_MIN_CELL_RATIO: f32 = 0.05;
+
+fn pick_frost_density_target_inner(
+    _img: &Image,
+    cells: &[FrostDensityCell],
+    frost_history: &[(i32, i32)],
+    deploy_origin: Option<(i32, i32)>,
+) -> Option<(FrostDensityCell, usize, f32, bool)> {
+    let min_frost_dist_sq = FROST_DIAMETER_PX * FROST_DIAMETER_PX;
+    let min_deploy_dist_sq = FROST_MIN_DEPLOY_DIST_PX * FROST_MIN_DEPLOY_DIST_PX;
+    let is_near_frozen = |cx: i32, cy: i32| -> bool {
+        cells.iter().any(|c| {
+            c.frozen && {
+                let dx = (cx - c.x) as i64;
+                let dy = (cy - c.y) as i64;
+                dx * dx + dy * dy < min_frost_dist_sq
+            }
+        })
+    };
+    let is_near_history = |cx: i32, cy: i32| -> bool {
+        frost_history.iter().any(|&(fx, fy)| {
+            let dx = (cx - fx) as i64;
+            let dy = (cy - fy) as i64;
+            dx * dx + dy * dy < min_frost_dist_sq
+        })
+    };
+    let is_near_deploy = |cx: i32, cy: i32| -> bool {
+        match deploy_origin {
+            Some((ox, oy)) => {
+                let dx = (cx - ox) as i64;
+                let dy = (cy - oy) as i64;
+                dx * dx + dy * dy < min_deploy_dist_sq
+            }
+            None => false,
+        }
+    };
+    let rank_of = |c: &FrostDensityCell, score: usize| -> f32 {
+        match deploy_origin {
+            Some((ox, oy)) => {
+                let dx = (c.x - ox) as f32;
+                let dy = (c.y - oy) as f32;
+                let dist = (dx * dx + dy * dy).sqrt();
+                (score as f32) / (1.0 + dist / FROST_DEPLOY_DIST_SCALE_PX)
+            }
+            None => score as f32,
+        }
+    };
+    let best_pass = |allow_overlap: bool, allow_near_deploy: bool, min_ratio: f32| -> Option<(FrostDensityCell, usize, f32)> {
+        cells
+            .iter()
+            .copied()
+            .filter(|c| {
+                !c.frozen
+                    && c.brown_ratio >= min_ratio
+                    && (allow_overlap || (!is_near_frozen(c.x, c.y) && !is_near_history(c.x, c.y)))
+                    && (allow_near_deploy || !is_near_deploy(c.x, c.y))
+            })
+            .map(|c| {
+                let score = cluster_brown_score(cells, c.x, c.y, FROST_RADIUS_PX);
+                let rank = rank_of(&c, score);
+                (c, score, rank)
+            })
+            .filter(|&(_, score, _)| score > 0)
+            .max_by(|&(ca, sa, ra), &(cb, sb, rb)| {
+                ra.total_cmp(&rb)
+                    .then_with(|| (sa, ca.brown_count).cmp(&(sb, cb.brown_count)))
+            })
+    };
+
+    // Pass 1: separated (>=120px Frost), outside deploy zone (>=120px), real building cell (>=5%)
+    if let Some((c, score, rank)) = best_pass(false, false, FROST_MIN_CELL_RATIO) {
+        return Some((c, score, rank, false));
+    }
+    // Pass 2: separated (>=120px Frost), outside deploy zone (>=120px), any positive score
+    if let Some((c, score, rank)) = best_pass(false, false, 0.0) {
+        return Some((c, score, rank, false));
+    }
+    // Pass 3: map saturated fallback - allow Frost overlap / near deploy if still non-frozen
+    best_pass(true, true, 0.0).map(|(c, score, rank)| (c, score, rank, true))
+}
+
+/// Log honest diagnostics explaining why each top building candidate was kept or skipped,
+/// including building cells (>= 5%) rejected solely for falling outside `diamond`.
+fn log_frost_eval_summary(
+    img: &Image,
+    cells: &[FrostDensityCell],
+    frost_history: &[(i32, i32)],
+    deploy_origin: (i32, i32),
+    diamond: (i32, i32, i32, i32),
+    picked: (FrostDensityCell, usize, f32, bool),
+) {
+    let min_frost_sq = FROST_DIAMETER_PX * FROST_DIAMETER_PX;
+    let min_deploy_sq = FROST_MIN_DEPLOY_DIST_PX * FROST_MIN_DEPLOY_DIST_PX;
+    let is_near_frozen = |cx: i32, cy: i32| -> bool {
+        cells.iter().any(|c| {
+            c.frozen && {
+                let dx = (cx - c.x) as i64;
+                let dy = (cy - c.y) as i64;
+                dx * dx + dy * dy < min_frost_sq
+            }
+        })
+    };
+    let is_near_history = |cx: i32, cy: i32| -> bool {
+        frost_history.iter().any(|&(fx, fy)| {
+            let dx = (cx - fx) as i64;
+            let dy = (cy - fy) as i64;
+            dx * dx + dy * dy < min_frost_sq
+        })
+    };
+    let is_near_deploy = |cx: i32, cy: i32| -> bool {
+        let dx = (cx - deploy_origin.0) as i64;
+        let dy = (cy - deploy_origin.1) as i64;
+        dx * dx + dy * dy < min_deploy_sq
+    };
+
+    let mut n_frozen = 0usize;
+    let mut n_low_ratio = 0usize;
+    let mut n_near_frost = 0usize;
+    let mut n_near_deploy = 0usize;
+    let mut n_ok = 0usize;
+
+    let mut top_cells: Vec<(FrostDensityCell, usize, f32, f32, &'static str)> = Vec::new();
+    for c in cells.iter().copied() {
+        if c.frozen {
+            n_frozen += 1;
+            continue;
+        }
+        if c.brown_count == 0 {
+            continue;
+        }
+        let ddx = (c.x - deploy_origin.0) as f32;
+        let ddy = (c.y - deploy_origin.1) as f32;
+        let dist = (ddx * ddx + ddy * ddy).sqrt();
+        let score = cluster_brown_score(cells, c.x, c.y, FROST_RADIUS_PX);
+        let rank = (score as f32) / (1.0 + dist / FROST_DEPLOY_DIST_SCALE_PX);
+        let status = if is_near_frozen(c.x, c.y) || is_near_history(c.x, c.y) {
+            n_near_frost += 1;
+            "SKIP_NEAR_FROST_<120PX"
+        } else if is_near_deploy(c.x, c.y) {
+            n_near_deploy += 1;
+            "SKIP_NEAR_DEPLOY_<120PX"
+        } else if c.brown_ratio < FROST_MIN_CELL_RATIO {
+            n_low_ratio += 1;
+            "SKIP_LOW_RATIO_<5%"
+        } else {
+            n_ok += 1;
+            "OK"
+        };
+        top_cells.push((c, score, rank, dist, status));
+    }
+
+    // Count & sample building cells (>= 5%) inside HUD bounds but outside `diamond`
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    let mut outside_hits: Vec<(i32, i32, f32, usize)> = Vec::new();
+    let mut y = 65i32;
+    while y <= 635 {
+        let mut x = 60i32;
+        while x <= 980 {
+            if !is_in_capital_density_hud(x, y) && !is_inside_diamond(x, y, diamond) {
+                let mut total = 0usize;
+                let mut score = 0usize;
+                let mut py = (y - 24).max(65);
+                let py_end = (y + 24).min(635).min(ih - 1);
+                while py <= py_end {
+                    let mut px = (x - 24).max(60);
+                    let px_end = (x + 24).min(980).min(iw - 1);
+                    while px <= px_end {
+                        let p = img.get_pixel(px as u32, py as u32).0;
+                        total += 1;
+                        if !is_strong_frost_pixel(p) {
+                            score += building_pixel_score(p);
+                        }
+                        px += 2;
+                    }
+                    py += 2;
+                }
+                if total > 0 {
+                    let ratio = score as f32 / total as f32;
+                    if ratio >= FROST_MIN_CELL_RATIO {
+                        outside_hits.push((x, y, ratio, score));
+                    }
+                }
+            }
+            x += 34;
+        }
+        y += 34;
+    }
+    outside_hits.sort_by(|a, b| b.3.cmp(&a.3));
+
+    tracing::info!(
+        "Frost Eval: diamond={:?} deploy=({},{}) cells={} | frozen={} near_frost={} near_deploy={} low_ratio(<5%)={} ok={} outside_diamond(>=5%)={}",
+        diamond,
+        deploy_origin.0,
+        deploy_origin.1,
+        cells.len(),
+        n_frozen,
+        n_near_frost,
+        n_near_deploy,
+        n_low_ratio,
+        n_ok,
+        outside_hits.len()
+    );
+
+    if !outside_hits.is_empty() {
+        let preview: Vec<String> = outside_hits
+            .iter()
+            .take(5)
+            .map(|&(ox, oy, r, sc)| format!("({},{}) score={} ({:.1}%)", ox, oy, sc, r * 100.0))
+            .collect();
+        tracing::info!("Frost Eval OUTSIDE_DIAMOND (top {}): {}", preview.len(), preview.join(", "));
+    }
+
+    top_cells.sort_by(|a, b| b.2.total_cmp(&a.2));
+    for (i, &(c, score, rank, dist, status)) in top_cells.iter().take(8).enumerate() {
+        tracing::info!(
+            "Frost Eval Cand #{}: ({},{}) status={} rank={:.1} cluster_score={} cell_score={} ({:.1}%) dist={:.0}px",
+            i + 1,
+            c.x,
+            c.y,
+            status,
+            rank,
+            score,
+            c.brown_count,
+            c.brown_ratio * 100.0,
+            dist
+        );
+    }
+
+    let (best, p_score, p_rank, overlap_fb) = picked;
+    let pass_name = if overlap_fb {
+        "PASS3_OVERLAP_FALLBACK"
+    } else if best.brown_ratio >= FROST_MIN_CELL_RATIO {
+        "PASS1_NORMAL"
+    } else {
+        "PASS2_LOW_RATIO_FALLBACK"
+    };
+    tracing::info!(
+        "Frost Eval PICK: ({},{}) via {} rank={:.1} score={} cell_score={} ({:.1}%)",
+        best.x,
+        best.y,
+        pass_name,
+        p_rank,
+        p_score,
+        best.brown_count,
+        best.brown_ratio * 100.0
+    );
+}
+
+/// Pick best Frost target ranked by `cluster_score / (1.0 + dist_to_deploy / 300.0)`.
+/// Returns `(cell, cluster_score, rank_score, used_overlap_fallback)`.
+pub fn pick_frost_density_target_near_deploy(
+    img: &Image,
+    cells: &[FrostDensityCell],
+    frost_history: &[(i32, i32)],
+    deploy_origin: (i32, i32),
+) -> Option<(FrostDensityCell, usize, f32, bool)> {
+    pick_frost_density_target_inner(img, cells, frost_history, Some(deploy_origin))
+}
+
+pub fn pick_frost_density_target_with_score(
+    img: &Image,
+    cells: &[FrostDensityCell],
+    frost_history: &[(i32, i32)],
+) -> Option<(FrostDensityCell, usize, bool)> {
+    pick_frost_density_target_inner(img, cells, frost_history, None)
+        .map(|(c, score, _, overlap)| (c, score, overlap))
+}
+
+pub fn pick_frost_density_target_from_cells(
+    img: &Image,
+    cells: &[FrostDensityCell],
+    frost_history: &[(i32, i32)],
+) -> Option<FrostDensityCell> {
+    pick_frost_density_target_with_score(img, cells, frost_history).map(|(c, _, _)| c)
+}
+
+/// Convenience wrapper running `score_frost_density_grid` then `pick_frost_density_target_from_cells`.
+pub fn pick_frost_density_target(
+    img: &Image,
+    frost_history: &[(i32, i32)],
+    diamond: (i32, i32, i32, i32),
+) -> Option<FrostDensityCell> {
+    let (cells, _) = score_frost_density_grid(img, diamond);
+    pick_frost_density_target_from_cells(img, &cells, frost_history)
+}
+
 /// Smart Frost targeting:
 /// 1) Filter out lone healthbar outliers (>260px away in first 8s) & reject pine tree region (x > 720).
 /// 2) Prefer active enemy defense/hero bars within 160px of the Super Miner cluster.
@@ -480,8 +825,19 @@ pub fn predict_frost_target_safe(
         .collect();
 
     let (mut tx, mut ty, cl) = predict_frost_target(&usable, deploy_origin, prev_cluster, frost_history, roi)?;
+    let (cells, _) = score_frost_density_grid(img, diamond);
+    let is_near_frozen_cell = |cx: i32, cy: i32, radius_px: i64| -> bool {
+        let r_sq = radius_px * radius_px;
+        cells.iter().any(|c| {
+            c.frozen && {
+                let dx = (cx - c.x) as i64;
+                let dy = (cy - c.y) as i64;
+                dx * dx + dy * dy <= r_sq
+            }
+        })
+    };
 
-    // If an enemy defense/hero bar is active in front of Super Miners (within 160px), freeze that defense directly!
+    // If an unfrozen enemy defense/hero bar is active in front of Super Miners (within 165px), freeze it directly.
     let min_spacing_sq = 140i64 * 140i64;
     let enemy_bars = detect_capital_enemy_bars(img, diamond);
     let nearby_enemy = enemy_bars.into_iter().find(|&(ex, ey)| {
@@ -493,7 +849,10 @@ pub fn predict_frost_target_safe(
             let fdy = (ey - fy) as i64;
             fdx * fdx + fdy * fdy >= min_spacing_sq
         });
-        dist_sq <= 165 * 165 && not_covered
+        dist_sq <= 165 * 165
+            && not_covered
+            && !is_patch_frozen(img, ex, ey)
+            && !is_near_frozen_cell(ex, ey, 120)
     });
 
     if let Some((ex, ey)) = nearby_enemy {
@@ -501,20 +860,70 @@ pub fn predict_frost_target_safe(
         ty = ey;
     }
 
-    // Never cast Frost within 135px of any existing Frost cast
+    // Clamp inside diamond BEFORE spacing/frozen checks so clamped fallback `(cl + dcx)/2`
+    // cannot bypass frozen-zone and spacing protection.
+    if !is_inside_diamond(tx, ty, diamond) {
+        let (dcx, dcy) = diamond_center(diamond);
+        tx = (cl.0 + dcx) / 2;
+        ty = (cl.1 + dcy) / 2;
+    }
+
+    // Never cast Frost within 135px of any prior cast, over water, or within 120px of any frozen cell (2x 60px radius).
     let is_too_close = frost_history.iter().any(|&(fx, fy)| {
         let dx = (tx - fx) as i64;
         let dy = (ty - fy) as i64;
         dx * dx + dy * dy < 135 * 135
     });
-    if is_too_close {
-        // Shift target along district axis (toward center 490, 340) by 140px
-        let (dcx, dcy) = diamond_center(diamond);
-        let vx = (dcx - tx) as f32;
-        let vy = (dcy - ty) as f32;
-        let mag = (vx * vx + vy * vy).sqrt().max(1.0);
-        tx = (tx as f32 + (vx / mag) * 140.0).round() as i32;
-        ty = (ty as f32 + (vy / mag) * 140.0).round() as i32;
+    if is_too_close
+        || is_patch_frozen(img, tx, ty)
+        || is_near_frozen_cell(tx, ty, 120)
+        || is_patch_water(img, tx, ty)
+    {
+        let not_near_history = |cx: i32, cy: i32| -> bool {
+            frost_history.iter().all(|&(fx, fy)| {
+                let dx = (cx - fx) as i64;
+                let dy = (cy - fy) as i64;
+                dx * dx + dy * dy >= 135 * 135
+            })
+        };
+        let pick_best = |max_dist_sq: Option<i64>| -> Option<FrostDensityCell> {
+            cells
+                .iter()
+                .copied()
+                .filter(|c| {
+                    !c.frozen
+                        && !is_near_frozen_cell(c.x, c.y, 120)
+                        && c.brown_count > 0
+                            && not_near_history(c.x, c.y)
+                        && max_dist_sq.map_or(true, |lim| {
+                            let dx = (c.x - cl.0) as i64;
+                            let dy = (c.y - cl.1) as i64;
+                            dx * dx + dy * dy <= lim
+                        })
+                })
+                .max_by(|a, b| {
+                    a.brown_count.cmp(&b.brown_count).then_with(|| {
+                        let da = (a.x - cl.0) as i64 * (a.x - cl.0) as i64
+                            + (a.y - cl.1) as i64 * (a.y - cl.1) as i64;
+                        let db = (b.x - cl.0) as i64 * (b.x - cl.0) as i64
+                            + (b.y - cl.1) as i64 * (b.y - cl.1) as i64;
+                        db.cmp(&da)
+                    })
+                })
+        };
+
+        if let Some(best_cell) = pick_best(Some(260 * 260)).or_else(|| pick_best(None)) {
+            tx = best_cell.x;
+            ty = best_cell.y;
+        } else if is_too_close {
+            // Shift target along district axis toward diamond center by 140px
+            let (dcx, dcy) = diamond_center(diamond);
+            let vx = (dcx - tx) as f32;
+            let vy = (dcy - ty) as f32;
+            let mag = (vx * vx + vy * vy).sqrt().max(1.0);
+            tx = (tx as f32 + (vx / mag) * 140.0).round() as i32;
+            ty = (ty as f32 + (vy / mag) * 140.0).round() as i32;
+        }
     }
 
     if !is_inside_diamond(tx, ty, diamond) {
@@ -523,6 +932,227 @@ pub fn predict_frost_target_safe(
         ty = (cl.1 + dcy) / 2;
     }
     Some((tx.clamp(80, 920), ty.clamp(135, 575), cl))
+}
+
+/// One sampled grid cell for diagnostic Frost target density (brown buildings vs active frost glow).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrostDensityCell {
+    pub x: i32,
+    pub y: i32,
+    pub total: usize,
+    pub brown_count: usize,
+    pub frost_count: usize,
+    pub brown_ratio: f32,
+    pub frost_ratio: f32,
+    pub frozen: bool,
+}
+
+/// Bright icy-cyan pixel of an active Frost Spell aura, stricter than `is_frost_glow_pixel`
+/// so pale grey cliffs (`~184,189,212` / `max 201,207,231`) and thin rivers are not flagged as frozen.
+pub fn is_strong_frost_pixel(p: [u8; 4]) -> bool {
+    let (r, g, b) = (p[0], p[1], p[2]);
+    b >= 225 && g >= 215 && b > r.saturating_add(38) && g > r.saturating_add(24)
+}
+
+/// Reference RGB palettes sampled directly from Clan Capital buildings.
+pub const BUILDING_RED_PALETTE: [[u8; 3]; 3] = [
+    [0xFF, 0x7D, 0x6B],
+    [0xA5, 0x30, 0x31],
+    [0xF8, 0x59, 0x51],
+];
+pub const BUILDING_GOLD_PALETTE: [[u8; 3]; 3] = [
+    [0xE9, 0xCA, 0x20],
+    [0xE9, 0xB5, 0x24],
+    [0xF7, 0xB2, 0x21],
+];
+pub const BUILDING_BROWN_PALETTE: [[u8; 3]; 3] = [
+    [0x97, 0x59, 0x3C],
+    [0xC5, 0x50, 0x30],
+    [0x4A, 0x20, 0x10],
+];
+
+pub const BUILDING_RED_TOL_SQ: i32 = 35 * 35;
+pub const BUILDING_GOLD_TOL_SQ: i32 = 35 * 35;
+pub const BUILDING_BROWN_TOL_SQ: i32 = 25 * 25;
+
+fn is_near_rgb_palette(p: [u8; 4], palette: &[[u8; 3]], max_dist_sq: i32) -> bool {
+    let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+    palette.iter().any(|c| {
+        let dr = r - c[0] as i32;
+        let dg = g - c[1] as i32;
+        let db = b - c[2] as i32;
+        dr * dr + dg * dg + db * db <= max_dist_sq
+    })
+}
+
+/// Weighted building pixel score prioritizing heavy defenses -> max-level gold -> brown base:
+/// - Red (`#FF7D6B`, `#A53031`, `#F85951`, tol=35) -> `3`
+/// - Gold (`#E9CA20`, `#E9B524`, `#F7B221`, tol=35) -> `2`
+/// - Brown (`#97593C`, `#C55030`, `#4A2010`, tol=25) -> `1`
+/// - Frost / water / non-building -> `0`
+pub fn building_pixel_score(p: [u8; 4]) -> usize {
+    if is_strong_frost_pixel(p) || is_water_pixel(p) {
+        return 0;
+    }
+    if is_near_rgb_palette(p, &BUILDING_RED_PALETTE, BUILDING_RED_TOL_SQ) {
+        3
+    } else if is_near_rgb_palette(p, &BUILDING_GOLD_PALETTE, BUILDING_GOLD_TOL_SQ) {
+        2
+    } else if is_near_rgb_palette(p, &BUILDING_BROWN_PALETTE, BUILDING_BROWN_TOL_SQ) {
+        1
+    } else {
+        0
+    }
+}
+
+/// True if `p` matches any building reference palette (red, gold, or brown).
+pub fn is_building_brown_pixel(p: [u8; 4]) -> bool {
+    building_pixel_score(p) > 0
+}
+
+/// Score a grid inside `diamond` for brown building density while flagging already-frozen cells.
+/// Returns `(all_cells, top_non_frozen_picks)` with `>= 95px` spacing between picks.
+pub fn score_frost_density_grid(
+    img: &Image,
+    diamond: (i32, i32, i32, i32),
+) -> (Vec<FrostDensityCell>, Vec<FrostDensityCell>) {
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    let step = 34i32;
+    let half = 24i32;
+    let mut cells: Vec<FrostDensityCell> = Vec::new();
+
+    let mut y = 65i32;
+    while y <= 635 {
+        let mut x = 60i32;
+        while x <= 980 {
+            if !is_in_capital_density_hud(x, y) && is_inside_diamond(x, y, diamond) {
+                let mut total = 0usize;
+                let mut brown_count = 0usize;
+                let mut frost_count = 0usize;
+                let mut py = (y - half).max(65);
+                let py_end = (y + half).min(635).min(ih - 1);
+                while py <= py_end {
+                    let mut px = (x - half).max(60);
+                    let px_end = (x + half).min(980).min(iw - 1);
+                    while px <= px_end {
+                        let p = img.get_pixel(px as u32, py as u32).0;
+                        total += 1;
+                        if is_strong_frost_pixel(p) {
+                            frost_count += 1;
+                        } else {
+                            brown_count += building_pixel_score(p);
+                        }
+                        px += 2;
+                    }
+                    py += 2;
+                }
+                if total > 0 {
+                    let brown_ratio = brown_count as f32 / total as f32;
+                    let frost_ratio = frost_count as f32 / total as f32;
+                    let frozen = frost_count >= 28 || frost_ratio >= 0.05;
+                    cells.push(FrostDensityCell {
+                        x,
+                        y,
+                        total,
+                        brown_count,
+                        frost_count,
+                        brown_ratio,
+                        frost_ratio,
+                        frozen,
+                    });
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+
+    let mut ranked: Vec<FrostDensityCell> = cells
+        .iter()
+        .copied()
+        .filter(|c| !c.frozen)
+        .collect();
+    ranked.sort_by(|a, b| b.brown_count.cmp(&a.brown_count));
+    let mut top_picks: Vec<FrostDensityCell> = Vec::new();
+    let min_dist_sq = 95i64 * 95i64;
+    for c in ranked {
+        if c.brown_count == 0 {
+            break;
+        }
+        let too_close = top_picks.iter().any(|p| {
+            let dx = (c.x - p.x) as i64;
+            let dy = (c.y - p.y) as i64;
+            dx * dx + dy * dy < min_dist_sq
+        });
+        if !too_close {
+            top_picks.push(c);
+            if top_picks.len() >= 5 {
+                break;
+            }
+        }
+    }
+    (cells, top_picks)
+}
+
+fn sample_patch_frost_and_water(img: &Image, cx: i32, cy: i32) -> (usize, usize, usize) {
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    let half = 24i32;
+    let mut total = 0usize;
+    let mut frost_count = 0usize;
+    let mut water_count = 0usize;
+    let mut py = (cy - half).max(0);
+    let py_end = (cy + half).min(ih - 1);
+    while py <= py_end {
+        let mut px = (cx - half).max(0);
+        let px_end = (cx + half).min(iw - 1);
+        while px <= px_end {
+            let p = img.get_pixel(px as u32, py as u32).0;
+            total += 1;
+            if is_strong_frost_pixel(p) {
+                frost_count += 1;
+            } else if is_water_pixel(p) {
+                water_count += 1;
+            }
+            px += 2;
+        }
+        py += 2;
+    }
+    (total, frost_count, water_count)
+}
+
+/// True if the 48x48 patch around `(cx, cy)` is already covered by an active Frost aura.
+pub fn is_patch_frozen(img: &Image, cx: i32, cy: i32) -> bool {
+    let (total, frost_count, _) = sample_patch_frost_and_water(img, cx, cy);
+    total > 0 && (frost_count >= 28 || (frost_count as f32 / total as f32) >= 0.05)
+}
+
+/// True if the 48x48 patch around `(cx, cy)` overlaps river/pond water (e.g., bridges).
+pub fn is_patch_water(img: &Image, cx: i32, cy: i32) -> bool {
+    let (_, _, water_count) = sample_patch_frost_and_water(img, cx, cy);
+    water_count >= 12
+}
+
+/// Draw diagnostic overlay of frozen cells (cyan), brown density cells (yellow/green), and Top 5 picks.
+pub fn draw_frost_density_overlay(
+    ov: &mut Image,
+    cells: &[FrostDensityCell],
+    top_picks: &[FrostDensityCell],
+) {
+    for c in cells {
+        if c.frozen {
+            draw_rect(ov, c.x - 13, c.y - 13, 26, 26, (0, 210, 255, 255), 1);
+            draw_text_5x7(ov, c.x - 3, c.y - 3, "F", 1, (0, 210, 255, 255));
+        } else if c.brown_ratio >= 0.05 {
+            draw_rect(ov, c.x - 13, c.y - 13, 26, 26, (40, 220, 80, 255), 1);
+        } else if c.brown_ratio >= 0.05 {
+            draw_rect(ov, c.x - 13, c.y - 13, 26, 26, (255, 200, 40, 255), 1);
+        }
+    }
+    for (i, p) in top_picks.iter().enumerate() {
+        draw_rect(ov, p.x - 20, p.y - 20, 40, 40, (0, 255, 110, 255), 3);
+        let lbl = format!("#{} {}%", i + 1, (p.brown_ratio * 100.0).round() as u32);
+        draw_text_5x7(ov, (p.x - 18).max(2), (p.y - 30).max(2), &lbl, 1, (0, 255, 110, 255));
+    }
 }
 
 pub const CAPITAL_LIGHTNING_MAX_DIST_PX: i32 = 220;
@@ -709,6 +1339,7 @@ pub async fn run_capital_single_battle(
             let col = if i == 0 { (0, 255, 0, 255) } else { (255, 220, 0, 255) };
             draw_rect(&mut ov, cx - 8, cy - 8, 16, 16, col, 2);
         }
+        draw_diamond_overlay(&mut ov, diamond);
         let _ = ov.save(dir.join("capital_deploy_candidates.png"));
     }
 
@@ -849,18 +1480,15 @@ pub async fn run_capital_single_battle(
         frost_remaining,
         lightning_remaining
     );
-    let deploy_finished_at = Instant::now();
     sleep_control(Duration::from_millis(2500)).await?;
 
     // Track healthbars & cast Frost / Lightning Spells near Super Miner movement.
     // Track remaining counts locally so card selection scaling never falsely zeroes them out.
-    let mut prev_cluster: Option<(i32, i32)> = Some(deploy_origin);
     let mut frost_history: Vec<(i32, i32)> = Vec::new();
     let mut last_frost_at: Option<Instant> = None;
     let mut last_lightning_at: Option<Instant> = None;
     let mut frosts_cast = 0u32;
     let mut lightnings_cast = 0u32;
-    let mut saved_frost_probe = false;
     let mut poll_tick = 0u32;
     let frost_cooldown = Duration::from_millis(roi.frost_cooldown_ms);
     let lightning_cooldown = Duration::from_millis(CAPITAL_LIGHTNING_COOLDOWN_MS);
@@ -901,117 +1529,110 @@ pub async fn run_capital_single_battle(
         let need_frost = frost_remaining > 0 && frost_cd_ok && frost_slot_init.is_some();
         let need_lightning = lightning_remaining > 0 && lightning_cd_ok && lightning_slot_init.is_some();
 
-        if need_frost || need_lightning {
-            let bars = detect_capital_troop_health_bars(&frame, diamond);
-            if poll_tick == 1 || poll_tick % 10 == 0 || !bars.is_empty() {
-                tracing::info!(
-                    "Capital Battle [tick {}]: frost_rem={} lightning_rem={} HPBars={}",
-                    poll_tick,
-                    frost_remaining,
-                    lightning_remaining,
-                    bars.len()
-                );
-            }
-            if !saved_frost_probe {
-                if let Some(dir) = dump_dir {
-                    let _ = std::fs::create_dir_all(dir);
-                    let mut ov = frame.clone();
-                    for b in &bars {
-                        draw_rect(&mut ov, b.x - 8, b.y - 4, 16, 8, (0, 255, 0, 255), 1);
-                    }
-                    let _ = ov.save(dir.join("frost_scan_01.png"));
-                    saved_frost_probe = true;
+        if need_frost {
+            if let Some(fs) = &frost_slot_init {
+                let (d_cells, d_top) = score_frost_density_grid(&frame, diamond);
+                let frozen_count = d_cells.iter().filter(|c| c.frozen).count();
+                if poll_tick == 1 || poll_tick % 10 == 0 {
+                    tracing::info!(
+                        "Capital Battle [tick {}]: frost_rem={} lightning_rem={} frozen_cells={} (density-only)",
+                        poll_tick,
+                        frost_remaining,
+                        lightning_remaining,
+                        frozen_count
+                    );
                 }
-            }
-
-            if need_frost {
-                if let Some(fs) = &frost_slot_init {
-                    if let Some((fx, fy, cluster_pt)) = predict_frost_target_safe(
+                if let Some((best, cluster_score, rank_score, overlap_fb)) = pick_frost_density_target_near_deploy(&frame, &d_cells, &frost_history, deploy_origin) {
+                    log_frost_eval_summary(
                         &frame,
-                        &bars,
-                        deploy_origin,
-                        prev_cluster,
+                        &d_cells,
                         &frost_history,
-                        roi,
+                        deploy_origin,
                         diamond,
-                        deploy_finished_at.elapsed().as_secs_f32(),
-                    ) {
-                        tracing::info!(
-                            "Capital Battle: Frost #{} (rem={}) cluster=({},{}) prev={:?} -> cast lead target ({},{}) [bars={}]",
-                            frosts_cast + 1,
-                            frost_remaining,
-                            cluster_pt.0,
-                            cluster_pt.1,
-                            prev_cluster,
-                            fx,
-                            fy,
-                            bars.len()
-                        );
-                        if let Some(dir) = dump_dir {
-                            let _ = std::fs::create_dir_all(dir);
-                            let mut ov = frame.clone();
-                            for b in &bars {
-                                draw_rect(&mut ov, b.x - 8, b.y - 4, 16, 8, (0, 255, 0, 255), 1);
-                            }
-                            draw_rect(&mut ov, cluster_pt.0 - 10, cluster_pt.1 - 10, 20, 20, (255, 220, 0, 255), 2);
-                            draw_rect(&mut ov, fx - 14, fy - 14, 28, 28, (0, 220, 255, 255), 3);
-                            let _ = ov.save(dir.join(format!("frost_cast_{:02}.png", frosts_cast + 1)));
-                        }
-
-                        bot.emulator.tap(fs.tap_x, fs.tap_y).await?;
-                        sleep_control(Duration::from_millis(140)).await?;
-                        tap_with_jitter(bot, fx, fy, 4).await?;
-                        frost_history.push((fx, fy));
-                        prev_cluster = Some(cluster_pt);
-                        last_frost_at = Some(Instant::now());
-                        frost_remaining = frost_remaining.saturating_sub(1);
-                        frosts_cast += 1;
-                        sleep_control(Duration::from_millis(300)).await?;
-                        continue;
+                        (best, cluster_score, rank_score, overlap_fb),
+                    );
+                    let (fx, fy) = (best.x, best.y);
+                    let ddx = (fx - deploy_origin.0) as f32;
+                    let ddy = (fy - deploy_origin.1) as f32;
+                    let deploy_dist = (ddx * ddx + ddy * ddy).sqrt();
+                    tracing::info!(
+                        "Capital Battle: Frost #{} (rem={}) cluster target ({},{}) rank={:.1} score={} dist={:.0}px deploy=({},{}) cell_score={} ({:.1}%) overlap={} frozen_cells={}",
+                        frosts_cast + 1,
+                        frost_remaining,
+                        fx,
+                        fy,
+                        rank_score,
+                        cluster_score,
+                        deploy_dist,
+                        deploy_origin.0,
+                        deploy_origin.1,
+                        best.brown_count,
+                        best.brown_ratio * 100.0,
+                        overlap_fb,
+                        frozen_count
+                    );
+                    if let Some(dir) = dump_dir {
+                        let _ = std::fs::create_dir_all(dir);
+                        let idx = frosts_cast + 1;
+                        let _ = frame.save(dir.join(format!("frost_cast_{:02}_raw.png", idx)));
+                        let mut ov = frame.clone();
+                        draw_diamond_overlay(&mut ov, diamond);
+                        draw_frost_density_overlay(&mut ov, &d_cells, &d_top);
+                        draw_rect(&mut ov, fx - 14, fy - 14, 28, 28, (0, 220, 255, 255), 3);
+                        let _ = ov.save(dir.join(format!("frost_cast_{:02}.png", idx)));
                     }
+
+                    bot.emulator.tap(fs.tap_x, fs.tap_y).await?;
+                    sleep_control(Duration::from_millis(140)).await?;
+                    tap_with_jitter(bot, fx, fy, 4).await?;
+                    frost_history.push((fx, fy));
+                    last_frost_at = Some(Instant::now());
+                    frost_remaining = frost_remaining.saturating_sub(1);
+                    frosts_cast += 1;
+                    sleep_control(Duration::from_millis(300)).await?;
+                    continue;
                 }
             }
+        }
 
-            if need_lightning {
-                if let Some(ls) = &lightning_slot_init {
-                    let enemy_bars = detect_capital_enemy_bars(&frame, diamond);
-                    if let Some((lx, ly)) = pick_lightning_target(
-                        &enemy_bars,
-                        &bars,
-                        diamond,
-                        CAPITAL_LIGHTNING_MAX_DIST_PX,
-                    ) {
-                        tracing::info!(
-                            "Capital Battle: Lightning #{} (rem={}) -> enemy bar ({},{}) [troop_bars={} enemy_bars={}]",
-                            lightnings_cast + 1,
-                            lightning_remaining,
-                            lx,
-                            ly,
-                            bars.len(),
-                            enemy_bars.len()
-                        );
-                        if let Some(dir) = dump_dir {
-                            let _ = std::fs::create_dir_all(dir);
-                            let mut ov = frame.clone();
-                            for b in &bars {
-                                draw_rect(&mut ov, b.x - 8, b.y - 4, 16, 8, (0, 255, 0, 255), 1);
-                            }
-                            for &(ex, ey) in &enemy_bars {
-                                draw_rect(&mut ov, ex - 6, ey - 3, 12, 6, (255, 80, 80, 255), 1);
-                            }
-                            draw_rect(&mut ov, lx - 14, ly - 14, 28, 28, (255, 255, 0, 255), 3);
-                            let _ = ov.save(dir.join(format!("lightning_cast_{:02}.png", lightnings_cast + 1)));
-                        }
-
-                        bot.emulator.tap(ls.tap_x, ls.tap_y).await?;
-                        sleep_control(Duration::from_millis(140)).await?;
-                        tap_with_jitter(bot, lx, ly, 4).await?;
-                        last_lightning_at = Some(Instant::now());
-                        lightning_remaining = lightning_remaining.saturating_sub(1);
-                        lightnings_cast += 1;
-                        sleep_control(Duration::from_millis(300)).await?;
-                        continue;
+        if need_lightning {
+            if let Some(ls) = &lightning_slot_init {
+                let (d_cells, d_top) = score_frost_density_grid(&frame, diamond);
+                if let Some(best) = d_cells
+                    .iter()
+                    .copied()
+                    .filter(|c| c.brown_count > 0)
+                    .max_by_key(|c| c.brown_count)
+                {
+                    let (lx, ly) = (best.x, best.y);
+                    tracing::info!(
+                        "Capital Battle: Lightning #{} (rem={}) density target ({},{}) brown={} ({:.1}%)",
+                        lightnings_cast + 1,
+                        lightning_remaining,
+                        lx,
+                        ly,
+                        best.brown_count,
+                        best.brown_ratio * 100.0
+                    );
+                    if let Some(dir) = dump_dir {
+                        let _ = std::fs::create_dir_all(dir);
+                        let idx = lightnings_cast + 1;
+                        let _ = frame.save(dir.join(format!("lightning_cast_{:02}_raw.png", idx)));
+                        let mut ov = frame.clone();
+                        draw_diamond_overlay(&mut ov, diamond);
+                        draw_frost_density_overlay(&mut ov, &d_cells, &d_top);
+                        draw_rect(&mut ov, lx - 14, ly - 14, 28, 28, (255, 255, 0, 255), 3);
+                        let _ = ov.save(dir.join(format!("lightning_cast_{:02}.png", idx)));
                     }
+
+                    bot.emulator.tap(ls.tap_x, ls.tap_y).await?;
+                    sleep_control(Duration::from_millis(140)).await?;
+                    tap_with_jitter(bot, lx, ly, 4).await?;
+                    last_lightning_at = Some(Instant::now());
+                    lightning_remaining = lightning_remaining.saturating_sub(1);
+                    lightnings_cast += 1;
+                    sleep_control(Duration::from_millis(300)).await?;
+                    continue;
                 }
             }
         }
@@ -1098,5 +1719,211 @@ mod tests {
             pick_lightning_target(&[(200, 360)], &troops, diamond, 220),
             None
         );
+    }
+
+    #[test]
+    fn frost_density_grid_skips_frozen_cells_and_picks_brown_clusters() {
+        use image::Rgba;
+        let mut img = Image::from_pixel(1080, 760, Rgba([110, 165, 70, 255]));
+        // Frozen cyan-white patch around (350, 340) even with brown pixels nearby
+        for y in 310..370 {
+            for x in 320..380 {
+                img.put_pixel(x, y, Rgba([190, 235, 255, 255]));
+            }
+        }
+        // Pale grey cliff rock around (460, 340) must NOT trigger frozen
+        for y in 310..370 {
+            for x in 430..490 {
+                img.put_pixel(x, y, Rgba([201, 207, 231, 255]));
+            }
+        }
+        // Dense warm-brown building cluster around (560, 360)
+        for y in 330..390 {
+            for x in 530..590 {
+                img.put_pixel(x, y, Rgba([0x97, 0x59, 0x3C, 255]));
+            }
+        }
+        let (cells, top) = score_frost_density_grid(&img, CAPITAL_REF_DIAMOND);
+        assert!(cells.iter().any(|c| c.frozen && (c.x - 350).abs() <= 34 && (c.y - 340).abs() <= 34));
+        assert!(!cells.iter().any(|c| c.frozen && (c.x - 460).abs() <= 15 && (c.y - 340).abs() <= 15));
+        let best = top.first().expect("should pick brown cluster");
+        assert!(!best.frozen);
+        assert!((best.x - 560).abs() <= 34 && (best.y - 360).abs() <= 34);
+    }
+
+    #[test]
+    fn predict_frost_target_safe_skips_frozen_zone_and_picks_brown_cluster() {
+        use image::Rgba;
+        let roi = CapitalRoiConfig::default();
+        let mut img = Image::from_pixel(1080, 760, Rgba([110, 165, 70, 255]));
+        // Frozen zone covering the default lead ahead of (420, 420)
+        for y in 310..420 {
+            for x in 320..420 {
+                img.put_pixel(x, y, Rgba([180, 230, 255, 255]));
+            }
+        }
+        // Unfrozen brown building cluster nearby at (560, 390) (>120px clear of frozen aura)
+        for y in 355..425 {
+            for x in 525..595 {
+                img.put_pixel(x, y, Rgba([0x97, 0x59, 0x3C, 255]));
+            }
+        }
+        let bars = vec![HealthBarHit { x: 420, y: 420, damaged: false }];
+        let (tx, ty, _) = predict_frost_target_safe(
+            &img,
+            &bars,
+            (500, 500),
+            Some((480, 480)),
+            &[],
+            &roi,
+            CAPITAL_REF_DIAMOND,
+            5.0,
+        )
+        .expect("should pick unfrozen brown cluster");
+        assert!(!is_patch_frozen(&img, tx, ty));
+        assert!((tx - 560).abs() <= 40 && (ty - 390).abs() <= 40, "got ({},{})", tx, ty);
+    }
+
+    #[test]
+    fn predict_frost_target_safe_filters_clamped_fallback_near_frozen_and_history() {
+        use image::Rgba;
+        let roi = CapitalRoiConfig::default();
+        let diamond = (-55, 830, 46, 685);
+        let mut img = Image::from_pixel(1080, 760, Rgba([110, 165, 70, 255]));
+        // Frozen zone around (475, 315) so clamped midpoint (511, 306) falls inside 120px clearance
+        for y in 275..355 {
+            for x in 435..505 {
+                img.put_pixel(x, y, Rgba([180, 230, 255, 255]));
+            }
+        }
+        // Unfrozen brown building cluster at (200, 430)
+        for y in 395..465 {
+            for x in 165..235 {
+                img.put_pixel(x, y, Rgba([0x97, 0x59, 0x3C, 255]));
+            }
+        }
+        // Lead from (635, 247) points upward out of diamond, which clamps to (511, 306)
+        let bars = vec![HealthBarHit { x: 635, y: 247, damaged: false }];
+        let (tx, ty, _) = predict_frost_target_safe(
+            &img,
+            &bars,
+            (544, 522),
+            Some((635, 269)),
+            &[(511, 317)],
+            &roi,
+            diamond,
+            10.0,
+        )
+        .expect("should jump to unfrozen brown cluster");
+        let dist_sq_hist = (tx - 511) * (tx - 511) + (ty - 317) * (ty - 317);
+        assert!(dist_sq_hist >= 135 * 135, "clamped fallback ({},{}) reused!", tx, ty);
+        assert!((tx - 200).abs() <= 40 && (ty - 430).abs() <= 40, "got ({},{})", tx, ty);
+    }
+
+    #[test]
+    fn test_pick_frost_density_target_rejects_within_120px_of_frozen_or_history() {
+        let img = image::RgbaImage::from_pixel(1080, 760, image::Rgba([95, 165, 70, 255]));
+        let cells = vec![
+            FrostDensityCell { x: 400, y: 300, total: 100, brown_count: 0, frost_count: 40, brown_ratio: 0.0, frost_ratio: 0.4, frozen: true },
+            FrostDensityCell { x: 500, y: 300, total: 100, brown_count: 80, frost_count: 0, brown_ratio: 0.8, frost_ratio: 0.0, frozen: false },
+            FrostDensityCell { x: 220, y: 420, total: 100, brown_count: 35, frost_count: 0, brown_ratio: 0.35, frost_ratio: 0.0, frozen: false },
+            FrostDensityCell { x: 100, y: 350, total: 100, brown_count: 25, frost_count: 0, brown_ratio: 0.25, frost_ratio: 0.0, frozen: false },
+        ];
+        let pick1 = pick_frost_density_target_from_cells(&img, &cells, &[]).expect("pick1");
+        assert_eq!((pick1.x, pick1.y), (220, 420));
+        let pick2 = pick_frost_density_target_from_cells(&img, &cells, &[(220, 420)]).expect("pick2");
+        assert_eq!((pick2.x, pick2.y), (100, 350));
+    }
+
+    #[test]
+    fn test_frost_cluster_score_prefers_group_over_single_cell_and_falls_back_to_overlap() {
+        let img = image::RgbaImage::from_pixel(1080, 760, image::Rgba([95, 165, 70, 255]));
+        let cells = vec![
+            // Lone high-brown cell at top-left
+            FrostDensityCell { x: 280, y: 170, total: 100, brown_count: 50, frost_count: 0, brown_ratio: 0.50, frost_ratio: 0.0, frozen: false },
+            // Dense cluster of 3 adjacent cells (total 75 within 60px radius)
+            FrostDensityCell { x: 200, y: 340, total: 100, brown_count: 26, frost_count: 0, brown_ratio: 0.26, frost_ratio: 0.0, frozen: false },
+            FrostDensityCell { x: 234, y: 340, total: 100, brown_count: 25, frost_count: 0, brown_ratio: 0.25, frost_ratio: 0.0, frozen: false },
+            FrostDensityCell { x: 200, y: 374, total: 100, brown_count: 25, frost_count: 0, brown_ratio: 0.25, frost_ratio: 0.0, frozen: false },
+        ];
+        let (pick, score, overlap) = pick_frost_density_target_with_score(&img, &cells, &[]).expect("cluster pick");
+        assert_eq!((pick.x, pick.y), (200, 340));
+        assert_eq!(score, 76);
+        assert!(!overlap);
+
+        // When all non-frozen cells are < 120px from a frozen cell, fallback allows overlap
+        let crowded = vec![
+            FrostDensityCell { x: 400, y: 300, total: 100, brown_count: 0, frost_count: 40, brown_ratio: 0.0, frost_ratio: 0.4, frozen: true },
+            FrostDensityCell { x: 480, y: 300, total: 100, brown_count: 20, frost_count: 0, brown_ratio: 0.20, frost_ratio: 0.0, frozen: false },
+        ];
+        let (fb_pick, fb_score, fb_overlap) = pick_frost_density_target_with_score(&img, &crowded, &[]).expect("overlap fallback");
+        assert_eq!((fb_pick.x, fb_pick.y), (480, 300));
+        assert_eq!(fb_score, 20);
+        assert!(fb_overlap);
+    }
+
+    #[test]
+    fn test_building_pixel_score_priority_red_gold_brown() {
+        assert_eq!(building_pixel_score([0xFF, 0x7D, 0x6B, 255]), 3);
+        assert_eq!(building_pixel_score([0xA5, 0x30, 0x31, 255]), 3);
+        assert_eq!(building_pixel_score([0xF8, 0x59, 0x51, 255]), 3);
+        assert_eq!(building_pixel_score([0xE9, 0xCA, 0x20, 255]), 2);
+        assert_eq!(building_pixel_score([0xE9, 0xB5, 0x24, 255]), 2);
+        assert_eq!(building_pixel_score([0xF7, 0xB2, 0x21, 255]), 2);
+        assert_eq!(building_pixel_score([0x97, 0x59, 0x3C, 255]), 1);
+        assert_eq!(building_pixel_score([0xC5, 0x50, 0x30, 255]), 1);
+        assert_eq!(building_pixel_score([0x4A, 0x20, 0x10, 255]), 1);
+        // Non-building grass, grey cliff, and bright frost glow
+        assert_eq!(building_pixel_score([95, 165, 70, 255]), 0);
+        assert_eq!(building_pixel_score([190, 195, 210, 255]), 0);
+        assert_eq!(building_pixel_score([140, 235, 255, 255]), 0);
+    }
+
+    #[test]
+    fn test_frost_rank_balances_cluster_score_and_deploy_distance() {
+        let img = image::RgbaImage::from_pixel(1080, 760, image::Rgba([95, 165, 70, 255]));
+        let cells = vec![
+            // Far cell: higher raw score (100), distance 600px -> rank = 100 / 3.0 = 33.3
+            FrostDensityCell { x: 200, y: 300, total: 100, brown_count: 100, frost_count: 0, brown_ratio: 1.0, frost_ratio: 0.0, frozen: false },
+            // Near cell outside 120px deploy exclusion: score 70, distance 150px -> rank = 70 / 1.5 = 46.7
+            FrostDensityCell { x: 650, y: 300, total: 100, brown_count: 70, frost_count: 0, brown_ratio: 0.7, frost_ratio: 0.0, frozen: false },
+        ];
+        let (p1, s1, r1, ov1) = pick_frost_density_target_near_deploy(&img, &cells, &[], (800, 300)).expect("near pick");
+        assert_eq!((p1.x, p1.y), (650, 300));
+        assert_eq!(s1, 70);
+        assert!(r1 > 46.0);
+        assert!(!ov1);
+
+        // After freezing the near cluster, next Frost jumps to the far cluster without overlap
+        let (p2, s2, _, ov2) = pick_frost_density_target_near_deploy(&img, &cells, &[(650, 300)], (800, 300)).expect("far pick");
+        assert_eq!((p2.x, p2.y), (200, 300));
+        assert_eq!(s2, 100);
+        assert!(!ov2);
+    }
+
+    #[test]
+    fn test_frost_excludes_120px_around_deploy_and_low_ratio_debris() {
+        let img = image::RgbaImage::from_pixel(1080, 760, image::Rgba([95, 165, 70, 255]));
+        let deploy = (460, 410);
+        let cells = vec![
+            // Low-ratio debris right next to deploy (< 120px & < 5%)
+            FrostDensityCell { x: 470, y: 410, total: 100, brown_count: 2, frost_count: 0, brown_ratio: 0.02, frost_ratio: 0.0, frozen: false },
+            // High-ratio building still too close to deploy (40px < 120px)
+            FrostDensityCell { x: 500, y: 410, total: 100, brown_count: 30, frost_count: 0, brown_ratio: 0.30, frost_ratio: 0.0, frozen: false },
+            // Real building outside 120px deploy zone (180px)
+            FrostDensityCell { x: 640, y: 410, total: 100, brown_count: 18, frost_count: 0, brown_ratio: 0.18, frost_ratio: 0.0, frozen: false },
+        ];
+        let (p1, _, _, ov1) = pick_frost_density_target_near_deploy(&img, &cells, &[], deploy).expect("pass1 pick");
+        assert_eq!((p1.x, p1.y), (640, 410));
+        assert!(!ov1);
+
+        // Pass 2: even when all cells are < 5%, still respects >= 120px from deploy
+        let sparse = vec![
+            FrostDensityCell { x: 480, y: 410, total: 100, brown_count: 4, frost_count: 0, brown_ratio: 0.04, frost_ratio: 0.0, frozen: false },
+            FrostDensityCell { x: 640, y: 410, total: 100, brown_count: 3, frost_count: 0, brown_ratio: 0.03, frost_ratio: 0.0, frozen: false },
+        ];
+        let (p2, _, _, ov2) = pick_frost_density_target_near_deploy(&img, &sparse, &[], deploy).expect("pass2 pick");
+        assert_eq!((p2.x, p2.y), (640, 410));
+        assert!(!ov2);
     }
 }

@@ -458,6 +458,34 @@ pub async fn run_bb_wall_upgrade(
 
     let (mut gold, mut elixir) = (report.gold, report.elixir);
     if report.ok {
+        let gold_ok = allow_gold && wall_cfg.use_gold && gold >= wall_cfg.min_gold;
+        let elix_ok = allow_elix && wall_cfg.use_elixir && elixir >= wall_cfg.min_elixir;
+        if !gold_ok && !elix_ok {
+            let mut reasons: Vec<String> = Vec::new();
+            if !allow_gold || !wall_cfg.use_gold {
+                reasons.push("gold disabled".to_string());
+            } else if gold < wall_cfg.min_gold {
+                reasons.push(format!("builder gold {} < minG {}", gold, wall_cfg.min_gold));
+            }
+            if !allow_elix || !wall_cfg.use_elixir {
+                reasons.push("elixir disabled".to_string());
+            } else if elixir < wall_cfg.min_elixir {
+                reasons.push(format!("builder elixir {} < minE {}", elixir, wall_cfg.min_elixir));
+            }
+            tracing::info!(
+                "BB Wall Upgrade skipped: {} (BG={} minG={} useG={} allowG={} | BE={} minE={} useE={} allowE={})",
+                reasons.join(", "),
+                gold,
+                wall_cfg.min_gold,
+                wall_cfg.use_gold,
+                allow_gold,
+                elixir,
+                wall_cfg.min_elixir,
+                wall_cfg.use_elixir,
+                allow_elix
+            );
+            return Ok(0);
+        }
         if let Some(cache) = bot.bb_wall_cache.as_ref() {
             if !bb_cache_allows_upgrade(cache, gold, elixir, &wall_cfg, allow_gold, allow_elix) {
                 tracing::info!(

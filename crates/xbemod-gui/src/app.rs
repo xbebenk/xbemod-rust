@@ -6192,6 +6192,24 @@ impl ConfigApp {
                                     },
                                 );
                             }
+
+                            if ui
+                                .button(format!("{}  Test Frost Density", icons::SCAN))
+                                .on_hover_text("Read-only (scout/battle): scan brown building density vs active frost glow & save Logs/capital_crops/frost_density_overlay.png")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Frost Density...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    false,
+                                    false,
+                                    "Scanning Frost Density...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_frost_density(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
                         });
                     });
                     if s.vision_pending {

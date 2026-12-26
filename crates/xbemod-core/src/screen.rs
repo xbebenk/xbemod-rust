@@ -710,7 +710,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "attack_page_bb", roi: (85, 550, 45, 35) },
     ScreenTemplateSpec { stage_key: "attack_page_bb_surrender", roi: (85, 550, 45, 35) },
     ScreenTemplateSpec { stage_key: "attack_page_bb_2", roi: (85, 550, 45, 35) },
-    ScreenTemplateSpec { stage_key: "return_home", roi: (450, 600, 200, 100) }, //done
+    ScreenTemplateSpec { stage_key: "return_home", roi: (500, 195, 70, 55) }, //done
     ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "return_home_bb", roi: (775, 495, 50, 50) }, // done
     ScreenTemplateSpec { stage_key: "post_defense", roi: (24, 640, 100, 100) },
