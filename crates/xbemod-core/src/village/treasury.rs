@@ -16,6 +16,10 @@ pub const TREASURY_BTN_ROI: (i32, i32, u32, u32) = (435, 560, 425, 77);
 pub const COLLECT_BTN_ROI: (i32, i32, u32, u32) = (475, 495, 150, 60);
 pub const TREASURY_BTN_MIN_CONF: f32 = 0.78;
 pub const COLLECT_BTN_MIN_CONF: f32 = 0.78;
+/// Minimum ratio of saturated green pixels inside the matched Collect button (active ~0.30+, disabled grey = 0.00).
+pub const COLLECT_BTN_MIN_GREEN_RATIO: f32 = 0.12;
+/// Minimum average HSV-style saturation inside the matched Collect button (active ~0.28+, disabled grey = 0.00).
+pub const COLLECT_BTN_MIN_AVG_SAT: f32 = 0.12;
 pub const TREASURY_CONFIRM_OK_BTN: (i32, i32) = (660, 495);
 /// Offset from the cropped top-right CC corner template center to the building center.
 pub const CC_CLICK_OFFSET_X: i32 = -15;
@@ -368,6 +372,13 @@ pub enum TreasuryOutcome {
         cc_click: (i32, i32),
         best_conf: Option<f32>,
     },
+    CollectBtnDisabled {
+        cc_click: (i32, i32),
+        treasury_pos: (i32, i32),
+        collect_conf: f32,
+        green_ratio: f32,
+        avg_sat: f32,
+    },
     CollectBtnNotFound {
         cc_click: (i32, i32),
         treasury_pos: (i32, i32),
@@ -404,10 +415,92 @@ fn find_btn_in_roi(
     (None, best_conf)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CollectBtnColorStats {
+    pub avg_rgb: (f32, f32, f32),
+    pub avg_sat: f32,
+    pub green_px: u32,
+    pub total_px: u32,
+    pub green_ratio: f32,
+}
+
+impl CollectBtnColorStats {
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.total_px > 0
+            && self.green_ratio >= COLLECT_BTN_MIN_GREEN_RATIO
+            && self.avg_sat >= COLLECT_BTN_MIN_AVG_SAT
+    }
+}
+
+/// Measure inner RGB saturation and green-pixel ratio of a matched Collect button
+/// (insets by 4px on each side to exclude button border/overlay edges).
+pub fn probe_collect_btn_green(img: &Image, rect: (i32, i32, u32, u32)) -> CollectBtnColorStats {
+    let iw = img.width() as i32;
+    let ih = img.height() as i32;
+    let inset = if rect.2 > 12 && rect.3 > 12 { 4 } else { 0 };
+    let x0 = (rect.0 + inset).clamp(0, iw);
+    let y0 = (rect.1 + inset).clamp(0, ih);
+    let x1 = (rect.0 + rect.2 as i32 - inset).clamp(0, iw);
+    let y1 = (rect.1 + rect.3 as i32 - inset).clamp(0, ih);
+
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut sum_sat = 0.0f64;
+    let mut green_px = 0u32;
+    let mut total_px = 0u32;
+
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = img.get_pixel(x as u32, y as u32);
+            let (r, g, b) = (p[0], p[1], p[2]);
+            sum_r += r as u64;
+            sum_g += g as u64;
+            sum_b += b as u64;
+            let mx = r.max(g).max(b);
+            let mn = r.min(g).min(b);
+            let sat = if mx > 0 {
+                (mx - mn) as f64 / mx as f64
+            } else {
+                0.0
+            };
+            sum_sat += sat;
+            if g as i16 > r as i16 + 20 && g as i16 > b as i16 + 20 && sat > 0.25 {
+                green_px += 1;
+            }
+            total_px += 1;
+        }
+    }
+
+    if total_px == 0 {
+        return CollectBtnColorStats {
+            avg_rgb: (0.0, 0.0, 0.0),
+            avg_sat: 0.0,
+            green_px: 0,
+            total_px: 0,
+            green_ratio: 0.0,
+        };
+    }
+    let denom = total_px as f64;
+    CollectBtnColorStats {
+        avg_rgb: (
+            (sum_r as f64 / denom) as f32,
+            (sum_g as f64 / denom) as f32,
+            (sum_b as f64 / denom) as f32,
+        ),
+        avg_sat: (sum_sat / denom) as f32,
+        green_px,
+        total_px,
+        green_ratio: green_px as f32 / total_px as f32,
+    }
+}
+
 fn save_roi_overlay(
     img: &Image,
     roi: (i32, i32, u32, u32),
     hit: Option<&xbemod_vision::Match>,
+    hit_color: (u8, u8, u8, u8),
     file_name: &str,
 ) {
     let dbg_dir = xbemod_common::logs_path("village_crops");
@@ -415,7 +508,7 @@ fn save_roi_overlay(
     let mut ov = img.clone();
     draw_rect(&mut ov, roi.0, roi.1, roi.2, roi.3, (255, 220, 0, 255), 2);
     if let Some(m) = hit {
-        draw_rect(&mut ov, m.x, m.y, m.w, m.h, (0, 255, 0, 255), 3);
+        draw_rect(&mut ov, m.x, m.y, m.w, m.h, hit_color, 3);
     }
     let _ = ov.save(dbg_dir.join(file_name));
 }
@@ -449,7 +542,13 @@ pub async fn collect_treasury_from_cc_click(
     let modal_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     let (t_hit, t_best) = find_btn_in_roi(&modal_img, &treasury_tmpl, TREASURY_BTN_ROI, TREASURY_BTN_MIN_CONF);
     if save_debug {
-        save_roi_overlay(&modal_img, TREASURY_BTN_ROI, t_hit.as_ref(), "treasury_btn_overlay.png");
+        save_roi_overlay(
+            &modal_img,
+            TREASURY_BTN_ROI,
+            t_hit.as_ref(),
+            (0, 255, 0, 255),
+            "treasury_btn_overlay.png",
+        );
     }
     let Some(t_m) = t_hit else {
         tracing::info!(
@@ -476,8 +575,23 @@ pub async fn collect_treasury_from_cc_click(
 
     let win_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     let (c_hit, c_best) = find_btn_in_roi(&win_img, &collect_tmpl, COLLECT_BTN_ROI, COLLECT_BTN_MIN_CONF);
+    let c_stats = c_hit
+        .as_ref()
+        .map(|m| probe_collect_btn_green(&win_img, (m.x, m.y, m.w, m.h)));
+    let c_active = c_stats.map_or(false, |s| s.is_active());
     if save_debug {
-        save_roi_overlay(&win_img, COLLECT_BTN_ROI, c_hit.as_ref(), "treasury_collect_overlay.png");
+        let col = if c_active {
+            (0, 255, 0, 255)
+        } else {
+            (255, 140, 0, 255)
+        };
+        save_roi_overlay(
+            &win_img,
+            COLLECT_BTN_ROI,
+            c_hit.as_ref(),
+            col,
+            "treasury_collect_overlay.png",
+        );
     }
     let Some(c_m) = c_hit else {
         tracing::info!(
@@ -493,8 +607,40 @@ pub async fn collect_treasury_from_cc_click(
         });
     };
     let collect_conf = c_m.confidence;
+    let stats = c_stats.unwrap();
     tracing::info!(
-        "treasury: found collect_btn conf={:.2} -> tapping random inside ROI {:?}",
+        "treasury: collect_btn match conf={:.2} @ ({},{},{}x{}) inner_rgb=({:.1},{:.1},{:.1}) avg_sat={:.3} green={}/{} ({:.1}%) -> {}",
+        collect_conf,
+        c_m.x,
+        c_m.y,
+        c_m.w,
+        c_m.h,
+        stats.avg_rgb.0,
+        stats.avg_rgb.1,
+        stats.avg_rgb.2,
+        stats.avg_sat,
+        stats.green_px,
+        stats.total_px,
+        stats.green_ratio * 100.0,
+        if stats.is_active() { "ACTIVE" } else { "DISABLED_GREY" }
+    );
+    if !stats.is_active() {
+        tracing::info!(
+            "treasury: skip clicking disabled grey collect_btn (min_green={:.0}%, min_sat={:.2}) -> click_away",
+            COLLECT_BTN_MIN_GREEN_RATIO * 100.0,
+            COLLECT_BTN_MIN_AVG_SAT
+        );
+        let _ = crate::helpers::click::click_away(&*bot.emulator).await;
+        return Ok(TreasuryOutcome::CollectBtnDisabled {
+            cc_click,
+            treasury_pos,
+            collect_conf,
+            green_ratio: stats.green_ratio,
+            avg_sat: stats.avg_sat,
+        });
+    }
+    tracing::info!(
+        "treasury: found active collect_btn conf={:.2} -> tapping random inside ROI {:?}",
         collect_conf,
         COLLECT_BTN_ROI
     );
@@ -733,5 +879,33 @@ mod tests {
         let projected = cc_norm_to_screen(norm, diamond2, 1.0);
         assert!(projected.0 > click.0 + 18 && projected.0 < click.0 + 30);
         assert!(projected.1 < click.1 - 3 && projected.1 > click.1 - 12);
+    }
+
+    #[test]
+    fn probe_collect_btn_green_accepts_active_green_button() {
+        let mut img = ImageBuf::from_pixel(100, 60, Rgba([120, 200, 60, 255]));
+        for y in 20..30 {
+            for x in 20..70 {
+                img.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let stats = probe_collect_btn_green(&img, (20, 10, 50, 25));
+        assert!(stats.is_active(), "expected active green stats={:?}", stats);
+        assert!(stats.green_ratio > 0.30);
+        assert!(stats.avg_sat > 0.25);
+    }
+
+    #[test]
+    fn probe_collect_btn_green_rejects_disabled_grey_button() {
+        let mut img = ImageBuf::from_pixel(100, 60, Rgba([182, 182, 182, 255]));
+        // Even if the outer border happens to be green (like overlay noise), inner pixels are grey.
+        for x in 20..70 {
+            img.put_pixel(x, 10, Rgba([0, 255, 0, 255]));
+            img.put_pixel(x, 34, Rgba([0, 255, 0, 255]));
+        }
+        let stats = probe_collect_btn_green(&img, (20, 10, 50, 25));
+        assert!(!stats.is_active(), "expected disabled grey stats={:?}", stats);
+        assert_eq!(stats.green_px, 0);
+        assert_eq!(stats.avg_sat, 0.0);
     }
 }

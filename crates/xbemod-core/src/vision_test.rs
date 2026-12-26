@@ -1683,6 +1683,22 @@ pub async fn test_collect_treasury(bot: &mut crate::Bot) -> Result<String> {
             "Collect Treasury -> treasury_btn NOT FOUND after cc=({},{}) (best_conf={:?}) | saved treasury_btn_overlay.png",
             cc_click.0, cc_click.1, best_conf
         )),
+        crate::village::treasury::TreasuryOutcome::CollectBtnDisabled {
+            cc_click,
+            treasury_pos,
+            collect_conf,
+            green_ratio,
+            avg_sat,
+        } => Ok(format!(
+            "Collect Treasury -> collect_btn DISABLED (grey) (cc=({},{}), treasury=({},{}), conf={:.2}, green={:.1}%, sat={:.3}) | saved treasury_collect_overlay.png",
+            cc_click.0,
+            cc_click.1,
+            treasury_pos.0,
+            treasury_pos.1,
+            collect_conf,
+            green_ratio * 100.0,
+            avg_sat
+        )),
         crate::village::treasury::TreasuryOutcome::CollectBtnNotFound { cc_click, treasury_pos, best_conf } => Ok(format!(
             "Collect Treasury -> collect_btn NOT FOUND (cc=({},{}), treasury=({},{}), best_conf={:?}) | saved treasury_collect_overlay.png",
             cc_click.0, cc_click.1, treasury_pos.0, treasury_pos.1, best_conf

@@ -5,7 +5,7 @@
 //! 4. Tap box rect `(bx - 15, by - 20, 60, 55)` and wait 1s for popup.
 //! 5. Scan ALL matches of `assets/templates/collect/use_free_magic.png` (2D NMS)
 //!    inside rect `(bx - 330, by - 188, 380, 50)`, sorted by `x` DESC (rightmost first).
-//! 6. Tap item rect `(u.x - 26, u.y, 90, 90)` and wait 1s for confirm popup.
+//! 6. Tap item rect `(u.x, u.y + 18, 75, 52)` and wait 1s for confirm popup.
 //! 7. Scan `assets/templates/collect/use_free_magic_confirm.png` in ROI `(635, 545, 200, 70)`.
 //!    - Dry-run: skip final confirm tap.
 //!    - Live: tap confirm when matched, or notify Discord `ManualAction` if unavailable.
@@ -46,11 +46,11 @@ pub const USE_BTN_TEMPLATE_PATH: &str = "assets/templates/collect/use_free_magic
 pub const USE_BTN_MIN_CONF: f32 = 0.80;
 pub const USE_BTN_DIAG_CONF: f32 = 0.50;
 
-// Relative to matched `use_free_magic.png` top-left `(u.x, u.y)`
-pub const USE_ITEM_CLICK_OFFSET_X: i32 = -26;
-pub const USE_ITEM_CLICK_OFFSET_Y: i32 = 0;
-pub const USE_ITEM_CLICK_W: u32 = 90;
-pub const USE_ITEM_CLICK_H: u32 = 90;
+// Relative to matched `use_free_magic.png` top-left `(u.x, u.y)` (centered inside card icon body, clear of left/right card gaps & top/bottom edges)
+pub const USE_ITEM_CLICK_OFFSET_X: i32 = 0;
+pub const USE_ITEM_CLICK_OFFSET_Y: i32 = 18;
+pub const USE_ITEM_CLICK_W: u32 = 75;
+pub const USE_ITEM_CLICK_H: u32 = 52;
 pub const CONFIRM_OPEN_DELAY: Duration = Duration::from_secs(1);
 
 // Confirm popup final button scan ROI (`xywh`)
@@ -346,7 +346,7 @@ fn save_free_magic_popup_overlay(
     draw_rect(&mut ov, rx, ry, rw.max(0) as u32, rh.max(0) as u32, (0, 220, 255, 255), 2);
     for (idx, h) in hits.iter().enumerate() {
         draw_rect(&mut ov, h.x, h.y, h.w, h.h, (0, 255, 120, 255), 2);
-        // Item click rect `(x - 26, y, 90, 90)` (yellow for rightmost target #1, purple for others)
+        // Item click rect `(x, y + 18, 75, 52)` (yellow for rightmost target #1, purple for others)
         let (ix, iy, iw, ih) = h.item_click_rect();
         let col = if idx == 0 {
             (255, 230, 0, 255)
@@ -652,7 +652,7 @@ mod tests {
             h: 10,
             confidence: 1.0,
         };
-        assert_eq!(use_hit.item_click_rect(), (719, 537, 90, 90));
+        assert_eq!(use_hit.item_click_rect(), (745, 555, 75, 52));
     }
 
     #[test]

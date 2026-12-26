@@ -1088,6 +1088,7 @@ impl Bot {
                 Ok(res) => {
                     match res {
                         crate::village::treasury::TreasuryOutcome::Collected { .. }
+                        | crate::village::treasury::TreasuryOutcome::CollectBtnDisabled { .. }
                         | crate::village::treasury::TreasuryOutcome::CollectBtnNotFound { .. } => {
                             self.last_treasury_check = Some(Instant::now());
                         }
