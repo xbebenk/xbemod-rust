@@ -10,9 +10,9 @@ use crate::attack::search::{
 };
 use crate::attack::spells::{
     deploy_pre_troop_spells, detect_army_style, detect_troop_health_bars,
-    find_best_troop_cluster, has_mid_battle_spell, scan_static_heavy_defenses,
-    step_mid_battle_spells, ArmyStyle, HealthBarHit, SpellBattleContext, SpellGroup,
-    StaticDefenseTarget,
+    find_best_troop_cluster, find_spell_slot_idx, has_mid_battle_spell,
+    scan_static_heavy_defenses, step_mid_battle_spells, ArmyStyle, HealthBarHit,
+    SpellBattleContext, SpellGroup, SpellKind, StaticDefenseTarget,
 };
 use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
@@ -22,7 +22,7 @@ use crate::screen::{
     capture_screen, detect_screen_in_context, dismiss_screen_step, dismiss_screen_step_with_image,
     ScreenContext, ScreenStep,
 };
-use crate::village::scenery::{expand_diamond_tiles, is_inside_diamond, ScanScope};
+use crate::village::scenery::{diamond_center, expand_diamond_tiles, is_inside_diamond, ScanScope};
 use crate::village::size::get_village_size_with_scope;
 use crate::village::townhall::{detect_enemy_th_in_cache, ThMatch};
 use anyhow::Result;
@@ -2327,6 +2327,187 @@ pub fn solo_flank_point(
     (solo_side, (pt.0.clamp(bounds.0, bounds.1), pt.1.clamp(bounds.2, bounds.3)))
 }
 
+/// Tactical variants of the SmartFarm flow.
+///
+/// `Default` preserves the original SmartFarm behaviour;
+/// [`SmartFarmOptions::anger_roots`] is the "Angry Roots" strategy: a single attack side,
+/// all Earthquake spells pre-cast on the detected enemy Town Hall, and the Bat spell
+/// cast LAST on the Town Hall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SmartFarmOptions {
+    /// Use only the plan's primary attack side (instead of up to 2 adjacent sides).
+    pub single_side: bool,
+    /// Pre-cast every available Earthquake spell over the detected enemy Town Hall.
+    pub quake_on_th: bool,
+    /// Cast the Bat spell last (after the cleanup hero), on the enemy Town Hall.
+    pub bat_last_on_th: bool,
+    /// Label reported in `AttackSummary::strategy` (also used in logs).
+    pub label: &'static str,
+}
+
+impl Default for SmartFarmOptions {
+    fn default() -> Self {
+        Self {
+            single_side: false,
+            quake_on_th: false,
+            bat_last_on_th: false,
+            label: "SmartFarm",
+        }
+    }
+}
+
+impl SmartFarmOptions {
+    /// The "Angry Roots" strategy (single side + TH quakes + final TH Bat spell).
+    pub const fn anger_roots() -> Self {
+        Self {
+            single_side: true,
+            quake_on_th: true,
+            bat_last_on_th: true,
+            label: "AngryRoots",
+        }
+    }
+}
+
+/// (Angry Roots) Pre-cast ALL available Earthquake spells centered on the detected enemy
+/// Town Hall, spread along the primary side direction so the AoE doesn't overlap.
+/// Falls back to the standard `deploy_pre_troop_spells` behaviour when quakes or the
+/// Town Hall are missing.
+async fn deploy_th_quakes(
+    bot: &Bot,
+    bar: &mut AttackBar,
+    enemy_th: Option<&ThMatch>,
+    diamond: (i32, i32, i32, i32),
+    sides: &[Side4],
+    img: &Image,
+) -> Result<u32> {
+    let bounds = bot.attack_roi.deploy_bounds;
+    let eq_idx = match find_spell_slot_idx(bar, SpellKind::Earthquake) {
+        Some(i) if bar.slots[i].amount > 0 => i,
+        _ => return deploy_pre_troop_spells(bot, bar, img, diamond, sides).await,
+    };
+    let eq_amt = bar.slots[eq_idx].amount;
+    let Some(th) = enemy_th else {
+        return deploy_pre_troop_spells(bot, bar, img, diamond, sides).await;
+    };
+
+    let side = sides[0];
+    let (es, ee) = edge_from_diamond(diamond, side, 1, bounds);
+    let dx = (ee.0 - es.0) as f32;
+    let dy = (ee.1 - es.1) as f32;
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let (ux, uy) = (dx / len, dy / len);
+    const SPACING: f32 = 42.0;
+    let mid = eq_amt as f32 / 2.0 - 0.5;
+
+    let (tap_x, tap_y) = {
+        let s = &bar.slots[eq_idx];
+        (s.tap_x, s.tap_y)
+    };
+    check_control().await?;
+    bot.emulator.tap(tap_x, tap_y).await?;
+    sleep_control(Duration::from_millis(160)).await?;
+
+    let mut deployed = 0u32;
+    for i in 0..eq_amt {
+        let off = i as f32 - mid;
+        let target = (
+            (th.center.0 as f32 + ux * SPACING * off) as i32,
+            (th.center.1 as f32 + uy * SPACING * off) as i32,
+        );
+        let target = (
+            target.0.clamp(bounds.0, bounds.1),
+            target.1.clamp(bounds.2, bounds.3),
+        );
+        tracing::info!(
+            "AngryRoots: Quake on TH{} ({}/{}) at ({},{}) conf={:.2}",
+            th.level,
+            i + 1,
+            eq_amt,
+            target.0,
+            target.1,
+            th.confidence
+        );
+        check_control().await?;
+        bot.emulator.tap(target.0, target.1).await?;
+        bar.slots[eq_idx].amount = bar.slots[eq_idx].amount.saturating_sub(1);
+        deployed += 1;
+        sleep_control(Duration::from_millis(120)).await?;
+    }
+    Ok(deployed)
+}
+
+/// (Angry Roots) Cast a Bat spell LAST: on the detected enemy Town Hall, falling back to
+/// the densest live troop cluster, then to the diamond center.
+async fn deploy_bat_last_on_th(
+    bot: &mut Bot,
+    bar: &mut AttackBar,
+    enemy_th: Option<&ThMatch>,
+    diamond: (i32, i32, i32, i32),
+    bounds: (i32, i32, i32, i32),
+    spell_ctx: &mut SpellBattleContext,
+) -> Result<()> {
+    let Some((b_idx, _)) = bar.slots.iter().enumerate().find(|(_, s)| {
+        s.kind == UnitKind::Spell
+            && s.amount > 0
+            && s.name.to_ascii_lowercase().starts_with("bat")
+    }) else {
+        return Ok(());
+    };
+
+    let target = if let Some(th) = enemy_th {
+        tracing::info!(
+            "AngryRoots: BatSpell last on TH{} ({},{}) conf={:.2}",
+            th.level,
+            th.center.0,
+            th.center.1,
+            th.confidence
+        );
+        (
+            th.center.0.clamp(bounds.0, bounds.1),
+            th.center.1.clamp(bounds.2, bounds.3),
+        )
+    } else {
+        let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await.ok();
+        let hits = img
+            .as_ref()
+            .map(|i| detect_troop_health_bars(i, diamond, bounds))
+            .unwrap_or_default();
+        if let Some(cl) = find_best_troop_cluster(&hits, &spell_ctx.used_points, SpellGroup::Zap, 1, bounds) {
+            tracing::info!(
+                "AngryRoots: TH not detected; BatSpell on troop cluster ({},{})",
+                cl.x,
+                cl.y
+            );
+            (cl.x, cl.y)
+        } else {
+            let c = diamond_center(diamond);
+            tracing::info!(
+                "AngryRoots: BatSpell fallback at diamond center ({},{})",
+                c.0,
+                c.1
+            );
+            c
+        }
+    };
+
+    let (tap_x, tap_y, name) = {
+        let s = &bar.slots[b_idx];
+        (s.tap_x, s.tap_y, s.name.clone())
+    };
+    check_control().await?;
+    bot.emulator.tap(tap_x, tap_y).await?;
+    sleep_control(Duration::from_millis(160)).await?;
+    check_control().await?;
+    bot.emulator.tap(target.0, target.1).await?;
+    sleep_control(Duration::from_millis(120)).await?;
+    bar.slots[b_idx].amount = bar.slots[b_idx].amount.saturating_sub(1);
+    let now = Instant::now();
+    spell_ctx.used_points.push((target.0, target.1, SpellGroup::Zap));
+    spell_ctx.last_cast = Some(now);
+    tracing::info!("AngryRoots: {name} cast at ({},{})", target.0, target.1);
+    Ok(())
+}
+
 /// Execute SmartFarm on `AttackPage`, deploy tactical funnel/main/solo/cleanup waves
 /// along diamond sides, sweep leftovers (2 passes), monitor battle, and return home cleanly.
 pub async fn run_smart_farm(
@@ -2334,12 +2515,26 @@ pub async fn run_smart_farm(
     bar: &mut AttackBar,
     target_loot: &LootInfo,
 ) -> Result<AttackSummary> {
+    run_smart_farm_opts(bot, bar, target_loot, SmartFarmOptions::default()).await
+}
+
+/// SmartFarm tactical flow with selectable [`SmartFarmOptions`] variants.
+pub(crate) async fn run_smart_farm_opts(
+    bot: &mut Bot,
+    bar: &mut AttackBar,
+    target_loot: &LootInfo,
+    opts: SmartFarmOptions,
+) -> Result<AttackSummary> {
     let save_debug = xbemod_common::save_debug_images(bot.config.advanced.debug_images);
 
     let initial_img =
         capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     let plan = plan_smart_farm_sides(&initial_img, &bot.attack_roi);
-    let sides = plan.sides.clone();
+    let sides = if opts.single_side {
+        vec![plan.sides[0]]
+    } else {
+        plan.sides.clone()
+    };
     let primary_side = sides[0];
     let diamond = expand_diamond_tiles(plan.raw_diamond, 1.5);
     let bounds = bot.attack_roi.deploy_bounds;
@@ -2368,7 +2563,11 @@ pub async fn run_smart_farm(
     let mut last_card_check = Instant::now() - Duration::from_secs(10);
 
     // 0. Pre-deploy spells (Earthquake wall-break / optional AirDef Lightning)
-    let pre_spells = deploy_pre_troop_spells(bot, bar, &initial_img, diamond, &sides).await?;
+    let pre_spells = if opts.quake_on_th && army_style != ArmyStyle::Air {
+        deploy_th_quakes(bot, bar, plan.enemy_th.as_ref(), diamond, &sides, &initial_img).await?
+    } else {
+        deploy_pre_troop_spells(bot, bar, &initial_img, diamond, &sides).await?
+    };
     if pre_spells > 0 {
         started.get_or_insert_with(Instant::now);
         units_deployed += pre_spells;
@@ -2758,6 +2957,12 @@ pub async fn run_smart_farm(
         }
     }
 
+    // 5b. (Angry Roots) Bat spell LAST: on the enemy Town Hall, or the live troop cluster
+    if opts.bat_last_on_th {
+        deploy_bat_last_on_th(bot, bar, plan.enemy_th.as_ref(), diamond, bounds, &mut spell_ctx)
+            .await?;
+    }
+
     let battle_started = started.unwrap_or_else(Instant::now);
     let spell_deploy_started = deploy_started.unwrap_or(battle_started);
 
@@ -2785,7 +2990,7 @@ pub async fn run_smart_farm(
         destruction_pct: outcome.destruction_pct,
         won: outcome.won,
         end_reason: outcome.end_reason,
-        strategy: "SmartFarm".to_string(),
+        strategy: opts.label.to_string(),
     })
 }
 

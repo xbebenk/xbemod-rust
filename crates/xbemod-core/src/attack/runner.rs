@@ -1,5 +1,6 @@
 //! Top-level attack cycle orchestrator (SmartFarm & CSV).
 
+use crate::attack::anger_roots::run_anger_roots;
 use crate::attack::bar::scan_attack_bar;
 use crate::attack::csv::run_csv_attack;
 use crate::attack::models::{AttackSummary, SearchOutcome};
@@ -90,10 +91,12 @@ pub async fn run_attack_cycle(bot: &mut Bot) -> Result<Option<AttackSummary>> {
                     tracing::warn!("Strategy=CSV tetapi csv_file kosong; fallback ke SmartFarm");
                     run_smart_farm(bot, &mut bar, &loot).await?
                 }
+            } else if strategy.eq_ignore_ascii_case("AngryRoots") {
+                run_anger_roots(bot, &mut bar, &loot).await?
             } else {
                 if !strategy.eq_ignore_ascii_case("SmartFarm") {
                     tracing::info!(
-                        "Mode '{}' diarahkan ke SmartFarm (hanya SmartFarm & CSV yang aktif)",
+                        "Mode '{}' diarahkan ke SmartFarm (hanya SmartFarm, AngryRoots & CSV yang aktif)",
                         strategy
                     );
                 }

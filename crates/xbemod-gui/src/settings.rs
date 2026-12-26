@@ -1657,10 +1657,19 @@ impl ConfigApp {
                             RichText::new(xbemod_common::tr("settings.strategy.strategy"))
                                 .color(TEXT_SECONDARY),
                         );
-                        let strat_label = if s.config.attack.strategy == "CSV" {
-                            xbemod_common::tr("settings.strategy.csv_attack")
-                        } else {
-                            xbemod_common::tr("settings.strategy.smart_farm")
+                        let (strat_label, strat_hint) = match s.config.attack.strategy.as_str() {
+                            "CSV" => (
+                                xbemod_common::tr("settings.strategy.csv_attack"),
+                                xbemod_common::tr("settings.strategy.csv_attack_hint"),
+                            ),
+                            "AngryRoots" => (
+                                xbemod_common::tr("settings.strategy.anger_roots"),
+                                xbemod_common::tr("settings.strategy.anger_roots_hint"),
+                            ),
+                            _ => (
+                                xbemod_common::tr("settings.strategy.smart_farm"),
+                                xbemod_common::tr("settings.strategy.smart_farm_hint"),
+                            ),
                         };
                         egui::ComboBox::new("attack_strategy", "")
                             .selected_text(strat_label)
@@ -1669,13 +1678,23 @@ impl ConfigApp {
                                     &mut s.config.attack.strategy,
                                     "SmartFarm".to_string(),
                                     xbemod_common::tr("settings.strategy.smart_farm"),
-                                );
+                                )
+                                .on_hover_text(xbemod_common::tr("settings.strategy.smart_farm_hint"));
+                                ui.selectable_value(
+                                    &mut s.config.attack.strategy,
+                                    "AngryRoots".to_string(),
+                                    xbemod_common::tr("settings.strategy.anger_roots"),
+                                )
+                                .on_hover_text(xbemod_common::tr("settings.strategy.anger_roots_hint"));
                                 ui.selectable_value(
                                     &mut s.config.attack.strategy,
                                     "CSV".to_string(),
                                     xbemod_common::tr("settings.strategy.csv_attack"),
-                                );
-                            });
+                                )
+                                .on_hover_text(xbemod_common::tr("settings.strategy.csv_attack_hint"));
+                            })
+                            .response
+                            .on_hover_text(strat_hint);
                         ui.end_row();
                     });
 
