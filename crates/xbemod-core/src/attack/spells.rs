@@ -288,7 +288,7 @@ pub fn compute_earthquake_targets_for_sides(
         .collect()
 }
 
-fn find_spell_slot_idx(bar: &AttackBar, target: SpellKind) -> Option<usize> {
+pub fn find_spell_slot_idx(bar: &AttackBar, target: SpellKind) -> Option<usize> {
     bar.slots
         .iter()
         .position(|s| s.kind == UnitKind::Spell && s.amount > 0 && classify_spell(&s.name) == target)

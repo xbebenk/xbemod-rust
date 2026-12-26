@@ -1,5 +1,6 @@
 //! Search, AttackBar detection, and Attack execution modules (SmartFarm & CSV).
 
+pub mod anger_roots;
 pub mod bar;
 pub mod csv;
 pub mod models;
