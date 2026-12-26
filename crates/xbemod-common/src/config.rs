@@ -334,6 +334,8 @@ pub struct AttackConfig {
     pub csv_file: Option<String>,
     /// Enable emergency 46-49% Lightning rescue zap when stuck at 0 stars.
     pub smart_zap: bool,
+    /// Automatically tap the Battle Speed button as soon as it appears in battle.
+    pub battle_speed: bool,
     /// Fallback delay (seconds) after hero drop if hero name is unknown.
     pub hero_ability_delay_secs: u64,
     /// Per-hero ability activation delays (seconds after each hero is dropped).
@@ -352,6 +354,7 @@ impl Default for AttackConfig {
             strategy: "SmartFarm".to_string(),
             csv_file: None,
             smart_zap: false,
+            battle_speed: true,
             hero_ability_delay_secs: 12,
             hero_delays: HeroAbilityDelays::default(),
             use_saved_army: false,
