@@ -11,19 +11,11 @@ use std::path::Path;
 use xbemod_emulator::EmulatorControl;
 use xbemod_vision::ScreenCapture;
 
-/// Compute horizontal "Available" search bounds `(x0, y0, x1, y1)` anchored to the left of
-/// the matched helper face icon so a lower row (e.g., Goblin Builder/Researcher) is never matched.
-pub fn available_roi_left_of_icon(
-    icon_x: i32,
-    icon_y: i32,
-    icon_h: u32,
-    fallback_roi: (i32, i32, u32, u32),
-) -> (i32, i32, i32, i32) {
-    let cy = icon_y + (icon_h as i32) / 2;
-    let x0 = (icon_x - 95).max(fallback_roi.0.min(520));
-    let x1 = icon_x + 8;
-    let half_h = ((icon_h as i32) / 2 + 8).clamp(16, 22);
-    (x0, cy - half_h, x1, cy + half_h)
+/// Shift the configured helper icon ROI `(x, y, w, h)` to the left along X (`x - 80, w + 50`)
+/// while keeping `y` and `h` untouched so the search stays strictly on the same row.
+pub fn available_roi_left_of_icon(icon_roi: (i32, i32, u32, u32)) -> (i32, i32, i32, i32) {
+    let (ix, iy, iw, ih) = icon_roi;
+    rect_bounds(((ix - 80).max(0), iy, iw + 50, ih))
 }
 
 /// Flow bersama untuk mengaktifkan Builder Apprentice (tab Buildings) atau Lab Assistant (tab Laboratory).
@@ -103,12 +95,7 @@ async fn check_helper_assign(
 
     // 4. Cek indikator "Available" sejajar ke kiri dari icon_match (agar tidak nyasar ke baris Goblin)
     let click_target = if let Some(avail_tpl) = &assets.apprentice_available {
-        let avail_bounds = available_roi_left_of_icon(
-            icon_match.x,
-            icon_match.y,
-            icon_match.h,
-            roi.apprentice_available_region,
-        );
+        let avail_bounds = available_roi_left_of_icon(roi.apprentice_icon_region);
         let Some(avail_match) = match_in_rect(&screen, avail_tpl, avail_bounds, 0.70) else {
             if let Some(hint) = match_in_rect(
                 &screen,
@@ -281,18 +268,11 @@ mod tests {
     use super::available_roi_left_of_icon;
 
     #[test]
-    fn available_roi_anchors_to_icon_row_and_excludes_goblin() {
-        let fallback = (550, 240, 100, 100);
-        // Lab Assistant 25x25 around (612, 250) -> row cy=262
-        let (x0, y0, x1, y1) = available_roi_left_of_icon(612, 250, 25, fallback);
-        assert!((x0..=x1).contains(&588));
-        assert!((y0..=y1).contains(&266));
+    fn available_roi_shifts_icon_roi_left_preserving_y_and_height() {
+        let (x0, y0, x1, y1) = available_roi_left_of_icon((600, 230, 60, 60));
+        assert_eq!((x0, y0, x1, y1), (520, 230, 630, 290));
+        assert!((x0..=x1).contains(&580));
+        assert!((y0..=y1).contains(&263));
         assert!(!(y0..=y1).contains(&308));
-
-        // Builder Apprentice 15x15 around (617, 255) -> row cy=262
-        let (bx0, by0, bx1, by1) = available_roi_left_of_icon(617, 255, 15, fallback);
-        assert!((bx0..=bx1).contains(&588));
-        assert!((by0..=by1).contains(&266));
-        assert!(!(by0..=by1).contains(&308));
     }
 }

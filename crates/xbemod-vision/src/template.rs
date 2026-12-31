@@ -356,6 +356,10 @@ impl TemplateMatcher {
         if cache.roi_w < nw || cache.roi_h < nh {
             return None;
         }
+        // Small/sharp templates (e.g. 17x7 text) can drop out of TOP_K under 2x2 coarse stride at odd offsets.
+        if nw <= 24 || nh <= 24 {
+            return self.find_best_region_cached(cache, needle);
+        }
         let max_rx = cache.roi_w - nw;
         let max_ry = cache.roi_h - nh;
 
