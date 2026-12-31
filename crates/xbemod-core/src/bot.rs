@@ -2808,6 +2808,12 @@ impl Bot {
             }
         }
 
+        // 9d. Final chat/request check right before switching account (catches timers/badges after 9b/9c)
+        self.maybe_check_chat_on_main_screen().await?;
+        if let Some(cont) = self.check_abort() {
+            return Ok(cont);
+        }
+
         // 10. Switch account / eksekusi flag halted di ujung loop
         self.cg_force_switch_requested = false;
         if let Some(cont) = self.switch_or_halt_at_end(halted).await? {

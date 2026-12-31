@@ -1117,13 +1117,20 @@ async fn maybe_run_chat_routine_inner(
         bot.last_donate = Some(Instant::now());
         bot.last_donate_empty = if served == 0 { Some(Instant::now()) } else { None };
         if donate_cfg.request_enabled {
-            let _ = run_request_cc_in_open_chat(bot).await?;
-            bot.last_request = Some(Instant::now());
+            let sent = run_request_cc_in_open_chat(bot).await?;
+            if sent {
+                bot.last_request = Some(Instant::now());
+            } else {
+                tracing::debug!("donate: piggyback request CC not sent (cooldown/full/miss) -> keeping last_request timer");
+            }
         }
     } else if request_due {
         // Sekali buka chat untuk Request -> sekalian kejar Donate jika enabled & Elixir cukup.
-        let _ = run_request_cc_in_open_chat(bot).await?;
+        let sent = run_request_cc_in_open_chat(bot).await?;
         bot.last_request = Some(Instant::now());
+        if !sent {
+            tracing::debug!("donate: scheduled request CC not sent (cooldown/full/miss) -> reset interval to avoid chat spam");
+        }
         if donate_allowed {
             let served = run_donate_cc_in_open_chat(bot).await?;
             bot.last_donate = Some(Instant::now());
