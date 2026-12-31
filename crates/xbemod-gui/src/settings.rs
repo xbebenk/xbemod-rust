@@ -1585,6 +1585,29 @@ impl ConfigApp {
                             .speed(100),
                     );
                 });
+                ui.add_space(6.0);
+                ui.add_enabled_ui(s.config.village.clan_capital_contribute, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(xbemod_common::tr("village.cc_exclude_label"))
+                                .size(11.5)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .small_button(xbemod_common::tr("village.cc_exclude_reset"))
+                            .clicked()
+                        {
+                            s.config.village.clan_capital_exclude =
+                                xbemod_common::config::default_capital_exclude_buildings();
+                        }
+                    });
+                    ui.add(
+                        egui::TextEdit::multiline(&mut s.config.village.clan_capital_exclude)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(xbemod_common::tr("village.cc_exclude_hint")),
+                    );
+                });
             },
         );
     }

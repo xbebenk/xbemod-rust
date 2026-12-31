@@ -5406,6 +5406,26 @@ pub async fn test_capital_open_builder_menu(bot: &mut crate::Bot, dry_run: bool)
                 })
                 .collect();
 
+            let preview_excludes = ["wall", "tomb", "pillar", "ruin"];
+            let row_ocrs: Vec<(crate::capital::CapitalBuilderMenuRowOcr, bool)> = {
+                let ocr = bot.auto_upgrade_ocr.borrow();
+                rows.iter()
+                    .map(|r| {
+                        let res = crate::capital::read_capital_builder_menu_row_name(&menu_screen, r, &ocr);
+                        let excl = crate::capital::is_capital_builder_row_excluded(&res.text, &preview_excludes);
+                        (res, excl)
+                    })
+                    .collect()
+            };
+            let ocr_desc: Vec<String> = row_ocrs
+                .iter()
+                .enumerate()
+                .map(|(i, (res, excl))| {
+                    let tag = if *excl { "EXCL" } else { "KEEP" };
+                    format!("#{}[{}]={:?}({:.2},{})", i + 1, tag, res.text, res.confidence, res.color_tag)
+                })
+                .collect();
+
             let mut list_ov = menu_screen.clone();
             draw_rect_bounds(
                 &mut list_ov,
@@ -5425,6 +5445,15 @@ pub async fn test_capital_open_builder_menu(bot: &mut crate::Bot, dry_run: bool)
                     col,
                     2,
                 );
+                if let Some((res, excl)) = row_ocrs.get(i) {
+                    let name_col = if *excl { (255, 80, 80, 255) } else { (0, 220, 255, 255) };
+                    draw_rect_bounds(
+                        &mut list_ov,
+                        crate::helpers::image_search::rect_bounds(res.name_rect),
+                        name_col,
+                        1,
+                    );
+                }
             }
             let top_click_rect = rows
                 .first()
@@ -5442,18 +5471,24 @@ pub async fn test_capital_open_builder_menu(bot: &mut crate::Bot, dry_run: bool)
                 .is_ok();
 
             tracing::info!(
-                "VisionTester [Capital Builder Menu LIVE]: menu_open={} px=[{}] gold_tmpl={} rows={} [{}] top_click={:?} list_ov={}",
+                "VisionTester [Capital Builder Menu LIVE]: menu_open={} px=[{}] gold_tmpl={} rows={} [{}] ocr=[{}] top_click={:?} list_ov={}",
                 menu_open,
                 px_diag,
                 gold_tmpl_exists,
                 rows.len(),
                 rows_desc.join(", "),
+                ocr_desc.join(", "),
                 top_click_rect,
                 list_ov_saved
             );
 
             if !menu_open {
-                tap_note = format!(" | menu_open=false px=[{}]", px_diag);
+                tap_note = format!(
+                    " | menu_open=false px=[{}] rows={} ocr=[{}] | overlay: capital_builder_menu_list_overlay.png",
+                    px_diag,
+                    rows.len(),
+                    ocr_desc.join(", ")
+                );
             } else if let Some(cr) = top_click_rect {
                 // Step 5: tap topmost row, wait 3s for clouds, dismiss LeftChatPopup/Gatcha if shown, poll upgrade_button.png.
                 crate::helpers::click::tap_rect_random(&*bot.emulator, cr).await?;
@@ -5694,7 +5729,131 @@ pub async fn test_capital_open_builder_menu(bot: &mut crate::Bot, dry_run: bool)
                 );
             }
         } else {
-            tap_note = " | dry-run: skip tap".to_string();
+            let rows = crate::capital::detect_capital_builder_menu_gold_rows(&screen, &roi);
+            if rows.is_empty() {
+                tap_note = " | dry-run: skip tap (menu closed: 0 cc_gold_menu rows)".to_string();
+            } else {
+                let preview_excludes = ["wall", "tomb", "pillar", "ruin"];
+                let row_ocrs: Vec<(crate::capital::CapitalBuilderMenuRowOcr, bool)> = {
+                    let ocr = bot.auto_upgrade_ocr.borrow();
+                    rows.iter()
+                        .map(|r| {
+                            let res = crate::capital::read_capital_builder_menu_row_name(&screen, r, &ocr);
+                            let excl = crate::capital::is_capital_builder_row_excluded(&res.text, &preview_excludes);
+                            (res, excl)
+                        })
+                        .collect()
+                };
+                let ocr_desc: Vec<String> = row_ocrs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (res, excl))| {
+                        let tag = if *excl { "EXCL" } else { "KEEP" };
+                        format!("#{}[{}]={:?}({:.2},{})", i + 1, tag, res.text, res.confidence, res.color_tag)
+                    })
+                    .collect();
+
+                let mut list_ov = screen.clone();
+                draw_rect_bounds(
+                    &mut list_ov,
+                    crate::helpers::image_search::rect_bounds(roi.builder_menu_gold_rect),
+                    (0, 220, 255, 255),
+                    2,
+                );
+                for (i, r) in rows.iter().enumerate() {
+                    let col = if i == 0 { (0, 255, 120, 255) } else { (255, 215, 0, 255) };
+                    draw_rect_bounds(
+                        &mut list_ov,
+                        crate::helpers::image_search::rect_bounds((r.x, r.y, r.w, r.h)),
+                        col,
+                        2,
+                    );
+                    if let Some((res, excl)) = row_ocrs.get(i) {
+                        let name_col = if *excl { (255, 80, 80, 255) } else { (0, 220, 255, 255) };
+                        draw_rect_bounds(
+                            &mut list_ov,
+                            crate::helpers::image_search::rect_bounds(res.name_rect),
+                            name_col,
+                            1,
+                        );
+                    }
+                }
+                let list_ov_saved = list_ov
+                    .save(dbg_dir.join("capital_builder_menu_list_overlay.png"))
+                    .is_ok();
+                tracing::info!(
+                    "VisionTester [Capital Builder Menu DRY-RUN OCR]: rows={} ocr=[{}] list_ov={}",
+                    rows.len(),
+                    ocr_desc.join(", "),
+                    list_ov_saved
+                );
+                tap_note = format!(
+                    " | dry-run OCR rows={} [{}] | list_overlay: Logs/capital_crops/capital_builder_menu_list_overlay.png",
+                    rows.len(),
+                    ocr_desc.join(", ")
+                );
+            }
+        }
+    } else if dry_run {
+        let rows = crate::capital::detect_capital_builder_menu_gold_rows(&screen, &roi);
+        if !rows.is_empty() {
+            let preview_excludes = ["wall", "tomb", "pillar", "ruin"];
+            let row_ocrs: Vec<(crate::capital::CapitalBuilderMenuRowOcr, bool)> = {
+                let ocr = bot.auto_upgrade_ocr.borrow();
+                rows.iter()
+                    .map(|r| {
+                        let res = crate::capital::read_capital_builder_menu_row_name(&screen, r, &ocr);
+                        let excl = crate::capital::is_capital_builder_row_excluded(&res.text, &preview_excludes);
+                        (res, excl)
+                    })
+                    .collect()
+            };
+            let ocr_desc: Vec<String> = row_ocrs
+                .iter()
+                .enumerate()
+                .map(|(i, (res, excl))| {
+                    let tag = if *excl { "EXCL" } else { "KEEP" };
+                    format!("#{}[{}]={:?}({:.2},{})", i + 1, tag, res.text, res.confidence, res.color_tag)
+                })
+                .collect();
+            let mut list_ov = screen.clone();
+            draw_rect_bounds(
+                &mut list_ov,
+                crate::helpers::image_search::rect_bounds(roi.builder_menu_gold_rect),
+                (0, 220, 255, 255),
+                2,
+            );
+            for (i, r) in rows.iter().enumerate() {
+                draw_rect_bounds(
+                    &mut list_ov,
+                    crate::helpers::image_search::rect_bounds((r.x, r.y, r.w, r.h)),
+                    (255, 215, 0, 255),
+                    2,
+                );
+                if let Some((res, excl)) = row_ocrs.get(i) {
+                    let name_col = if *excl { (255, 80, 80, 255) } else { (0, 220, 255, 255) };
+                    draw_rect_bounds(
+                        &mut list_ov,
+                        crate::helpers::image_search::rect_bounds(res.name_rect),
+                        name_col,
+                        1,
+                    );
+                }
+            }
+            let list_ov_saved = list_ov
+                .save(dbg_dir.join("capital_builder_menu_list_overlay.png"))
+                .is_ok();
+            tracing::info!(
+                "VisionTester [Capital Builder Menu DRY-RUN OCR (menu open)]: rows={} ocr=[{}] list_ov={}",
+                rows.len(),
+                ocr_desc.join(", "),
+                list_ov_saved
+            );
+            tap_note = format!(
+                " | dry-run OCR rows={} [{}] | list_overlay: Logs/capital_crops/capital_builder_menu_list_overlay.png",
+                rows.len(),
+                ocr_desc.join(", ")
+            );
         }
     }
 
@@ -5709,6 +5868,328 @@ pub async fn test_capital_open_builder_menu(bot: &mut crate::Bot, dry_run: bool)
         tmpl_exists,
         builder_desc,
         tap_note
+    ))
+}
+
+/// Vision Tester (Stage 2): scan unlocked district labels (`map-name/*.png`) in `(209, 274, 664, 447)`.
+/// Dry-run: scan + overlay only. Live: enter topmost unlocked district, open builder menu, OCR all rows
+/// with `DEFAULT_CAPITAL_EXCLUDE_KEYWORDS`, then return safely to `ClanCapital` Map (no gold spent).
+pub async fn test_capital_districts_scan(bot: &mut crate::Bot, dry_run: bool) -> Result<String> {
+    let roi = crate::capital::roi::CapitalRoiConfig::default();
+    crate::capital::ensure_capital_ocr_fonts(bot);
+
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+
+    let analyzer = xbemod_vision::ColorAnalyzer::new();
+    let is_cc = !crate::screen::is_main_screen(&analyzer, &screen, &bot.screen_cfg)
+        && crate::screen::is_clan_capital(&analyzer, &screen, &bot.screen_cfg);
+
+    let scan = crate::capital::scan_unlocked_capital_districts(&screen, &roi);
+    let mut ov = screen.clone();
+    draw_rect_bounds(
+        &mut ov,
+        crate::helpers::image_search::rect_bounds(roi.district_map_names_rect),
+        (0, 220, 255, 255),
+        2,
+    );
+
+    let hits_desc: Vec<String> = scan
+        .hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            draw_rect_bounds(
+                &mut ov,
+                crate::helpers::image_search::rect_bounds((h.m.x, h.m.y, h.m.w, h.m.h)),
+                (0, 255, 120, 255),
+                2,
+            );
+            if i == 0 {
+                let tr = crate::capital::capital_district_tap_rect(h, screen.width(), screen.height());
+                draw_rect_bounds(
+                    &mut ov,
+                    crate::helpers::image_search::rect_bounds(tr),
+                    (255, 0, 255, 255),
+                    2,
+                );
+            }
+            format!("#{} {}@({},{})[{:.3}]", i + 1, h.name, h.m.x, h.m.y, h.m.confidence)
+        })
+        .collect();
+
+    let misses_desc: Vec<String> = scan
+        .misses
+        .iter()
+        .map(|(name, near)| match near {
+            Some(m) => {
+                draw_rect_bounds(
+                    &mut ov,
+                    crate::helpers::image_search::rect_bounds((m.x, m.y, m.w, m.h)),
+                    (255, 140, 0, 255),
+                    1,
+                );
+                format!("{}({:.3}@({},{})", name, m.confidence, m.x, m.y)
+            }
+            None => format!("{}(none)", name),
+        })
+        .collect();
+
+    let ov_saved = ov.save(dbg_dir.join("capital_districts_overlay.png")).is_ok();
+    let mode = if dry_run { "DRY-RUN" } else { "LIVE" };
+    tracing::info!(
+        "VisionTester [Capital Districts {}]: ClanCapital={} tmpls={} hits={} [{}] misses=[{}] ov={}",
+        mode,
+        is_cc,
+        scan.template_count,
+        scan.hits.len(),
+        hits_desc.join(", "),
+        misses_desc.join(", "),
+        ov_saved
+    );
+
+    if dry_run {
+        return Ok(format!(
+            "CapitalDistricts [DRY-RUN] | ClanCapital={} | tmpls={} | hits={} [{}] | misses=[{}] | overlay: Logs/capital_crops/capital_districts_overlay.png",
+            is_cc,
+            scan.template_count,
+            scan.hits.len(),
+            hits_desc.join(", "),
+            misses_desc.join(", ")
+        ));
+    }
+
+    let Some(first) = scan.hits.first() else {
+        return Ok(format!(
+            "CapitalDistricts [LIVE] | ClanCapital={} | no unlocked district matched >= {:.2} | misses=[{}] | overlay: Logs/capital_crops/capital_districts_overlay.png",
+            is_cc,
+            crate::capital::CAPITAL_DISTRICT_MAP_NAME_MIN_CONF,
+            misses_desc.join(", ")
+        ));
+    };
+
+    let tap_rect = crate::capital::capital_district_tap_rect(first, screen.width(), screen.height());
+    crate::helpers::click::tap_rect_random(&*bot.emulator, tap_rect).await?;
+    crate::control::sleep_control(std::time::Duration::from_secs(3)).await?;
+
+    let enter_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (d_screen, still_cc, b_hit, b_near) = loop {
+        crate::control::check_control().await?;
+        if !bot.screenshot_path.as_os_str().is_empty() {
+            bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+        }
+        let img = bot.capture.capture(None).await?;
+        let s_cc = !crate::screen::is_main_screen(&analyzer, &img, &bot.screen_cfg)
+            && crate::screen::is_clan_capital(&analyzer, &img, &bot.screen_cfg);
+        let (bh, bn) = crate::capital::detect_capital_builder_btn(&img, &roi);
+        if bh.is_some() || std::time::Instant::now() >= enter_deadline {
+            break (img, s_cc, bh, bn);
+        }
+        crate::control::sleep_control(std::time::Duration::from_millis(300)).await?;
+    };
+
+    let Some(b_m) = b_hit else {
+        let _ = d_screen.save(dbg_dir.join("capital_district_enter_debug.png"));
+        let returned = if !still_cc {
+            crate::capital::return_from_district_to_capital(bot, std::time::Duration::from_secs(10))
+                .await
+                .unwrap_or(false)
+        } else {
+            true
+        };
+        return Ok(format!(
+            "CapitalDistricts [LIVE] | tapped {} {:?} | still_cc={} | builder.png miss (near={:?}) | saved capital_district_enter_debug.png | returned={}",
+            first.name,
+            tap_rect,
+            still_cc,
+            b_near.map(|n| (n.x, n.y, n.confidence)),
+            returned
+        ));
+    };
+
+    crate::helpers::click::tap_rect_random(&*bot.emulator, (b_m.x, b_m.y, b_m.w, b_m.h)).await?;
+    let menu_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let (menu_open, menu_screen) = loop {
+        crate::control::check_control().await?;
+        crate::control::sleep_control(std::time::Duration::from_millis(250)).await?;
+        if !bot.screenshot_path.as_os_str().is_empty() {
+            bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+        }
+        let img = bot.capture.capture(None).await?;
+        if crate::capital::is_capital_builder_menu_open_any(&img, &roi) {
+            break (true, img);
+        }
+        if std::time::Instant::now() >= menu_deadline {
+            break (false, img);
+        }
+    };
+
+    let rows = crate::capital::detect_capital_builder_menu_gold_rows(&menu_screen, &roi);
+    let ocr_desc: Vec<String> = {
+        let ocr = bot.auto_upgrade_ocr.borrow();
+        let mut list_ov = menu_screen.clone();
+        draw_rect_bounds(
+            &mut list_ov,
+            crate::helpers::image_search::rect_bounds(roi.builder_menu_gold_rect),
+            (0, 220, 255, 255),
+            2,
+        );
+        let items: Vec<String> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let res = crate::capital::read_capital_builder_menu_row_name(&menu_screen, r, &ocr);
+                let excl = crate::capital::is_capital_builder_row_excluded(
+                    &res.text,
+                    &crate::capital::DEFAULT_CAPITAL_EXCLUDE_KEYWORDS,
+                );
+                let col = if excl { (255, 80, 80, 255) } else { (0, 255, 120, 255) };
+                draw_rect_bounds(
+                    &mut list_ov,
+                    crate::helpers::image_search::rect_bounds(res.name_rect),
+                    col,
+                    1,
+                );
+                let tag = if excl { "EXCL" } else { "KEEP" };
+                format!("#{}[{}]={:?}({:.2},{})", i + 1, tag, res.text, res.confidence, res.color_tag)
+            })
+            .collect();
+        let _ = list_ov.save(dbg_dir.join("capital_district_menu_overlay.png"));
+        items
+    };
+
+    // Return back to ClanCapital Map (no gold spent).
+    let returned = crate::capital::return_from_district_to_capital(bot, std::time::Duration::from_secs(10))
+        .await
+        .unwrap_or(false);
+
+    tracing::info!(
+        "VisionTester [Capital Districts LIVE]: district={} still_cc={} menu_open={} rows={} ocr=[{}] returned={}",
+        first.name,
+        still_cc,
+        menu_open,
+        rows.len(),
+        ocr_desc.join(", "),
+        returned
+    );
+
+    Ok(format!(
+        "CapitalDistricts [LIVE] | entered={} {:?} | still_cc={} | menu_open={} | rows={} [{}] | returned={} | overlays: capital_districts_overlay.png, capital_district_menu_overlay.png",
+        first.name,
+        tap_rect,
+        still_cc,
+        menu_open,
+        rows.len(),
+        ocr_desc.join(", "),
+        returned
+    ))
+}
+
+/// Vision Tester (read-only): OCR every visible row in the currently opened Capital Builder Menu
+/// (`Suggested upgrades:` / `Upgrades in progress:`) using `coc-capitalmenu-name` and check
+/// `DEFAULT_CAPITAL_EXCLUDE_KEYWORDS`. Never taps anything.
+pub async fn test_capital_builder_menu_ocr(bot: &mut crate::Bot) -> Result<String> {
+    let roi = crate::capital::roi::CapitalRoiConfig::default();
+    crate::capital::ensure_capital_ocr_fonts(bot);
+
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("capital_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+
+    let rows = crate::capital::detect_capital_builder_menu_gold_rows(&screen, &roi);
+    if rows.is_empty() {
+        let mut ov = screen.clone();
+        draw_rect_bounds(
+            &mut ov,
+            crate::helpers::image_search::rect_bounds(roi.builder_menu_gold_rect),
+            (255, 140, 0, 255),
+            2,
+        );
+        let _ = ov.save(dbg_dir.join("capital_builder_menu_ocr_overlay.png"));
+        let msg = format!(
+            "CapitalBuilderMenuOCR | rows=0 (no cc_gold_menu.png in {:?}) | open the popup manually first | overlay: Logs/capital_crops/capital_builder_menu_ocr_overlay.png",
+            roi.builder_menu_gold_rect
+        );
+        tracing::info!("VisionTester [Capital Builder Menu OCR]: {}", msg);
+        return Ok(msg);
+    }
+
+    let mut keep_cnt = 0usize;
+    let mut excl_cnt = 0usize;
+    let mut ov = screen.clone();
+    draw_rect_bounds(
+        &mut ov,
+        crate::helpers::image_search::rect_bounds(roi.builder_menu_gold_rect),
+        (0, 220, 255, 255),
+        2,
+    );
+
+    let ocr_desc: Vec<String> = {
+        let ocr = bot.auto_upgrade_ocr.borrow();
+        rows.iter()
+            .enumerate()
+            .map(|(i, r)| {
+                draw_rect_bounds(
+                    &mut ov,
+                    crate::helpers::image_search::rect_bounds((r.x, r.y, r.w, r.h)),
+                    (255, 215, 0, 255),
+                    2,
+                );
+                let res = crate::capital::read_capital_builder_menu_row_name(&screen, r, &ocr);
+                let excl = crate::capital::is_capital_builder_row_excluded(
+                    &res.text,
+                    &crate::capital::DEFAULT_CAPITAL_EXCLUDE_KEYWORDS,
+                );
+                if excl {
+                    excl_cnt += 1;
+                } else {
+                    keep_cnt += 1;
+                }
+                let col = if excl { (255, 80, 80, 255) } else { (0, 255, 120, 255) };
+                draw_rect_bounds(
+                    &mut ov,
+                    crate::helpers::image_search::rect_bounds(res.name_rect),
+                    col,
+                    1,
+                );
+                let tag = if excl { "EXCL" } else { "KEEP" };
+                format!(
+                    "#{}[{}]={:?}({:.2},{})",
+                    i + 1,
+                    tag,
+                    res.text,
+                    res.confidence,
+                    res.color_tag
+                )
+            })
+            .collect()
+    };
+
+    let ov_saved = ov
+        .save(dbg_dir.join("capital_builder_menu_ocr_overlay.png"))
+        .is_ok();
+    tracing::info!(
+        "VisionTester [Capital Builder Menu OCR]: rows={} keep={} excl={} ocr=[{}] ov={}",
+        rows.len(),
+        keep_cnt,
+        excl_cnt,
+        ocr_desc.join(", "),
+        ov_saved
+    );
+
+    Ok(format!(
+        "CapitalBuilderMenuOCR | rows={} keep={} excl={} | [{}] | overlay: Logs/capital_crops/capital_builder_menu_ocr_overlay.png",
+        rows.len(),
+        keep_cnt,
+        excl_cnt,
+        ocr_desc.join(", ")
     ))
 }
 

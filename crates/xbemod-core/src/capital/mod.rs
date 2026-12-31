@@ -925,7 +925,7 @@ pub struct RemainAttackOcr {
 /// Ensure `"coc-capital"`, `"coc-ms"`, and `"coc-Builders"` fonts are loaded on `bot.auto_upgrade_ocr`.
 pub fn ensure_capital_ocr_fonts(bot: &Bot) {
     let mut ocr = bot.auto_upgrade_ocr.borrow_mut();
-    for font_name in ["coc-capital", "coc-ms", "coc-Builders"] {
+    for font_name in ["coc-capital", "coc-ms", "coc-Builders", CAPITAL_BUILDER_MENU_OCR_FONT] {
         if !ocr.fonts.contains_key(font_name) {
             let dir = Path::new("assets").join("ocr_symbols").join(font_name);
             if xbemod_vision::assets::is_dir(&dir) {
@@ -1073,6 +1073,116 @@ pub const CAPITAL_UPGRADE_BTN_TEMPLATE: &str = "assets/templates/capital/auto_up
 pub const CAPITAL_CC_GOLD_UPGRADE_TEMPLATE: &str = "assets/templates/capital/auto_upgrade/cc_gold_upgrade.png";
 /// Minimum confidence for `cc_gold_menu.png` (probed: 0.926..1.000 real, 0 hits >= 0.70 when closed).
 pub const CAPITAL_CC_GOLD_MENU_MIN_CONF: f32 = 0.80;
+/// Minimum confidence for unlocked district name templates on `ClanCapital` Map.
+pub const CAPITAL_DISTRICT_MAP_NAME_MIN_CONF: f32 = 0.85;
+
+/// Default building/decoration keywords excluded from Capital Auto-Upgrade.
+pub const DEFAULT_CAPITAL_EXCLUDE_KEYWORDS: [&str; 14] = [
+    "Ruined",
+    "Big Barbarian",
+    "Pyre",
+    "Boulder",
+    "Bonfire",
+    "Grove",
+    "Tree",
+    "Forest",
+    "Campsite",
+    "Stone",
+    "Pillar",
+    "The First",
+    "Tombs",
+    "Wall",
+];
+
+/// Unlocked Capital District label match found on `ClanCapital` Map.
+#[derive(Debug, Clone)]
+pub struct CapitalDistrictMapHit {
+    pub name: String,
+    pub filename: String,
+    pub m: Match,
+}
+
+/// Result of scanning `asset_paths::DISTRICT_MAP_NAMES_DIR` inside `roi.district_map_names_rect`.
+#[derive(Debug, Clone, Default)]
+pub struct CapitalDistrictMapScan {
+    pub template_count: usize,
+    pub hits: Vec<CapitalDistrictMapHit>,
+    pub misses: Vec<(String, Option<Match>)>,
+}
+
+/// Scan all `map-name/*.png` templates inside `roi.district_map_names_rect` using one shared `RegionCache`.
+/// Returned `hits` are sorted ascending by `(y, x)` (top-to-bottom on `ClanCapital` Map).
+pub fn scan_unlocked_capital_districts(
+    screen: &Image,
+    roi: &CapitalRoiConfig,
+) -> CapitalDistrictMapScan {
+    let mut out = CapitalDistrictMapScan::default();
+    let dir = Path::new(asset_paths::DISTRICT_MAP_NAMES_DIR);
+    let Ok(mut files) = xbemod_vision::assets::list_files(dir) else {
+        return out;
+    };
+    files.retain(|p| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+    });
+    files.sort();
+    out.template_count = files.len();
+    if files.is_empty() {
+        return out;
+    }
+
+    let Some(cache) =
+        TemplateMatcher::prepare_region_cache(screen, rect_bounds(roi.district_map_names_rect))
+    else {
+        return out;
+    };
+    let matcher = TemplateMatcher {
+        min_confidence: 0.0,
+        ..Default::default()
+    };
+
+    for path in files {
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let Ok(tmpl) = Template::load(&path) else {
+            out.misses.push((name, None));
+            continue;
+        };
+        if let Some(m) = matcher.find_best_cached(&cache, &tmpl) {
+            if m.confidence >= CAPITAL_DISTRICT_MAP_NAME_MIN_CONF {
+                out.hits.push(CapitalDistrictMapHit { name, filename: fname, m });
+            } else {
+                out.misses.push((name, Some(m)));
+            }
+        } else {
+            out.misses.push((name, None));
+        }
+    }
+
+    out.hits.sort_by_key(|h| (h.m.y, h.m.x));
+    out
+}
+
+/// Tap target rect for entering an unlocked Capital District from its matched map-name label.
+/// Targets just below the district label (`Level X` / roof center) inside screen bounds.
+pub fn capital_district_tap_rect(hit: &CapitalDistrictMapHit, screen_w: u32, screen_h: u32) -> Rect {
+    let sw = screen_w.max(1) as i32;
+    let sh = screen_h.max(1) as i32;
+    let x = hit.m.x.clamp(0, sw - 1);
+    let y = (hit.m.y + hit.m.h as i32 + 4).clamp(0, sh - 1);
+    let w = (hit.m.w.max(36) as i32).min(sw - x).max(1) as u32;
+    let h = 22i32.min(sh - y).max(1) as u32;
+    (x, y, w, h)
+}
 
 /// Probed dark-navy backdrop pixels of the Capital `Upgrades in progress` popup (tol=30).
 /// Closed sky-blue values at the same spots are ~`(75, 141, 246)`.
@@ -1094,6 +1204,13 @@ pub fn detect_capital_builder_btn(
         roi.builder_btn_rect,
         roi.button_min_confidence,
     )
+}
+
+/// Check if the Capital Builder Menu popup is open either via Capital Peak's navy pixels
+/// OR by detecting at least one `cc_gold_menu.png` row (works inside Districts whose grass backdrop
+/// shifts the semi-transparent popup pixels away from navy).
+pub fn is_capital_builder_menu_open_any(screen: &Image, roi: &CapitalRoiConfig) -> bool {
+    is_capital_builder_menu_open(screen) || !detect_capital_builder_menu_gold_rows(screen, roi).is_empty()
 }
 
 /// Check if the Capital `Upgrades in progress` popup is open using the 3 probed backdrop pixels.
@@ -1125,6 +1242,234 @@ pub fn probe_capital_builder_menu_pixels(screen: &Image) -> String {
         })
         .collect();
     parts.join(" ")
+}
+
+/// OCR font used to read building/item names inside the Capital Builder Menu popup.
+pub const CAPITAL_BUILDER_MENU_OCR_FONT: &str = "coc-capitalmenu-name";
+/// Minimum acceptable average confidence for Capital Builder Menu row OCR.
+pub const CAPITAL_BUILDER_MENU_MIN_CONF: f32 = 0.80;
+
+/// OCR result for one row inside the Capital Builder Menu popup.
+#[derive(Debug, Clone)]
+pub struct CapitalBuilderMenuRowOcr {
+    pub name_rect: Rect,
+    pub text: String,
+    pub confidence: f32,
+    pub color_tag: &'static str,
+}
+
+/// Compute the building-name OCR crop rect relative to a matched `cc_gold_menu.png` icon.
+pub fn capital_builder_menu_row_name_rect(row: &Match, screen_w: u32, screen_h: u32) -> Rect {
+    let sw = screen_w.max(1) as i32;
+    let sh = screen_h.max(1) as i32;
+    let x = (row.x - 260).clamp(0, sw - 1);
+    let y = (row.y - 8).clamp(0, sh - 1);
+    let x1 = (row.x - 8).max(x + 40).min(sw);
+    let y1 = (y + 18).min(sh);
+    (x, y, (x1 - x).max(1) as u32, (y1 - y).max(1) as u32)
+}
+
+/// Remove the thin full-height vertical popup left border (and anything outside to its left)
+/// so it does not appear as a leading `?` segment in OCR. Normal glyphs are <= 11px tall,
+/// whereas the popup border spans >= `h - 2` rows inside the 18px crop.
+fn strip_left_popup_border(crop: &mut ImageBuf) {
+    let (cw, ch) = crop.dimensions();
+    if cw < 4 || ch < 12 {
+        return;
+    }
+    let min_border_rows = ch - 2;
+    let search_max_x = (cw / 2).min(cw.saturating_sub(2));
+    let mut border_x: Option<u32> = None;
+    for x in 0..search_max_x {
+        let mut bright_rows = 0u32;
+        for y in 0..ch {
+            let p = crop.get_pixel(x, y);
+            if p[0].max(p[1]).max(p[2]) >= 140 {
+                bright_rows += 1;
+            }
+        }
+        if bright_rows >= min_border_rows {
+            border_x = Some(x);
+        }
+    }
+    if let Some(bx) = border_x {
+        let clear_until = (bx + 2).min(cw);
+        for y in 0..ch {
+            for x in 0..clear_until {
+                crop.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+        }
+    }
+}
+
+fn score_menu_ocr_result(res: &xbemod_vision::ocr::OcrResult) -> (usize, f32) {
+    let alnum = res
+        .text
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .count();
+    (alnum, res.confidence)
+}
+
+/// Read the building/item name for a Capital Builder Menu row using `coc-capitalmenu-name`.
+/// Tries standard white text (`#FFFFFF`) first and falls back to cyan (`#CDF8F8`, e.g. `Ruins`).
+pub fn read_capital_builder_menu_row_name(
+    screen: &Image,
+    row: &Match,
+    ocr: &SymbolOcr,
+) -> CapitalBuilderMenuRowOcr {
+    let name_rect = capital_builder_menu_row_name_rect(row, screen.width(), screen.height());
+    if !ocr.fonts.contains_key(CAPITAL_BUILDER_MENU_OCR_FONT) {
+        return CapitalBuilderMenuRowOcr {
+            name_rect,
+            text: String::new(),
+            confidence: 0.0,
+            color_tag: "no_font",
+        };
+    }
+
+    let mut crop = image::imageops::crop_imm(
+        screen,
+        name_rect.0 as u32,
+        name_rect.1 as u32,
+        name_rect.2,
+        name_rect.3,
+    )
+    .to_image();
+    strip_left_popup_border(&mut crop);
+
+    let white_mask = xbemod_vision::ocr::isolate_target_color(
+        &crop,
+        [0xFF, 0xFF, 0xFF],
+        45,
+        2,
+        false,
+        120,
+    );
+    let white_res = ocr
+        .recognize(&white_mask, CAPITAL_BUILDER_MENU_OCR_FONT)
+        .ok();
+    let white_score = white_res
+        .as_ref()
+        .map(score_menu_ocr_result)
+        .unwrap_or((0, 0.0));
+
+    if white_score.0 >= 2 && white_score.1 >= CAPITAL_BUILDER_MENU_MIN_CONF {
+        let r = white_res.unwrap();
+        return CapitalBuilderMenuRowOcr {
+            name_rect,
+            text: r.text,
+            confidence: r.confidence,
+            color_tag: "white",
+        };
+    }
+
+    let cyan_mask = xbemod_vision::ocr::isolate_target_color(
+        &crop,
+        [0xCD, 0xF8, 0xF8],
+        45,
+        2,
+        false,
+        120,
+    );
+    let cyan_res = ocr
+        .recognize(&cyan_mask, CAPITAL_BUILDER_MENU_OCR_FONT)
+        .ok();
+    let cyan_score = cyan_res
+        .as_ref()
+        .map(score_menu_ocr_result)
+        .unwrap_or((0, 0.0));
+
+    let use_cyan = cyan_score.0 > white_score.0
+        || (cyan_score.0 == white_score.0 && cyan_score.1 > white_score.1);
+
+    if use_cyan {
+        if let Some(r) = cyan_res {
+            return CapitalBuilderMenuRowOcr {
+                name_rect,
+                text: r.text,
+                confidence: r.confidence,
+                color_tag: "cyan",
+            };
+        }
+    }
+    if let Some(r) = white_res {
+        return CapitalBuilderMenuRowOcr {
+            name_rect,
+            text: r.text,
+            confidence: r.confidence,
+            color_tag: "white",
+        };
+    }
+
+    CapitalBuilderMenuRowOcr {
+        name_rect,
+        text: String::new(),
+        confidence: 0.0,
+        color_tag: "none",
+    }
+}
+
+fn normalize_capital_exclude_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| {
+            let lc = c.to_ascii_lowercase();
+            // Treat 'l' and 'i' as equivalent only during exclude matching so thin white glyphs
+            // (e.g. "Plllar", "TheFlrst", "Rulned") still match keywords like Pillar / The First / Ruined.
+            if lc == 'l' { 'i' } else { lc }
+        })
+        .collect()
+}
+
+/// Parse comma/newline-separated Capital exclude keywords from config into clean trimmed entries.
+pub fn parse_capital_exclude_keywords(raw: &str) -> Vec<String> {
+    raw.split(|c| c == ',' || c == '\n' || c == '\r')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Check if an OCR-read Capital Builder Menu item matches any keyword in `exclude_keywords`
+/// (case-insensitive, ignores spaces/punctuation, treats `i` and `l` as equivalent).
+pub fn is_capital_builder_row_excluded(ocr_text: &str, exclude_keywords: &[&str]) -> bool {
+    let norm_name = normalize_capital_exclude_token(ocr_text);
+    if norm_name.is_empty() {
+        return false;
+    }
+    exclude_keywords.iter().any(|kw| {
+        let norm_kw = normalize_capital_exclude_token(kw);
+        !norm_kw.is_empty() && norm_name.contains(&norm_kw)
+    })
+}
+
+/// Pick the first visible Capital Builder Menu row whose OCR name is not in `exclude_keywords`.
+pub fn pick_first_allowed_builder_row(
+    screen: &Image,
+    rows: &[Match],
+    ocr: &SymbolOcr,
+    exclude_keywords: &[&str],
+    context: &str,
+) -> Option<(Match, CapitalBuilderMenuRowOcr)> {
+    for (idx, row) in rows.iter().enumerate() {
+        let res = read_capital_builder_menu_row_name(screen, row, ocr);
+        let excluded = is_capital_builder_row_excluded(&res.text, exclude_keywords);
+        tracing::info!(
+            "Capital Contribute [{}]: row #{}/{} [{}] {:?} (conf={:.2}, color={})",
+            context,
+            idx + 1,
+            rows.len(),
+            if excluded { "EXCL" } else { "KEEP" },
+            res.text,
+            res.confidence,
+            res.color_tag
+        );
+        if !excluded {
+            return Some((row.clone(), res));
+        }
+    }
+    None
 }
 
 /// Find all `cc_gold_menu.png` rows inside `roi.builder_menu_gold_rect`, sorted ascending by `y` (topmost first).
@@ -1275,8 +1620,148 @@ pub async fn return_from_district_to_capital(bot: &mut Bot, timeout: Duration) -
     Ok(false)
 }
 
-/// Production routine: switch to Capital Map -> loop contributing Capital Gold to the topmost
-/// `Upgrades in progress` row while `cc_gold >= min_cc_gold` (and `> 0`) -> return to Home Village.
+async fn wait_capital_builder_menu_open(
+    bot: &mut Bot,
+    roi: &CapitalRoiConfig,
+    max_wait: Duration,
+) -> Result<(bool, Image)> {
+    let menu_deadline = Instant::now() + max_wait;
+    loop {
+        crate::control::check_control().await?;
+        crate::control::sleep_control(Duration::from_millis(250)).await?;
+        let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if is_capital_builder_menu_open_any(&img, roi) {
+            return Ok((true, img));
+        }
+        if Instant::now() >= menu_deadline {
+            return Ok((false, img));
+        }
+    }
+}
+
+enum ContributeRowStep {
+    Continue,
+    Stop(&'static str),
+}
+
+async fn contribute_selected_builder_row(
+    bot: &mut Bot,
+    analyzer: &ColorAnalyzer,
+    roi: &CapitalRoiConfig,
+    out: &mut CapitalContributeOutcome,
+    selected: &Match,
+    selected_name: &str,
+    context: &str,
+    min_cc_gold: u64,
+    wait_clouds: bool,
+) -> Result<ContributeRowStep> {
+    let top_click = ((selected.x - 60).max(0), (selected.y - 4).max(0), 70u32, 18u32);
+    tracing::info!(
+        "Capital Contribute [{}]: tapping row {:?} rect {:?}",
+        context,
+        selected_name,
+        top_click
+    );
+    tap_rect_random(&*bot.emulator, top_click).await?;
+
+    // Wait for clouds when jumping from Capital Map; shorter settle when already inside the same district.
+    let initial_wait = if wait_clouds {
+        Duration::from_secs(3)
+    } else {
+        Duration::from_millis(900)
+    };
+    crate::control::sleep_control(initial_wait).await?;
+
+    let mut upg_deadline = Instant::now() + Duration::from_secs(5);
+    let (upg_hit, upg_near) = loop {
+        crate::control::check_control().await?;
+        crate::control::sleep_control(Duration::from_millis(300)).await?;
+        let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if crate::screen::is_left_chat_popup(analyzer, &img, &bot.screen_cfg) {
+            tracing::info!("Capital Contribute [{}]: LeftChatPopup -> dismiss", context);
+            tap_rect_random(&*bot.emulator, bot.screen_cfg.left_chat_popup_close).await?;
+            crate::control::sleep_control(Duration::from_millis(500)).await?;
+            upg_deadline = Instant::now() + Duration::from_secs(5);
+            continue;
+        }
+        if crate::screen::is_left_chat_popup_gatcha(analyzer, &img, &bot.screen_cfg) {
+            tracing::info!("Capital Contribute [{}]: LeftChatPopupGatcha -> dismiss", context);
+            tap_rect_random(&*bot.emulator, bot.screen_cfg.left_chat_popup_gatcha_close).await?;
+            crate::control::sleep_control(Duration::from_millis(500)).await?;
+            upg_deadline = Instant::now() + Duration::from_secs(5);
+            continue;
+        }
+        let (h, n) = detect_capital_upgrade_btn(&img, roi);
+        if h.is_some() || Instant::now() >= upg_deadline {
+            break (h, n);
+        }
+    };
+
+    let Some(u_m) = upg_hit else {
+        tracing::warn!(
+            "Capital Contribute [{}]: upgrade_button.png missed in {:?} (near={:?})",
+            context,
+            roi.upgrade_btn_rect,
+            upg_near.map(|n| (n.x, n.y, n.confidence))
+        );
+        return Ok(ContributeRowStep::Stop("upgrade_btn_not_found"));
+    };
+
+    tap_rect_random(&*bot.emulator, (u_m.x, u_m.y, u_m.w, u_m.h)).await?;
+    crate::control::sleep_control(Duration::from_secs(1)).await?;
+    let win_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let win_open = is_capital_upgrade_window(&win_img);
+    let (c_hit, c_near) = detect_capital_contribute_btn(&win_img, roi);
+    if !win_open || c_hit.is_none() {
+        tracing::warn!(
+            "Capital Contribute [{}]: win_open={} px=[{}] contrib_miss={:?}",
+            context,
+            win_open,
+            probe_capital_upgrade_window_pixels(&win_img),
+            c_near.map(|n| (n.x, n.y, n.confidence))
+        );
+        return Ok(ContributeRowStep::Stop("upgrade_window_or_contrib_miss"));
+    }
+
+    tap_rect_random(&*bot.emulator, roi.upgrade_window_contribute_rect).await?;
+    out.contributions += 1;
+    // Wait 3s for UpgradeWindow to auto-close and cc_gold count-down animation (~2.5s) to settle.
+    crate::control::sleep_control(Duration::from_secs(3)).await?;
+    let post_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let post_report = {
+        let ocr = bot.auto_upgrade_ocr.borrow();
+        read_capital_report(&post_img, &ocr, roi, None)
+    };
+    bot.record_capital_hud(&post_report);
+    if let Some(pg) = post_report.cc_gold.value {
+        bot.last_cc_gold = Some(pg);
+        out.end_gold = Some(pg);
+    }
+    tracing::info!(
+        "Capital Contribute [{}]: contributed #{} ({:?}), post cc_gold={:?} [w={:?} oc={:.2}]",
+        context,
+        out.contributions,
+        selected_name,
+        post_report.cc_gold.value,
+        post_report.cc_gold.white_text,
+        post_report.cc_gold.confidence
+    );
+
+    let Some(pg) = post_report.cc_gold.value else {
+        return Ok(ContributeRowStep::Stop("post_gold_ocr_none"));
+    };
+    if pg == 0 || pg < min_cc_gold {
+        return Ok(ContributeRowStep::Stop("done_below_min"));
+    }
+    if out.contributions >= MAX_CAPITAL_CONTRIBUTE_LOOPS {
+        return Ok(ContributeRowStep::Stop("max_loops_reached"));
+    }
+    Ok(ContributeRowStep::Continue)
+}
+
+/// Production routine: switch to Capital Map -> contribute Capital Gold to the topmost non-excluded
+/// row in Capital Peak's Builder Menu; when Capital Peak has no allowed rows left on page 1, close
+/// the menu and walk unlocked Capital Districts (`map-name/*.png`) -> return to Home Village.
 pub async fn run_capital_auto_upgrade(
     bot: &mut Bot,
     min_cc_gold: u64,
@@ -1286,14 +1771,32 @@ pub async fn run_capital_auto_upgrade(
     let mut out = CapitalContributeOutcome::default();
     ensure_capital_ocr_fonts(bot);
 
+    let exclude_owned = parse_capital_exclude_keywords(&bot.config.village.clan_capital_exclude);
+    let exclude_refs: Vec<&str> = exclude_owned.iter().map(String::as_str).collect();
+    tracing::info!(
+        "Capital Contribute START: min_cc_gold={} excludes={:?}",
+        min_cc_gold,
+        exclude_refs
+    );
+
     if !switch_to_capital_map(bot, Duration::from_secs(20)).await? {
         out.reason = "switch_to_capital_failed".to_string();
         tracing::warn!("Capital Contribute: failed to enter ClanCapital Map");
         return Ok(out);
     }
 
-    for iter in 1..=MAX_CAPITAL_CONTRIBUTE_LOOPS {
+    let mut capital_peak_exhausted = false;
+    let mut active_district: Option<String> = None;
+    let mut exhausted_districts = std::collections::HashSet::<String>::new();
+    const MAX_CONTRIBUTE_STEPS: u32 = 30;
+
+    for step in 1..=MAX_CONTRIBUTE_STEPS {
         crate::control::check_control().await?;
+        if out.contributions >= MAX_CAPITAL_CONTRIBUTE_LOOPS {
+            out.reason = "max_loops_reached".to_string();
+            break;
+        }
+
         let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         let report = {
             let ocr = bot.auto_upgrade_ocr.borrow();
@@ -1310,8 +1813,8 @@ pub async fn run_capital_auto_upgrade(
 
         let Some(gold) = report.cc_gold.value else {
             tracing::warn!(
-                "Capital Contribute (iter {}): failed to read cc_gold OCR [w={:?} r={:?} oc={:.2}] -> stop",
-                iter,
+                "Capital Contribute (step {}): failed to read cc_gold OCR [w={:?} r={:?} oc={:.2}] -> stop",
+                step,
                 report.cc_gold.white_text,
                 report.cc_gold.raw_text,
                 report.cc_gold.confidence
@@ -1322,8 +1825,8 @@ pub async fn run_capital_auto_upgrade(
 
         if gold == 0 || gold < min_cc_gold {
             tracing::info!(
-                "Capital Contribute (iter {}): cc_gold={} < min={} (or 0) -> done",
-                iter,
+                "Capital Contribute (step {}): cc_gold={} < min={} (or 0) -> done",
+                step,
                 gold,
                 min_cc_gold
             );
@@ -1335,163 +1838,221 @@ pub async fn run_capital_auto_upgrade(
             break;
         }
 
-        let (b_hit, b_near) = detect_capital_builder_btn(&screen, &roi);
+        // Phase 1: Capital Peak Builder Menu on ClanCapital Map
+        if !capital_peak_exhausted {
+            let (b_hit, b_near) = detect_capital_builder_btn(&screen, &roi);
+            let Some(b_m) = b_hit else {
+                tracing::warn!(
+                    "Capital Contribute [CapitalPeak]: builder.png not found in {:?} (near={:?})",
+                    roi.builder_btn_rect,
+                    b_near.map(|n| (n.x, n.y, n.confidence))
+                );
+                out.reason = "builder_btn_not_found".to_string();
+                break;
+            };
+            tap_rect_random(&*bot.emulator, (b_m.x, b_m.y, b_m.w, b_m.h)).await?;
+
+            let (menu_open, menu_screen) =
+                wait_capital_builder_menu_open(bot, &roi, Duration::from_secs(3)).await?;
+            if !menu_open {
+                tracing::warn!(
+                    "Capital Contribute [CapitalPeak]: Builder Menu failed to open [{}]",
+                    probe_capital_builder_menu_pixels(&menu_screen)
+                );
+                out.reason = "builder_menu_not_open".to_string();
+                break;
+            }
+
+            let rows = detect_capital_builder_menu_gold_rows(&menu_screen, &roi);
+            let picked = {
+                let ocr = bot.auto_upgrade_ocr.borrow();
+                pick_first_allowed_builder_row(&menu_screen, &rows, &ocr, &exclude_refs, "CapitalPeak")
+            };
+            let Some((sel_row, sel_ocr)) = picked else {
+                tracing::info!(
+                    "Capital Contribute [CapitalPeak]: no allowed rows (total={}) -> closing menu & switching to unlocked districts",
+                    rows.len()
+                );
+                tap_rect_random(&*bot.emulator, (b_m.x, b_m.y, b_m.w, b_m.h)).await?;
+                crate::control::sleep_control(Duration::from_millis(500)).await?;
+                capital_peak_exhausted = true;
+                continue;
+            };
+
+            match contribute_selected_builder_row(
+                bot,
+                &analyzer,
+                &roi,
+                &mut out,
+                &sel_row,
+                &sel_ocr.text,
+                "CapitalPeak",
+                min_cc_gold,
+                true,
+            )
+            .await?
+            {
+                ContributeRowStep::Continue => {
+                    if !return_from_district_to_capital(bot, Duration::from_secs(10)).await? {
+                        out.reason = "return_to_capital_failed".to_string();
+                        break;
+                    }
+                    continue;
+                }
+                ContributeRowStep::Stop(reason) => {
+                    out.reason = reason.to_string();
+                    break;
+                }
+            }
+        }
+
+        // Phase 2: Unlocked Capital Districts (when Capital Peak has no allowed page-1 rows left)
+        if active_district.is_none() {
+            let scan = scan_unlocked_capital_districts(&screen, &roi);
+            let Some(next_d) = scan
+                .hits
+                .iter()
+                .find(|h| !exhausted_districts.contains(&h.name))
+            else {
+                tracing::info!(
+                    "Capital Contribute: all unlocked districts exhausted (checked={})",
+                    exhausted_districts.len()
+                );
+                out.reason = if out.contributions > 0 {
+                    "done_all_exhausted".to_string()
+                } else {
+                    "no_allowed_upgrades".to_string()
+                };
+                break;
+            };
+
+            let d_name = next_d.name.clone();
+            let tap_rect = capital_district_tap_rect(next_d, screen.width(), screen.height());
+            tracing::info!(
+                "Capital Contribute: entering unlocked district '{}' rect {:?}",
+                d_name,
+                tap_rect
+            );
+            tap_rect_random(&*bot.emulator, tap_rect).await?;
+            crate::control::sleep_control(Duration::from_secs(3)).await?;
+
+            let mut enter_deadline = Instant::now() + Duration::from_secs(6);
+            let b_hit = loop {
+                crate::control::check_control().await?;
+                let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                if crate::screen::is_left_chat_popup(&analyzer, &img, &bot.screen_cfg) {
+                    tap_rect_random(&*bot.emulator, bot.screen_cfg.left_chat_popup_close).await?;
+                    crate::control::sleep_control(Duration::from_millis(500)).await?;
+                    enter_deadline = Instant::now() + Duration::from_secs(5);
+                    continue;
+                }
+                if crate::screen::is_left_chat_popup_gatcha(&analyzer, &img, &bot.screen_cfg) {
+                    tap_rect_random(&*bot.emulator, bot.screen_cfg.left_chat_popup_gatcha_close).await?;
+                    crate::control::sleep_control(Duration::from_millis(500)).await?;
+                    enter_deadline = Instant::now() + Duration::from_secs(5);
+                    continue;
+                }
+                let (bh, _) = detect_capital_builder_btn(&img, &roi);
+                if bh.is_some() || Instant::now() >= enter_deadline {
+                    break bh;
+                }
+                crate::control::sleep_control(Duration::from_millis(300)).await?;
+            };
+
+            if b_hit.is_none() {
+                tracing::warn!(
+                    "Capital Contribute [{}]: builder.png not found after entering -> skipping district",
+                    d_name
+                );
+                exhausted_districts.insert(d_name);
+                let _ = return_from_district_to_capital(bot, Duration::from_secs(10)).await?;
+                continue;
+            }
+            active_district = Some(d_name);
+        }
+
+        let d_name = active_district.clone().unwrap_or_else(|| "district".to_string());
+        let d_screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let (b_hit, _) = detect_capital_builder_btn(&d_screen, &roi);
         let Some(b_m) = b_hit else {
             tracing::warn!(
-                "Capital Contribute (iter {}): builder.png not found in {:?} (near={:?})",
-                iter,
-                roi.builder_btn_rect,
-                b_near.map(|n| (n.x, n.y, n.confidence))
+                "Capital Contribute [{}]: builder.png lost -> returning to Capital Map",
+                d_name
             );
-            out.reason = "builder_btn_not_found".to_string();
-            break;
+            exhausted_districts.insert(d_name);
+            active_district = None;
+            if !return_from_district_to_capital(bot, Duration::from_secs(10)).await? {
+                out.reason = "return_to_capital_failed".to_string();
+                break;
+            }
+            continue;
         };
-        tap_rect_random(&*bot.emulator, (b_m.x, b_m.y, b_m.w, b_m.h)).await?;
 
-        let menu_deadline = Instant::now() + Duration::from_secs(3);
-        let (menu_open, menu_screen) = loop {
-            crate::control::check_control().await?;
-            crate::control::sleep_control(Duration::from_millis(250)).await?;
-            let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-            if is_capital_builder_menu_open(&img) {
-                break (true, img);
-            }
-            if Instant::now() >= menu_deadline {
-                break (false, img);
-            }
-        };
+        tap_rect_random(&*bot.emulator, (b_m.x, b_m.y, b_m.w, b_m.h)).await?;
+        let (menu_open, menu_screen) =
+            wait_capital_builder_menu_open(bot, &roi, Duration::from_secs(3)).await?;
         if !menu_open {
             tracing::warn!(
-                "Capital Contribute (iter {}): Capital Builder Menu failed to open [{}]",
-                iter,
-                probe_capital_builder_menu_pixels(&menu_screen)
+                "Capital Contribute [{}]: Builder Menu did not open -> skipping district",
+                d_name
             );
-            out.reason = "builder_menu_not_open".to_string();
-            break;
+            exhausted_districts.insert(d_name);
+            active_district = None;
+            if !return_from_district_to_capital(bot, Duration::from_secs(10)).await? {
+                out.reason = "return_to_capital_failed".to_string();
+                break;
+            }
+            continue;
         }
 
         let rows = detect_capital_builder_menu_gold_rows(&menu_screen, &roi);
-        let Some(top) = rows.first() else {
+        let picked = {
+            let ocr = bot.auto_upgrade_ocr.borrow();
+            pick_first_allowed_builder_row(&menu_screen, &rows, &ocr, &exclude_refs, &d_name)
+        };
+        let Some((sel_row, sel_ocr)) = picked else {
             tracing::info!(
-                "Capital Contribute (iter {}): no cc_gold_menu.png row in {:?} -> tapping builder.png to close menu",
-                iter,
-                roi.builder_menu_gold_rect
+                "Capital Contribute [{}]: no allowed rows (total={}) -> closing menu & returning to Capital Map",
+                d_name,
+                rows.len()
             );
             tap_rect_random(&*bot.emulator, (b_m.x, b_m.y, b_m.w, b_m.h)).await?;
-            crate::control::sleep_control(Duration::from_millis(400)).await?;
-            out.reason = "no_upgrade_rows".to_string();
-            break;
+            crate::control::sleep_control(Duration::from_millis(500)).await?;
+            exhausted_districts.insert(d_name);
+            active_district = None;
+            if !return_from_district_to_capital(bot, Duration::from_secs(10)).await? {
+                out.reason = "return_to_capital_failed".to_string();
+                break;
+            }
+            continue;
         };
-        let top_click = ((top.x - 60).max(0), (top.y - 4).max(0), 70u32, 18u32);
-        tracing::info!(
-            "Capital Contribute (iter {}): cc_gold={} rows={} -> tapping row #1 rect {:?}",
-            iter,
-            gold,
-            rows.len(),
-            top_click
-        );
-        tap_rect_random(&*bot.emulator, top_click).await?;
 
-        // Wait for cloud transition before polling LeftChatPopup / upgrade_button.png.
-        crate::control::sleep_control(Duration::from_secs(3)).await?;
-        let mut upg_deadline = Instant::now() + Duration::from_secs(5);
-        let (upg_hit, upg_near) = loop {
-            crate::control::check_control().await?;
-            crate::control::sleep_control(Duration::from_millis(300)).await?;
-            let img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-            if crate::screen::is_left_chat_popup(&analyzer, &img, &bot.screen_cfg) {
-                tracing::info!("Capital Contribute: LeftChatPopup -> dismiss");
-                tap_rect_random(&*bot.emulator, bot.screen_cfg.left_chat_popup_close).await?;
-                crate::control::sleep_control(Duration::from_millis(500)).await?;
-                upg_deadline = Instant::now() + Duration::from_secs(5);
+        match contribute_selected_builder_row(
+            bot,
+            &analyzer,
+            &roi,
+            &mut out,
+            &sel_row,
+            &sel_ocr.text,
+            &d_name,
+            min_cc_gold,
+            false,
+        )
+        .await?
+        {
+            ContributeRowStep::Continue => {
+                // Stay in the same district for the next contribution (fast path, no clouds).
                 continue;
             }
-            if crate::screen::is_left_chat_popup_gatcha(&analyzer, &img, &bot.screen_cfg) {
-                tracing::info!("Capital Contribute: LeftChatPopupGatcha -> dismiss");
-                tap_rect_random(&*bot.emulator, bot.screen_cfg.left_chat_popup_gatcha_close).await?;
-                crate::control::sleep_control(Duration::from_millis(500)).await?;
-                upg_deadline = Instant::now() + Duration::from_secs(5);
-                continue;
+            ContributeRowStep::Stop(reason) => {
+                out.reason = reason.to_string();
+                break;
             }
-            let (h, n) = detect_capital_upgrade_btn(&img, &roi);
-            if h.is_some() || Instant::now() >= upg_deadline {
-                break (h, n);
-            }
-        };
-
-        let Some(u_m) = upg_hit else {
-            tracing::warn!(
-                "Capital Contribute (iter {}): upgrade_button.png missed in {:?} (near={:?})",
-                iter,
-                roi.upgrade_btn_rect,
-                upg_near.map(|n| (n.x, n.y, n.confidence))
-            );
-            out.reason = "upgrade_btn_not_found".to_string();
-            break;
-        };
-
-        tap_rect_random(&*bot.emulator, (u_m.x, u_m.y, u_m.w, u_m.h)).await?;
-        crate::control::sleep_control(Duration::from_secs(1)).await?;
-        let win_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let win_open = is_capital_upgrade_window(&win_img);
-        let (c_hit, c_near) = detect_capital_contribute_btn(&win_img, &roi);
-        if !win_open || c_hit.is_none() {
-            tracing::warn!(
-                "Capital Contribute (iter {}): win_open={} px=[{}] contrib_miss={:?}",
-                iter,
-                win_open,
-                probe_capital_upgrade_window_pixels(&win_img),
-                c_near.map(|n| (n.x, n.y, n.confidence))
-            );
-            out.reason = "upgrade_window_or_contrib_miss".to_string();
-            break;
         }
+    }
 
-        tap_rect_random(&*bot.emulator, roi.upgrade_window_contribute_rect).await?;
-        out.contributions += 1;
-        // Wait 3s for UpgradeWindow to auto-close and cc_gold count-down animation (~2.5s) to settle.
-        crate::control::sleep_control(Duration::from_secs(3)).await?;
-        let post_img = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let post_report = {
-            let ocr = bot.auto_upgrade_ocr.borrow();
-            read_capital_report(&post_img, &ocr, &roi, None)
-        };
-        bot.record_capital_hud(&post_report);
-        if let Some(pg) = post_report.cc_gold.value {
-            bot.last_cc_gold = Some(pg);
-            out.end_gold = Some(pg);
-        }
-        tracing::info!(
-            "Capital Contribute (iter {}): contributed #{}, post cc_gold={:?} [w={:?} oc={:.2}]",
-            iter,
-            out.contributions,
-            post_report.cc_gold.value,
-            post_report.cc_gold.white_text,
-            post_report.cc_gold.confidence
-        );
-
-        let should_continue = post_report
-            .cc_gold
-            .value
-            .is_some_and(|pg| pg > 0 && pg >= min_cc_gold);
-        if !should_continue {
-            out.reason = if post_report.cc_gold.value.is_some() {
-                "done_below_min".to_string()
-            } else {
-                "post_gold_ocr_none".to_string()
-            };
-            break;
-        }
-
-        if iter == MAX_CAPITAL_CONTRIBUTE_LOOPS {
-            out.reason = "max_loops_reached".to_string();
-            break;
-        }
-
-        if !return_from_district_to_capital(bot, Duration::from_secs(10)).await? {
-            out.reason = "return_to_capital_failed".to_string();
-            break;
-        }
+    if out.reason.is_empty() {
+        out.reason = "max_steps_reached".to_string();
     }
 
     // Ensure we return to ClanCapital Map first if still on a district map, then back to Main Village.
@@ -2229,5 +2790,68 @@ mod tests {
         assert_eq!(parse_destruction_pct("?42"), None);
         assert_eq!(parse_destruction_pct("101"), None);
         assert_eq!(parse_destruction_pct(""), None);
+    }
+
+    #[test]
+    fn capital_builder_menu_row_name_rect_tracks_icon_offset() {
+        let row = Match {
+            x: 623,
+            y: 210,
+            w: 15,
+            h: 4,
+            confidence: 0.99,
+            scale: 1.0,
+        };
+        assert_eq!(capital_builder_menu_row_name_rect(&row, 1080, 760), (363, 202, 252, 18));
+    }
+
+    #[test]
+    fn capital_builder_row_excluded_matches_case_and_space_insensitive() {
+        let ex = ["wall", "tomb", "pillar", "ruin"];
+        assert!(is_capital_builder_row_excluded("Ruins", &ex));
+        assert!(is_capital_builder_row_excluded("Stone Wall", &ex));
+        assert!(is_capital_builder_row_excluded("Tombs", &ex));
+        assert!(is_capital_builder_row_excluded("AncientPillar", &ex));
+        assert!(!is_capital_builder_row_excluded("BombTower", &ex));
+        assert!(!is_capital_builder_row_excluded("SpellStorage", &ex));
+        assert!(!is_capital_builder_row_excluded("", &ex));
+    }
+
+    #[test]
+    fn strip_left_popup_border_removes_full_height_line_but_keeps_tall_glyph() {
+        let mut img = ImageBuf::from_pixel(40, 18, Rgba([0, 0, 0, 255]));
+        // Full-height 1px popup border at x=10
+        for y in 0..18 {
+            img.put_pixel(10, y, Rgba([220, 220, 220, 255]));
+        }
+        // 11px tall glyph stem at x=20 (y=3..14)
+        for y in 3..14 {
+            img.put_pixel(20, y, Rgba([255, 255, 255, 255]));
+        }
+        strip_left_popup_border(&mut img);
+        assert_eq!(img.get_pixel(10, 9).0[0], 0);
+        assert_eq!(img.get_pixel(20, 9).0[0], 255);
+    }
+
+    #[test]
+    fn default_capital_exclude_keywords_skips_ruined_but_keeps_ruins() {
+        assert!(is_capital_builder_row_excluded("RuinedWatchtower", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+        assert!(is_capital_builder_row_excluded("BigBarbarianStatue", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+        assert!(is_capital_builder_row_excluded("StoneWall", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+        assert!(is_capital_builder_row_excluded("TheFirstTree", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+        assert!(is_capital_builder_row_excluded("Tombs", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+        assert!(!is_capital_builder_row_excluded("Ruins", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+        assert!(!is_capital_builder_row_excluded("JumpSpellFactory", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+        // i/l equivalence safety
+        assert!(is_capital_builder_row_excluded("Plllar", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+        assert!(is_capital_builder_row_excluded("TheFlrst", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+        assert!(is_capital_builder_row_excluded("Rulned", &DEFAULT_CAPITAL_EXCLUDE_KEYWORDS));
+    }
+
+    #[test]
+    fn parse_capital_exclude_keywords_splits_comma_and_newline() {
+        let parsed = parse_capital_exclude_keywords("Wall, Tombs,\n  Pillar , , Ruined\r\n");
+        assert_eq!(parsed, vec!["Wall", "Tombs", "Pillar", "Ruined"]);
+        assert!(parse_capital_exclude_keywords("  , \n ").is_empty());
     }
 }

@@ -23,6 +23,7 @@ pub mod asset_paths {
     pub const NEXT_RAID_CAPITAL: &str = "assets/templates/capital/next_raid_capital.png";
     pub const ATTACK_BAR_DIR: &str = "assets/templates/capital/attack_bar";
     pub const AMOUNT_X_FALLBACK: &str = "assets/templates/attack_bar/AmountX.png";
+    pub const DISTRICT_MAP_NAMES_DIR: &str = "assets/templates/capital/auto_upgrade/map-name";
 }
 
 /// Search ROI & navigation config `(x, y, w, h)` for Clan Capital (1080x760).
@@ -103,6 +104,8 @@ pub struct CapitalRoiConfig {
     pub upgrade_btn_rect: Rect,
     /// ROI `(x, y, w, h)` inside the Capital Upgrade Window for `cc_gold_upgrade.png` (and random tap rect).
     pub upgrade_window_contribute_rect: Rect,
+    /// ROI `(x, y, w, h)` on `ClanCapital` Map for scanning unlocked district name labels (`map-name/*.png`).
+    pub district_map_names_rect: Rect,
 }
 
 impl Default for CapitalRoiConfig {
@@ -143,9 +146,10 @@ impl Default for CapitalRoiConfig {
             airship_initial_wait_ms: 2000,
             airship_poll_timeout_ms: 4000,
             builder_btn_rect: (360, 5, 300, 65),
-            builder_menu_gold_rect: (600, 140, 170, 270),
+            builder_menu_gold_rect: (530, 125, 230, 345),
             upgrade_btn_rect: (340, 630, 400, 80),
             upgrade_window_contribute_rect: (770, 630, 175, 60),
+            district_map_names_rect: (209, 274, 664, 447),
         }
     }
 }
@@ -170,8 +174,9 @@ mod tests {
         assert_eq!(cfg.attack_2_rect, (830, 405, 145, 45));
         assert!(cfg.camera_pan_dy < 0);
         assert_eq!(cfg.builder_btn_rect, (360, 5, 300, 65));
-        assert_eq!(cfg.builder_menu_gold_rect, (600, 140, 170, 270));
+        assert_eq!(cfg.builder_menu_gold_rect, (530, 125, 230, 345));
         assert_eq!(cfg.upgrade_btn_rect, (340, 630, 400, 80));
         assert_eq!(cfg.upgrade_window_contribute_rect, (770, 630, 175, 60));
+        assert_eq!(cfg.district_map_names_rect, (209, 274, 664, 447));
     }
 }

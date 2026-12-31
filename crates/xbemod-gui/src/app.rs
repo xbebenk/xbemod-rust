@@ -7836,6 +7836,41 @@ impl ConfigApp {
                                     },
                                 );
                             }
+                            if ui
+                                .button(format!("{}  Test Capital Districts", icons::MAP_PIN))
+                                .on_hover_text("Scan 8 template district di map-name/*.png dalam ROI (209,274,664,447). Live: masuk district #1 -> buka builder -> OCR semua baris + cek exclude -> pulang ke ClanCapital (tanpa belanja gold).")
+                                .clicked()
+                            {
+                                let mode_lbl = if raid_dry_run { "dry-run" } else { "LIVE" };
+                                s.add_log("INFO", &format!("VisionTester: running Test Capital Districts ({})...", mode_lbl));
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    true,
+                                    false,
+                                    "Scanning Capital Districts...",
+                                    move |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_districts_scan(&mut b, raid_dry_run).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
+                            if ui
+                                .button(format!("{}  Test Builder Menu OCR", icons::CROSSHAIR))
+                                .on_hover_text("Read-only OCR untuk semua baris di popup Capital Builder Menu yang sedang terbuka (tanpa tap apa pun) + cek 14 keyword exclude.")
+                                .clicked()
+                            {
+                                s.add_log("INFO", "VisionTester: running Test Builder Menu OCR (read-only)...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Capital,
+                                    true,
+                                    false,
+                                    "Reading Capital Builder Menu OCR...",
+                                    move |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_capital_builder_menu_ocr(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Capital, msg))
+                                    },
+                                );
+                            }
                         });
                     });
                     if s.vision_pending {

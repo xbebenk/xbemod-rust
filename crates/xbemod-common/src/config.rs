@@ -783,6 +783,10 @@ fn default_min_cc_gold_to_upgrade() -> u64 {
     5000
 }
 
+pub fn default_capital_exclude_buildings() -> String {
+    "Ruined, Big Barbarian, Pyre, Boulder, Bonfire, Grove, Tree, Forest, Campsite, Stone, Pillar, The First, Tombs, Wall".to_string()
+}
+
 fn default_trader_true() -> bool {
     true
 }
@@ -857,6 +861,9 @@ pub struct VillageTasksConfig {
     /// Minimum Capital Gold balance required before opening Capital Map to contribute.
     #[serde(default = "default_min_cc_gold_to_upgrade")]
     pub min_cc_gold_to_upgrade: u64,
+    /// Comma/newline-separated keywords excluded when contributing Capital Gold.
+    #[serde(default = "default_capital_exclude_buildings")]
+    pub clan_capital_exclude: String,
     /// Claim free daily Magic Item from the Trader Gems tab.
     #[serde(default)]
     pub trader_enabled: bool,
@@ -1014,6 +1021,7 @@ impl Default for VillageTasksConfig {
             clan_capital_gold: false,
             clan_capital_contribute: false,
             min_cc_gold_to_upgrade: default_min_cc_gold_to_upgrade(),
+            clan_capital_exclude: default_capital_exclude_buildings(),
             trader_enabled: false,
             trader_buy_raid: false,
             trader_buy_starry_ore: true,
