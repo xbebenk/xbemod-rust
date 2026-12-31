@@ -227,6 +227,13 @@ pub struct CoCScreenConfig {
     /// Rect of the Builder Base "Return Home" button.
     pub return_home_bb_ok: Rect,
 
+    /// Multiplayer matchmaking clouds (6 bright cloud points, with or without Return Home button).
+    pub clouds: [PixelPoint; 6],
+    /// Bottom-left "Return Home" villager button visible when Clouds stall.
+    pub clouds_return_home: [PixelPoint; 2],
+    /// Rect of the bottom-left "Return Home" button on the Clouds screen.
+    pub clouds_return_home_ok: Rect,
+
     /// Post-defense summary ("While you were away!") screen.
     pub post_defense: [PixelPoint; 2],
     /// Rect of the "Okay" / dismiss button on post-defense screen.
@@ -537,6 +544,20 @@ impl Default for CoCScreenConfig {
             ],
             return_home_bb_ok: (465, 610, 145, 60),
 
+            clouds: [
+                PixelPoint::rgb(260, 220, 0xFF, 0xFF, 0xFF), // top-left bright cloud
+                PixelPoint::rgb(820, 220, 0xFF, 0xFF, 0xFF), // top-right bright cloud
+                PixelPoint::rgb(260, 520, 0xFF, 0xFF, 0xFF), // bottom-left bright cloud
+                PixelPoint::rgb(820, 520, 0xFF, 0xFF, 0xFF), // bottom-right bright cloud
+                PixelPoint::rgb(160, 380, 0xFF, 0xFF, 0xFF), // mid-left bright cloud
+                PixelPoint::rgb(920, 380, 0xFF, 0xFF, 0xFF), // mid-right bright cloud
+            ],
+            clouds_return_home: [
+                PixelPoint::rgb(25, 640, 0xD7, 0xCB, 0x9F),  // bottom-left Return Home button left
+                PixelPoint::rgb(120, 640, 0xD7, 0xCB, 0x9F), // bottom-left Return Home button right
+            ],
+            clouds_return_home_ok: (24, 640, 100, 100),
+
             post_defense: [
                 PixelPoint::rgb(25, 640, 0xD3, 0xC6, 0x96),
                 PixelPoint::rgb(120, 640, 0xD3, 0xC7, 0x96),
@@ -724,6 +745,7 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "return_home", roi: (500, 195, 70, 55) }, //done
     ScreenTemplateSpec { stage_key: "return_home_lose", roi: (500, 190, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "return_home_bb", roi: (775, 495, 50, 50) }, // done
+    ScreenTemplateSpec { stage_key: "clouds", roi: (335, 390, 410, 50) },
     ScreenTemplateSpec { stage_key: "post_defense", roi: (24, 640, 100, 100) },
     ScreenTemplateSpec { stage_key: "raid_weekend_result", roi: (80, 380, 70, 60) },
     ScreenTemplateSpec { stage_key: "welcomback_reward", roi: (600, 120, 60, 50) },
@@ -929,6 +951,7 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::ReturnHome => Some("return_home"),
             ScreenStep::ReturnHomeLose => Some("return_home_lose"),
             ScreenStep::ReturnHomeBb => Some("return_home_bb"),
+            ScreenStep::Clouds => Some("clouds"),
             ScreenStep::PostDefense => Some("post_defense"),
             ScreenStep::RaidWeekendResult => Some("raid_weekend_result"),
             ScreenStep::WelcombackReward => Some("welcomback_reward"),
@@ -989,6 +1012,7 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::ReturnHome => &cfg.return_home,
         ScreenStep::ReturnHomeLose => &cfg.return_home_lose,
         ScreenStep::ReturnHomeBb => &cfg.return_home_bb,
+        ScreenStep::Clouds => &cfg.clouds,
         ScreenStep::PostDefense => &cfg.post_defense,
         ScreenStep::RaidWeekendResult => &cfg.raid_weekend_result,
         ScreenStep::WelcombackReward => &cfg.welcomback_reward,
@@ -1148,6 +1172,8 @@ pub enum ScreenStep {
     ReturnHomeLose,
     /// Builder Base post-battle Return Home screen (green button at 425,644).
     ReturnHomeBb,
+    /// Multiplayer matchmaking clouds ("Searching for opponents..." + Return Home button).
+    Clouds,
     /// Post-defense summary ("While you were away!").
     PostDefense,
     /// Raid Weekend Result summary popup.
@@ -1570,6 +1596,7 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "loading", &cfg.loading, cfg.tolerance);
     log_stage(analyzer, img, "problem", &cfg.problem, cfg.problem_tolerance);
     log_stage(analyzer, img, "problem_pie", &cfg.problem_pie, cfg.problem_tolerance);
+    log_stage(analyzer, img, "clouds", &cfg.clouds, cfg.tolerance);
     log_stage(analyzer, img, "post_defense", &cfg.post_defense, cfg.tolerance);
     log_stage(analyzer, img, "raid_weekend_result", &cfg.raid_weekend_result, cfg.tolerance);
     log_stage(analyzer, img, "welcomback_reward", &cfg.welcomback_reward, cfg.tolerance);
@@ -1841,6 +1868,8 @@ pub fn check_obstacles_in_context(
         ScreenStep::TraderWindow
     } else if allow_village && is_clangames_window(analyzer, img, cfg) {
         ScreenStep::ClanGamesWindow
+    } else if allow_attack && is_clouds(analyzer, img, cfg) {
+        ScreenStep::Clouds
     } else if allow_village && is_post_defense_core(analyzer, img, cfg) {
         ScreenStep::PostDefense
     } else if allow_village && is_village_edit_mode_bb(analyzer, img, cfg) {
@@ -1983,6 +2012,7 @@ pub fn matching_screens(
     if is_attack_page_capital(analyzer, img, cfg) { hits.push(ScreenStep::AttackPageCapital); }
     if is_next_raid_capital(analyzer, img, cfg) { hits.push(ScreenStep::NextRaidCapital); }
     if is_return_map_capital(analyzer, img, cfg) { hits.push(ScreenStep::ReturnMapCapital); }
+    if is_clouds(analyzer, img, cfg) { hits.push(ScreenStep::Clouds); }
     if is_post_defense(analyzer, img, cfg) { hits.push(ScreenStep::PostDefense); }
     if is_raid_weekend_result(analyzer, img, cfg) { hits.push(ScreenStep::RaidWeekendResult); }
     if is_welcomback_reward(analyzer, img, cfg) { hits.push(ScreenStep::WelcombackReward); }
@@ -2470,7 +2500,8 @@ pub fn is_chat_drawer(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
 
 /// Left chat popup open.
 pub fn is_left_chat_popup(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    stage_match(analyzer, img, cfg, &cfg.left_chat_popup, "left_chat_popup")
+    !is_clouds(analyzer, img, cfg)
+        && stage_match(analyzer, img, cfg, &cfg.left_chat_popup, "left_chat_popup")
 }
 
 /// Left chat gacha/event popup open.
@@ -2479,7 +2510,8 @@ pub fn is_left_chat_popup_gatcha(
     img: &Image,
     cfg: &CoCScreenConfig,
 ) -> bool {
-    stage_match(analyzer, img, cfg, &cfg.left_chat_popup_gatcha, "left_chat_popup_gatcha")
+    !is_clouds(analyzer, img, cfg)
+        && stage_match(analyzer, img, cfg, &cfg.left_chat_popup_gatcha, "left_chat_popup_gatcha")
 }
 
 /// Wider global/clan chat drawer open.
@@ -2615,11 +2647,26 @@ fn is_post_defense_core(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenCo
         || verify_required_stage_template(img, cfg, "post_defense")
 }
 
+/// Multiplayer matchmaking clouds (works both with and without the bottom-left Return Home button).
+pub fn is_clouds(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.clouds, "clouds")
+}
+
+/// Whether the bottom-left "Return Home" button is visible on the Clouds screen.
+pub fn is_clouds_return_home_visible(
+    analyzer: &ColorAnalyzer,
+    img: &Image,
+    cfg: &CoCScreenConfig,
+) -> bool {
+    all_match(analyzer, img, &cfg.clouds_return_home, cfg.tolerance)
+}
+
 pub fn is_post_defense(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     if is_dailychallenge_window(analyzer, img, cfg)
         || is_clan_capital(analyzer, img, cfg)
         || is_capital_raid_map(analyzer, img, cfg)
         || is_main_screen(analyzer, img, cfg)
+        || is_clouds(analyzer, img, cfg)
     {
         return false;
     }
@@ -3281,6 +3328,16 @@ pub async fn dismiss_screen_step_with_image(
             tracing::info!("AttackPageCapital active — skipping auto-dismiss during battle.");
             Ok(false)
         }
+        ScreenStep::Clouds => {
+            if img.map_or(false, |frame| {
+                is_clouds_return_home_visible(&ColorAnalyzer::new(), frame, cfg)
+            }) {
+                tap_if_calibrated(emulator, "Clouds Return Home button", cfg.clouds_return_home_ok).await
+            } else {
+                tracing::info!("Clouds active without Return Home button; waiting...");
+                Ok(false)
+            }
+        }
         ScreenStep::PostDefense => {
             tap_if_calibrated(emulator, "Post-defense screen", cfg.post_defense_ok).await
         }
@@ -3871,7 +3928,9 @@ pub async fn wait_main_screen_kind(
                     }
                     saved_unknown_problem_crop = false;
                     let acted = dismiss_screen_step_with_image(emulator, step, Some(&img), cfg).await?;
-                    if !(step == ScreenStep::BattleCardChoice && !acted) {
+                    if !(step == ScreenStep::BattleCardChoice && !acted)
+                        && !(step == ScreenStep::Clouds && !acted)
+                    {
                         obstacle_attempts += 1;
                     }
                 }
@@ -4767,6 +4826,36 @@ mod surrender_and_bb_bonus_tests {
         let hits = matching_screens(&analyzer, &rh, &cfg);
         assert!(hits.contains(&ScreenStep::ReturnHomeBb));
         assert!(!hits.contains(&ScreenStep::StarBonusPage));
+    }
+
+    #[test]
+    fn clouds_detected_without_post_defense_or_left_chat_popup_collision() {
+        let mut cfg = CoCScreenConfig::default();
+        cfg.use_screen_templates = false;
+        let analyzer = ColorAnalyzer::new();
+
+        // 1. Clouds only (no Return Home button yet)
+        let mut img_only = RgbaImage::from_pixel(1080, 760, Rgba([0xFF, 0xFF, 0xFF, 255]));
+        assert_eq!(detect_screen(&analyzer, &img_only, &cfg), ScreenStep::Clouds);
+        assert!(!is_clouds_return_home_visible(&analyzer, &img_only, &cfg));
+        assert_eq!(
+            matching_screens(&analyzer, &img_only, &cfg),
+            vec![ScreenStep::Clouds]
+        );
+
+        // 2. Clouds with Return Home button visible
+        img_only.put_pixel(25, 640, Rgba([0xD7, 0xCB, 0x9F, 255]));
+        img_only.put_pixel(120, 640, Rgba([0xD7, 0xCB, 0x9F, 255]));
+        assert_eq!(detect_screen(&analyzer, &img_only, &cfg), ScreenStep::Clouds);
+        assert!(is_clouds_return_home_visible(&analyzer, &img_only, &cfg));
+        assert_eq!(
+            detect_screen_in_context(&analyzer, &img_only, &cfg, ScreenContext::Attack),
+            ScreenStep::Clouds
+        );
+        assert_eq!(
+            matching_screens(&analyzer, &img_only, &cfg),
+            vec![ScreenStep::Clouds]
+        );
     }
 }
 

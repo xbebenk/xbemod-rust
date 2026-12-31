@@ -469,54 +469,23 @@ pub fn matches_search_filters(loot: &LootInfo, filters: &SearchFilters) -> bool 
         && loot.dark >= filters.min_dark_elixir
 }
 
-/// Navigate from `MainScreen` (Normal village) through Multiplayer -> ArmyOverview -> `AttackPage`.
+/// Navigate from `MainScreen` (Normal village) through Multiplayer -> ArmyOverview -> `Clouds` -> `AttackPage`.
 pub async fn enter_search(bot: &mut Bot) -> Result<()> {
-    let analyzer = ColorAnalyzer::new();
-    let mut img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-    let mut step = detect_screen(&analyzer, &img, &bot.screen_cfg);
-    if step == ScreenStep::AttackPage {
-        return Ok(());
-    }
-    if step != ScreenStep::MainScreen {
-        tracing::info!(
-            "enter_search: current screen {:?}, waiting/dismissing to MainScreen...",
-            step
-        );
-        crate::screen::wait_main_screen(
-            &*bot.emulator,
-            &mut *bot.capture,
-            &bot.screenshot_path,
-            &bot.screen_cfg,
-            Duration::from_secs(30),
-        )
-        .await?;
-        img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        step = detect_screen(&analyzer, &img, &bot.screen_cfg);
-    }
-    if step != ScreenStep::MainScreen {
-        bail!("enter_search: expected MainScreen, got {:?}", step);
-    }
-    if detect_main_kind(&analyzer, &img, &bot.screen_cfg) != MainKind::Normal {
-        bail!("enter_search: currently not on Normal home village");
-    }
+    const MAX_MAIN_RESTARTS: usize = 3;
+    const MAX_ATTACK_BTN_CLICKS: usize = 3;
+    const CLOUDS_MAX_WAIT_SECS: u64 = 60;
 
-    let own_vs = crate::village::size::get_village_size(&img);
-    if bot.needs_converge || !own_vs.is_measured() || own_vs.zoom > 1.15 {
-        tracing::info!(
-            "Search: ensuring home village converged before Attack (needs_converge={}, measured={}, zoom={:.3})...",
-            bot.needs_converge,
-            own_vs.is_measured(),
-            own_vs.zoom
-        );
-        let res = crate::village::view::converge_view(bot, 5, 25, 0.9, 1.15, false).await?;
-        if res.success || res.reason == "undershoot" {
-            bot.needs_converge = false;
+    let analyzer = ColorAnalyzer::new();
+
+    for restart_idx in 1..=MAX_MAIN_RESTARTS {
+        let mut img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let mut step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+        if step == ScreenStep::AttackPage {
+            return Ok(());
         }
-        img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        step = detect_screen(&analyzer, &img, &bot.screen_cfg);
         if step != ScreenStep::MainScreen {
             tracing::info!(
-                "enter_search: screen after converge {:?}, waiting/dismissing to MainScreen...",
+                "enter_search: current screen {:?}, waiting/dismissing to MainScreen...",
                 step
             );
             crate::screen::wait_main_screen(
@@ -530,163 +499,196 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
             img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
             step = detect_screen(&analyzer, &img, &bot.screen_cfg);
         }
-        if step != ScreenStep::MainScreen
-            || detect_main_kind(&analyzer, &img, &bot.screen_cfg) != MainKind::Normal
-        {
-            bail!(
-                "enter_search: gagal kembali ke MainScreen Normal setelah converge ({:?})",
-                step
-            );
+        if step != ScreenStep::MainScreen {
+            bail!("enter_search: expected MainScreen, got {:?}", step);
         }
-    }
+        if detect_main_kind(&analyzer, &img, &bot.screen_cfg) != MainKind::Normal {
+            bail!("enter_search: currently not on Normal home village");
+        }
 
-    // 1. MainScreen -> tap Attack button -> wait MultiplayerWindow (retry if interrupted by popup)
-    const MAX_MP_OPEN_ATTEMPTS: usize = 3;
-    let mut mp_img = None;
-    for attempt in 1..=MAX_MP_OPEN_ATTEMPTS {
-        tracing::info!(
-            "Search: opening MultiplayerWindow... (attempt {}/{})",
-            attempt,
-            MAX_MP_OPEN_ATTEMPTS
-        );
-        tap_rect_random(&*bot.emulator, bot.attack_roi.main_attack_btn).await?;
-        match wait_for_screen_step(
-            &*bot.emulator,
-            &mut *bot.capture,
-            &bot.screenshot_path,
-            &bot.screen_cfg,
-            ScreenStep::MultiplayerWindow,
-            Duration::from_secs(8),
-        )
-        .await
-        {
-            Ok(found) => {
-                mp_img = Some(found);
-                break;
+        let own_vs = crate::village::size::get_village_size(&img);
+        if bot.needs_converge || !own_vs.is_measured() || own_vs.zoom > 1.15 {
+            tracing::info!(
+                "Search: ensuring home village converged before Attack (needs_converge={}, measured={}, zoom={:.3})...",
+                bot.needs_converge,
+                own_vs.is_measured(),
+                own_vs.zoom
+            );
+            let res = crate::village::view::converge_view(bot, 5, 25, 0.9, 1.15, false).await?;
+            if res.success || res.reason == "undershoot" {
+                bot.needs_converge = false;
             }
-            Err(e) => {
-                if crate::control::is_stopped_xbemod_error(&e)
-                    || matches!(e, xbemod_common::XbeModError::UpdateRequired)
-                {
-                    return Err(e.into());
-                }
-                let cur = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-                let cur_step = detect_screen_in_context(&analyzer, &cur, &bot.screen_cfg, ScreenContext::All);
-                if cur_step == ScreenStep::MultiplayerWindow {
-                    mp_img = Some(cur);
+            img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+            if step != ScreenStep::MainScreen {
+                tracing::info!(
+                    "enter_search: screen after converge {:?}, waiting/dismissing to MainScreen...",
+                    step
+                );
+                crate::screen::wait_main_screen(
+                    &*bot.emulator,
+                    &mut *bot.capture,
+                    &bot.screenshot_path,
+                    &bot.screen_cfg,
+                    Duration::from_secs(30),
+                )
+                .await?;
+                img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                step = detect_screen(&analyzer, &img, &bot.screen_cfg);
+            }
+            if step != ScreenStep::MainScreen
+                || detect_main_kind(&analyzer, &img, &bot.screen_cfg) != MainKind::Normal
+            {
+                bail!(
+                    "enter_search: gagal kembali ke MainScreen Normal setelah converge ({:?})",
+                    step
+                );
+            }
+        }
+
+        // 1. MainScreen -> tap Attack button -> wait MultiplayerWindow (retry if interrupted by popup)
+        const MAX_MP_OPEN_ATTEMPTS: usize = 3;
+        let mut mp_img = None;
+        for attempt in 1..=MAX_MP_OPEN_ATTEMPTS {
+            tracing::info!(
+                "Search: opening MultiplayerWindow... (attempt {}/{})",
+                attempt,
+                MAX_MP_OPEN_ATTEMPTS
+            );
+            tap_rect_random(&*bot.emulator, bot.attack_roi.main_attack_btn).await?;
+            match wait_for_screen_step(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.screen_cfg,
+                ScreenStep::MultiplayerWindow,
+                Duration::from_secs(8),
+            )
+            .await
+            {
+                Ok(found) => {
+                    mp_img = Some(found);
                     break;
                 }
-                if attempt == MAX_MP_OPEN_ATTEMPTS {
-                    return Err(e.into());
-                }
-                if cur_step != ScreenStep::MainScreen {
-                    tracing::warn!(
-                        "Search: MultiplayerWindow timeout ({}) due to screen {:?} (attempt {}/{}) -> recovering MainScreen & retrying...",
-                        e,
-                        cur_step,
-                        attempt,
-                        MAX_MP_OPEN_ATTEMPTS
-                    );
-                    crate::screen::wait_main_screen(
-                        &*bot.emulator,
-                        &mut *bot.capture,
-                        &bot.screenshot_path,
-                        &bot.screen_cfg,
-                        Duration::from_secs(30),
-                    )
-                    .await?;
-                } else {
-                    tracing::warn!(
-                        "Search: MultiplayerWindow timeout ({}) still on MainScreen (attempt {}/{}) -> retrying Attack tap...",
-                        e,
-                        attempt,
-                        MAX_MP_OPEN_ATTEMPTS
-                    );
+                Err(e) => {
+                    if crate::control::is_stopped_xbemod_error(&e)
+                        || matches!(e, xbemod_common::XbeModError::UpdateRequired)
+                    {
+                        return Err(e.into());
+                    }
+                    let cur = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                    let cur_step = detect_screen_in_context(&analyzer, &cur, &bot.screen_cfg, ScreenContext::All);
+                    if cur_step == ScreenStep::MultiplayerWindow {
+                        mp_img = Some(cur);
+                        break;
+                    }
+                    if attempt == MAX_MP_OPEN_ATTEMPTS {
+                        return Err(e.into());
+                    }
+                    if cur_step != ScreenStep::MainScreen {
+                        tracing::warn!(
+                            "Search: MultiplayerWindow timeout ({}) due to screen {:?} (attempt {}/{}) -> recovering MainScreen & retrying...",
+                            e,
+                            cur_step,
+                            attempt,
+                            MAX_MP_OPEN_ATTEMPTS
+                        );
+                        crate::screen::wait_main_screen(
+                            &*bot.emulator,
+                            &mut *bot.capture,
+                            &bot.screenshot_path,
+                            &bot.screen_cfg,
+                            Duration::from_secs(30),
+                        )
+                        .await?;
+                    } else {
+                        tracing::warn!(
+                            "Search: MultiplayerWindow timeout ({}) still on MainScreen (attempt {}/{}) -> retrying Attack tap...",
+                            e,
+                            attempt,
+                            MAX_MP_OPEN_ATTEMPTS
+                        );
+                    }
                 }
             }
         }
-    }
-    let mut mp_img = mp_img.ok_or_else(|| anyhow::anyhow!("enter_search: gagal membuka MultiplayerWindow"))?;
+        let mut mp_img = mp_img.ok_or_else(|| anyhow::anyhow!("enter_search: gagal membuka MultiplayerWindow"))?;
 
-    // 2. MultiplayerWindow -> jika Find a Match masih cooldown (grey 9D9D9D), tunggu maks 10x5s sampai kuning (F9AE2B)
-    let ready_px = bot.attack_roi.multiplayer_find_match_ready_px;
-    let cooldown_px = bot.attack_roi.multiplayer_find_match_cooldown_px;
-    let tol = bot.screen_cfg.tolerance;
-    let is_grey = analyzer.color_at(&mp_img, cooldown_px.x, cooldown_px.y, cooldown_px.color, tol);
-    let is_yellow = analyzer.color_at(&mp_img, ready_px.x, ready_px.y, ready_px.color, tol);
-    if is_grey && !is_yellow {
-        const MAX_COOLDOWN_ROUNDS: usize = 10;
-        for round in 1..=MAX_COOLDOWN_ROUNDS {
-            tracing::info!(
-                "Search: Find a Match button on cooldown (grey at {},{}), waiting 5s ({}/{})...",
-                cooldown_px.x,
-                cooldown_px.y,
-                round,
-                MAX_COOLDOWN_ROUNDS
-            );
-            sleep_control(Duration::from_secs(5)).await?;
-            mp_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-            if detect_screen_in_context(&analyzer, &mp_img, &bot.screen_cfg, ScreenContext::All)
-                != ScreenStep::MultiplayerWindow
-            {
-                bail!("enter_search: keluar dari MultiplayerWindow saat menunggu cooldown Find a Match");
-            }
-            let now_yellow =
-                analyzer.color_at(&mp_img, ready_px.x, ready_px.y, ready_px.color, tol);
-            let still_grey =
-                analyzer.color_at(&mp_img, cooldown_px.x, cooldown_px.y, cooldown_px.color, tol);
-            let fallback_yellow = !still_grey && {
-                let p = bot.screen_cfg.multiplayer_window[0];
-                analyzer.color_at(&mp_img, p.x, p.y, p.color, tol)
-            };
-            if now_yellow || fallback_yellow {
+        // 2. MultiplayerWindow -> jika Find a Match masih cooldown (grey 9D9D9D), tunggu maks 10x5s sampai kuning (F9AE2B)
+        let ready_px = bot.attack_roi.multiplayer_find_match_ready_px;
+        let cooldown_px = bot.attack_roi.multiplayer_find_match_cooldown_px;
+        let tol = bot.screen_cfg.tolerance;
+        let is_grey = analyzer.color_at(&mp_img, cooldown_px.x, cooldown_px.y, cooldown_px.color, tol);
+        let is_yellow = analyzer.color_at(&mp_img, ready_px.x, ready_px.y, ready_px.color, tol);
+        if is_grey && !is_yellow {
+            const MAX_COOLDOWN_ROUNDS: usize = 10;
+            for round in 1..=MAX_COOLDOWN_ROUNDS {
                 tracing::info!(
-                    "Search: Find a Match button active (yellow), clicking!"
+                    "Search: Find a Match button on cooldown (grey at {},{}), waiting 5s ({}/{})...",
+                    cooldown_px.x,
+                    cooldown_px.y,
+                    round,
+                    MAX_COOLDOWN_ROUNDS
                 );
-                break;
-            }
-            if round == MAX_COOLDOWN_ROUNDS {
-                bail!(
-                    "enter_search: tombol Find a Match masih cooldown (grey) setelah menunggu {}s",
-                    MAX_COOLDOWN_ROUNDS * 5
-                );
+                sleep_control(Duration::from_secs(5)).await?;
+                mp_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                if detect_screen_in_context(&analyzer, &mp_img, &bot.screen_cfg, ScreenContext::All)
+                    != ScreenStep::MultiplayerWindow
+                {
+                    bail!("enter_search: keluar dari MultiplayerWindow saat menunggu cooldown Find a Match");
+                }
+                let now_yellow =
+                    analyzer.color_at(&mp_img, ready_px.x, ready_px.y, ready_px.color, tol);
+                let still_grey =
+                    analyzer.color_at(&mp_img, cooldown_px.x, cooldown_px.y, cooldown_px.color, tol);
+                let fallback_yellow = !still_grey && {
+                    let p = bot.screen_cfg.multiplayer_window[0];
+                    analyzer.color_at(&mp_img, p.x, p.y, p.color, tol)
+                };
+                if now_yellow || fallback_yellow {
+                    tracing::info!("Search: Find a Match button active (yellow), clicking!");
+                    break;
+                }
+                if round == MAX_COOLDOWN_ROUNDS {
+                    bail!(
+                        "enter_search: tombol Find a Match masih cooldown (grey) setelah menunggu {}s",
+                        MAX_COOLDOWN_ROUNDS * 5
+                    );
+                }
             }
         }
-    }
 
-    tracing::info!("Search: tap Find a Match...");
-    tap_rect_random(&*bot.emulator, bot.attack_roi.multiplayer_find_match_btn).await?;
-    sleep_control(Duration::from_millis(800)).await?;
+        tracing::info!("Search: tap Find a Match...");
+        tap_rect_random(&*bot.emulator, bot.attack_roi.multiplayer_find_match_btn).await?;
+        sleep_control(Duration::from_millis(800)).await?;
 
-    // 3. Handle ArmyOverviewWindow / OkCancelPage (Break Shield) / direct AttackPage
-    let timeout = Duration::from_secs(bot.attack_roi.attack_page_timeout_secs);
-    let mut deadline = tokio::time::Instant::now() + timeout;
-    let mut overview_taps = 0usize;
-    let mut last_overview_tap = tokio::time::Instant::now();
-    let mut confirm_taps = 0usize;
-    let mut last_confirm_tap = tokio::time::Instant::now();
-    let mut main_screen_streak = 0usize;
-    let mut last_step: Option<ScreenStep> = None;
-    let mut last_frame: Option<Image>;
+        // 3. Tunggu ArmyOverviewWindow (atau langsung AttackPage / Clouds), lalu klik tombol Attack!
+        let mut overview_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut confirm_taps = 0usize;
+        let mut last_confirm_tap = tokio::time::Instant::now();
+        let mut last_step: Option<ScreenStep> = None;
+        let mut last_frame: Option<Image>;
 
-    loop {
-        deadline += check_control().await?;
-        let frame = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let cur = detect_screen(&analyzer, &frame, &bot.screen_cfg);
-        if Some(cur) != last_step {
-            tracing::info!("Search: screen transition {:?} -> {:?}", last_step, cur);
-            last_step = Some(cur);
-        }
-        last_frame = Some(frame);
-
-        match cur {
-            ScreenStep::AttackPage => {
-                sleep_control(Duration::from_millis(bot.attack_roi.post_cloud_settle_ms)).await?;
-                return Ok(());
+        loop {
+            overview_deadline += check_control().await?;
+            let frame = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let cur = detect_screen(&analyzer, &frame, &bot.screen_cfg);
+            if Some(cur) != last_step {
+                tracing::info!("Search: screen transition {:?} -> {:?}", last_step, cur);
+                last_step = Some(cur);
             }
-            ScreenStep::ArmyOverviewWindow => {
-                main_screen_streak = 0;
-                if overview_taps == 0 {
+            last_frame = Some(frame);
+
+            match cur {
+                ScreenStep::AttackPage => {
+                    sleep_control(Duration::from_millis(bot.attack_roi.post_cloud_settle_ms)).await?;
+                    return Ok(());
+                }
+                ScreenStep::Clouds => {
+                    tracing::info!("Search: Clouds detected directly -> entering Clouds wait loop");
+                    break;
+                }
+                ScreenStep::ArmyOverviewWindow => {
                     tracing::info!("Search: ArmyOverviewWindow detected, checking Request CC...");
                     let req_sent = match crate::donate::try_request_cc_in_army_overview(bot).await {
                         Ok(s) => s,
@@ -753,95 +755,188 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
                             }
                         }
                     }
-                    tracing::info!("Search: ArmyOverviewWindow -> tap Attack! (#1)");
+
+                    // Klik tombol Attack -> delay 1s -> cek apakah tombol Attack masih ada (maks 3x klik)
+                    let mut attack_btn_gone = false;
+                    for click_idx in 1..=MAX_ATTACK_BTN_CLICKS {
+                        tracing::info!(
+                            "Search: ArmyOverviewWindow -> tap Attack! (#{}/{})",
+                            click_idx,
+                            MAX_ATTACK_BTN_CLICKS
+                        );
+                        tap_rect_random(&*bot.emulator, bot.attack_roi.army_overview_attack_btn).await?;
+                        sleep_control(Duration::from_secs(1)).await?;
+                        let after_img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                        let after_step = detect_screen(&analyzer, &after_img, &bot.screen_cfg);
+                        if after_step != ScreenStep::ArmyOverviewWindow {
+                            tracing::info!(
+                                "Search: tombol Attack sudah hilang setelah klik #{} (screen={:?})",
+                                click_idx,
+                                after_step
+                            );
+                            attack_btn_gone = true;
+                            break;
+                        }
+                        tracing::warn!(
+                            "Search: tombol Attack (ArmyOverviewWindow) masih terlihat setelah 1s (klik #{}/{})",
+                            click_idx,
+                            MAX_ATTACK_BTN_CLICKS
+                        );
+                    }
+                    if !attack_btn_gone {
+                        bail!(
+                            "enter_search: tombol Attack masih ada setelah {}x klik di ArmyOverviewWindow",
+                            MAX_ATTACK_BTN_CLICKS
+                        );
+                    }
+                    break;
+                }
+                ScreenStep::StartAttackWindow => {
+                    tracing::info!("Search: StartAttackWindow detected, tapping confirm!");
                     tap_rect_random(&*bot.emulator, bot.attack_roi.army_overview_attack_btn).await?;
-                    overview_taps = 1;
-                    last_overview_tap = tokio::time::Instant::now();
-                    sleep_control(Duration::from_millis(600)).await?;
-                    continue;
-                } else if overview_taps < 3 && last_overview_tap.elapsed() >= Duration::from_millis(3500) {
-                    overview_taps += 1;
-                    last_overview_tap = tokio::time::Instant::now();
-                    tracing::info!(
-                        "Search: still on ArmyOverviewWindow after {}s, retrying tap Attack! (#{}/3)...",
-                        last_overview_tap.elapsed().as_secs(),
-                        overview_taps
-                    );
-                    tap_rect_random(&*bot.emulator, bot.attack_roi.army_overview_attack_btn).await?;
-                    sleep_control(Duration::from_millis(600)).await?;
-                    continue;
+                    sleep_control(Duration::from_secs(1)).await?;
+                    break;
+                }
+                ScreenStep::OkCancelPage => {
+                    if confirm_taps == 0 || last_confirm_tap.elapsed() >= Duration::from_millis(2500) {
+                        confirm_taps += 1;
+                        last_confirm_tap = tokio::time::Instant::now();
+                        tracing::info!("Search: OkCancelPage (Break Shield?) detected, tapping OK (#{})", confirm_taps);
+                        tap_rect_random(&*bot.emulator, bot.attack_roi.confirm_attack_ok_btn).await?;
+                        sleep_control(Duration::from_secs(1)).await?;
+                    }
+                }
+                ScreenStep::MultiplayerWindow => {
+                    tracing::debug!("Search: still on MultiplayerWindow, waiting for transition...");
+                }
+                ScreenStep::Unknown => {
+                    if !bot.screen_cfg.army_overview_window[0].is_calibrated() {
+                        tracing::debug!(
+                            "Search: Unknown screen (ArmyOverview not calibrated?), tapping army_overview_attack_btn placeholder"
+                        );
+                        tap_rect_random(&*bot.emulator, bot.attack_roi.army_overview_attack_btn).await?;
+                        sleep_control(Duration::from_secs(1)).await?;
+                        break;
+                    }
+                }
+                other => {
+                    tracing::debug!("Search: waiting for ArmyOverviewWindow (current={:?})", other);
                 }
             }
-            ScreenStep::StartAttackWindow => {
-                main_screen_streak = 0;
-                tracing::info!("Search: StartAttackWindow detected, tapping confirm!");
-                tap_rect_random(&*bot.emulator, bot.attack_roi.army_overview_attack_btn).await?;
-                sleep_control(Duration::from_millis(600)).await?;
-                continue;
+
+            if tokio::time::Instant::now() >= overview_deadline {
+                let saved_path = save_timeout_frame(bot, last_frame.as_ref(), "enter_search_overview_timeout");
+                bail!(
+                    "enter_search: timeout menunggu ArmyOverviewWindow (last_step={:?}, frame={})",
+                    last_step,
+                    saved_path.unwrap_or_else(|| "none".into())
+                );
             }
-            ScreenStep::OkCancelPage => {
-                main_screen_streak = 0;
-                if confirm_taps == 0 {
-                    tracing::info!("Search: OkCancelPage (Break Shield?) detected, tapping OK (#1)");
-                    tap_rect_random(&*bot.emulator, bot.attack_roi.confirm_attack_ok_btn).await?;
-                    confirm_taps = 1;
-                    last_confirm_tap = tokio::time::Instant::now();
-                    sleep_control(Duration::from_millis(600)).await?;
-                    continue;
-                } else if confirm_taps < 2 && last_confirm_tap.elapsed() >= Duration::from_millis(3500) {
-                    confirm_taps += 1;
-                    last_confirm_tap = tokio::time::Instant::now();
-                    tracing::info!("Search: still on OkCancelPage, retrying tap OK (#{}/2)...", confirm_taps);
-                    tap_rect_random(&*bot.emulator, bot.attack_roi.confirm_attack_ok_btn).await?;
-                    sleep_control(Duration::from_millis(600)).await?;
-                    continue;
+            overview_deadline += sleep_control(Duration::from_millis(500)).await?;
+        }
+
+        // 4. Tombol Attack sudah hilang -> delay 1s -> menantikan Clouds -> AttackPage (cek per 1s; >60s Return Home & ulang MainScreen)
+        sleep_control(Duration::from_secs(1)).await?;
+        let post_attack_started = tokio::time::Instant::now();
+        let mut cloud_started: Option<tokio::time::Instant> = None;
+        let mut post_confirm_taps = 0usize;
+        let mut main_screen_streak = 0usize;
+        let mut post_last_step: Option<ScreenStep> = None;
+        let mut post_last_frame: Option<Image>;
+
+        loop {
+            check_control().await?;
+            let frame = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let cur = detect_screen(&analyzer, &frame, &bot.screen_cfg);
+            if Some(cur) != post_last_step {
+                tracing::info!("Search: post-attack screen transition {:?} -> {:?}", post_last_step, cur);
+                post_last_step = Some(cur);
+            }
+            post_last_frame = Some(frame);
+
+            match cur {
+                ScreenStep::AttackPage => {
+                    sleep_control(Duration::from_millis(bot.attack_roi.post_cloud_settle_ms)).await?;
+                    return Ok(());
                 }
-            }
-            ScreenStep::MainScreen => {
-                if overview_taps > 0 {
+                ScreenStep::Clouds => {
+                    main_screen_streak = 0;
+                    let started = *cloud_started.get_or_insert_with(tokio::time::Instant::now);
+                    let cloud_secs = started.elapsed().as_secs();
+                    if started.elapsed() >= Duration::from_secs(CLOUDS_MAX_WAIT_SECS) {
+                        tracing::warn!(
+                            "Search: Clouds bertahan {}s (>= {}s) -> tap Return Home & ulang dari MainScreen (restart {}/{})",
+                            cloud_secs,
+                            CLOUDS_MAX_WAIT_SECS,
+                            restart_idx,
+                            MAX_MAIN_RESTARTS
+                        );
+                        tap_rect_random(&*bot.emulator, bot.screen_cfg.clouds_return_home_ok).await?;
+                        sleep_control(Duration::from_secs(2)).await?;
+                        crate::screen::wait_main_screen(
+                            &*bot.emulator,
+                            &mut *bot.capture,
+                            &bot.screenshot_path,
+                            &bot.screen_cfg,
+                            Duration::from_secs(30),
+                        )
+                        .await?;
+                        break;
+                    }
+                    tracing::debug!("Search: waiting in Clouds ({}s/{}s)...", cloud_secs, CLOUDS_MAX_WAIT_SECS);
+                }
+                ScreenStep::OkCancelPage => {
+                    main_screen_streak = 0;
+                    if post_confirm_taps < 3 {
+                        post_confirm_taps += 1;
+                        tracing::info!(
+                            "Search: OkCancelPage (Break Shield?) after Attack, tapping OK (#{}/3)",
+                            post_confirm_taps
+                        );
+                        tap_rect_random(&*bot.emulator, bot.attack_roi.confirm_attack_ok_btn).await?;
+                    }
+                }
+                ScreenStep::MainScreen => {
                     main_screen_streak += 1;
                     if main_screen_streak >= 3 {
-                        let _ = save_timeout_frame(bot, last_frame.as_ref(), "main_screen_kick");
-                        bail!("enter_search: CoC returned unexpectedly to MainScreen after tapping Attack (streak={})", main_screen_streak);
+                        let _ = save_timeout_frame(bot, post_last_frame.as_ref(), "main_screen_kick");
+                        bail!(
+                            "enter_search: CoC kembali ke MainScreen setelah klik Attack (streak={})",
+                            main_screen_streak
+                        );
+                    }
+                }
+                other => {
+                    main_screen_streak = 0;
+                    tracing::debug!("Search: waiting for Clouds/AttackPage (current={:?})", other);
+                    if cloud_started.is_none()
+                        && post_attack_started.elapsed() >= Duration::from_secs(CLOUDS_MAX_WAIT_SECS)
+                    {
+                        let saved_path = save_timeout_frame(bot, post_last_frame.as_ref(), "enter_search_timeout");
+                        bail!(
+                            "enter_search: timeout {}s waiting for Clouds/AttackPage (last_step={:?}, frame={})",
+                            CLOUDS_MAX_WAIT_SECS,
+                            post_last_step,
+                            saved_path.unwrap_or_else(|| "none".into())
+                        );
                     }
                 }
             }
-            ScreenStep::MultiplayerWindow => {
-                main_screen_streak = 0;
-                tracing::debug!("Search: still on MultiplayerWindow, waiting for transition...");
-            }
-            ScreenStep::Unknown => {
-                main_screen_streak = 0;
-                if overview_taps == 0 && !bot.screen_cfg.army_overview_window[0].is_calibrated() {
-                    tracing::debug!(
-                        "Search: Unknown screen (ArmyOverview not calibrated?), tapping army_overview_attack_btn placeholder"
-                    );
-                    tap_rect_random(&*bot.emulator, bot.attack_roi.army_overview_attack_btn).await?;
-                    overview_taps = 1;
-                    last_overview_tap = tokio::time::Instant::now();
-                    sleep_control(Duration::from_millis(800)).await?;
-                    continue;
-                }
-            }
-            other => {
-                main_screen_streak = 0;
-                tracing::debug!("Search: waiting for AttackPage (current={:?})", other);
-            }
+
+            sleep_control(Duration::from_secs(1)).await?;
         }
 
-        if tokio::time::Instant::now() >= deadline {
-            let saved_path = save_timeout_frame(bot, last_frame.as_ref(), "enter_search_timeout");
-            bail!(
-                "enter_search: timeout {}s waiting for AttackPage (last_step={:?}, overview_taps={}, confirm_taps={}, frame={})",
-                timeout.as_secs(),
-                last_step,
-                overview_taps,
-                confirm_taps,
-                saved_path.unwrap_or_else(|| "none".into())
-            );
+        if restart_idx < MAX_MAIN_RESTARTS {
+            continue;
         }
-        deadline += sleep_control(Duration::from_millis(500)).await?;
+        bail!(
+            "enter_search: Clouds tetap macet >= {}s setelah {}x ulang dari MainScreen",
+            CLOUDS_MAX_WAIT_SECS,
+            MAX_MAIN_RESTARTS
+        );
     }
+
+    unreachable!("enter_search loop always returns or bails")
 }
 
 fn save_timeout_frame(bot: &Bot, frame: Option<&Image>, label: &str) -> Option<String> {

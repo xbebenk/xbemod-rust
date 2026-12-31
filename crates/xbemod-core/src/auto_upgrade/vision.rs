@@ -260,7 +260,7 @@ pub async fn find_upgrade_rows_with_mode(
         };
 
         let mut name = strip_building_count_suffix(name_res.text.trim());
-        if name.contains("Wall") {
+        if is_wall_building_name(&name) {
             name.clear();
             name.push_str("Wall");
         }
@@ -509,7 +509,7 @@ pub fn scan_wall_rows(
         bottom_cost = Some((resource, cost as u64));
 
         let clean_name = strip_building_count_suffix(name_read.text.trim());
-        if clean_name.contains("Wall") {
+        if is_wall_building_name(&clean_name) {
             let (rx_off, ry_off) = roi.row_click;
             walls.push(WallRow {
                 anchor_y: m.y,
@@ -524,6 +524,19 @@ pub fn scan_wall_rows(
     Ok((walls, bottom_cost))
 }
 
+/// Cek apakah nama baris mengacu pada `Wall` dengan toleransi kebingungan OCR `I`/`l`.
+pub fn is_wall_building_name(raw: &str) -> bool {
+    let norm: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c.to_ascii_lowercase() {
+            'l' | 'i' => 'l',
+            other => other,
+        })
+        .collect();
+    norm.contains("wall")
+}
+
 /// Bersihkan akhiran `"x2"`, `"x 2"`, `"xl5"`, `"x?5"`, atau trailing `'x'` artefak OCR di tab Buildings.
 pub fn strip_building_count_suffix(raw: &str) -> String {
     let mut name = raw.trim().to_string();
@@ -533,7 +546,7 @@ pub fn strip_building_count_suffix(raw: &str) -> String {
             && (rest.is_empty()
                 || rest
                     .bytes()
-                    .all(|b| b.is_ascii_digit() || matches!(b, b'l' | b'I' | b'?')));
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'l' | b'I' | b'O' | b'o' | b'?')));
         if is_count {
             name.truncate(idx);
             let trimmed_len = name.trim_end().len();
@@ -1767,5 +1780,13 @@ mod tests {
         assert_eq!(strip_building_count_suffix("GoldMinex"), "GoldMine");
         assert_eq!(strip_building_count_suffix("ElixirCollector"), "ElixirCollector");
         assert_eq!(strip_building_count_suffix("X-Bow"), "X-Bow");
+        assert_eq!(strip_building_count_suffix("WalIx2O4"), "WalI");
+        assert_eq!(strip_building_count_suffix("WalIx32"), "WalI");
+        assert!(is_wall_building_name("Wall"));
+        assert!(is_wall_building_name("WalI"));
+        assert!(is_wall_building_name("WaIl"));
+        assert!(is_wall_building_name("WalIx2O4"));
+        assert!(!is_wall_building_name("TownHall"));
+        assert!(!is_wall_building_name("ElixirCollector"));
     }
 }
