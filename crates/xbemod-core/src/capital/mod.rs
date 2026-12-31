@@ -1499,17 +1499,60 @@ pub const CAPITAL_UPGRADE_WINDOW_PIXELS: [(u32, u32, [u8; 3]); 2] = [
     (143, 660, [0xA7, 0x0C, 0xD3]), // #A70CD3
 ];
 
-/// Detect `capital/auto_upgrade/upgrade_button.png` inside `roi.upgrade_btn_rect` on a Capital district map.
+const CAPITAL_AUTO_UPGRADE_DIR: &str = "assets/templates/capital/auto_upgrade";
+
+fn is_capital_upgrade_btn_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("upgrade_button") && lower.ends_with(".png")
+}
+
+/// Detect any `capital/auto_upgrade/upgrade_button*.png` inside `roi.upgrade_btn_rect`
+/// on a Capital district map using a single shared `RegionCache`.
 pub fn detect_capital_upgrade_btn(
     screen: &Image,
     roi: &CapitalRoiConfig,
 ) -> (Option<Match>, Option<Match>) {
-    detect_template_in_roi(
-        screen,
-        CAPITAL_UPGRADE_BTN_TEMPLATE,
-        roi.upgrade_btn_rect,
-        roi.button_min_confidence,
-    )
+    let dir = Path::new(CAPITAL_AUTO_UPGRADE_DIR);
+    let Ok(mut files) = xbemod_vision::assets::list_files(dir) else {
+        return (None, None);
+    };
+    files.retain(|p| {
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(is_capital_upgrade_btn_filename)
+    });
+    files.sort();
+    if files.is_empty() {
+        return (None, None);
+    }
+
+    let Some(cache) =
+        TemplateMatcher::prepare_region_cache(screen, rect_bounds(roi.upgrade_btn_rect))
+    else {
+        return (None, None);
+    };
+    let matcher = TemplateMatcher {
+        min_confidence: 0.0,
+        ..Default::default()
+    };
+
+    let mut best_hit: Option<Match> = None;
+    let mut best_near: Option<Match> = None;
+    for path in files {
+        let Ok(tmpl) = Template::load(&path) else {
+            continue;
+        };
+        if let Some(m) = matcher.find_best_cached(&cache, &tmpl) {
+            if m.confidence >= roi.button_min_confidence {
+                if best_hit.as_ref().is_none_or(|b| m.confidence > b.confidence) {
+                    best_hit = Some(m);
+                }
+            } else if best_near.as_ref().is_none_or(|b| m.confidence > b.confidence) {
+                best_near = Some(m);
+            }
+        }
+    }
+    (best_hit, best_near)
 }
 
 /// Check if the Capital Upgrade Window is open using the 2 reference pixels (`tol=25`).
@@ -2853,5 +2896,14 @@ mod tests {
         let parsed = parse_capital_exclude_keywords("Wall, Tombs,\n  Pillar , , Ruined\r\n");
         assert_eq!(parsed, vec!["Wall", "Tombs", "Pillar", "Ruined"]);
         assert!(parse_capital_exclude_keywords("  , \n ").is_empty());
+    }
+
+    #[test]
+    fn capital_upgrade_btn_filename_matches_prefix() {
+        assert!(is_capital_upgrade_btn_filename("upgrade_button.png"));
+        assert!(is_capital_upgrade_btn_filename("upgrade_button_wall.png"));
+        assert!(is_capital_upgrade_btn_filename("upgrade_button_2.PNG"));
+        assert!(!is_capital_upgrade_btn_filename("cc_gold_upgrade.png"));
+        assert!(!is_capital_upgrade_btn_filename("upgrade_button.txt"));
     }
 }
