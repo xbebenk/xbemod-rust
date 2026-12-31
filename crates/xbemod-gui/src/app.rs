@@ -4597,7 +4597,7 @@ impl ConfigApp {
                                 );
                                 ui.add(
                                     egui::DragValue::new(
-                                        &mut s.config.village.builder_base_attacks_per_cycle,
+                                        &mut s.config.village.max_attack_bb,
                                     )
                                     .range(1..=10),
                                 );

@@ -952,8 +952,11 @@ pub struct VillageTasksConfig {
     /// Only run Builder Base attack when daily Star Bonus is still available.
     pub builder_base_attack_only_star_bonus: bool,
     /// Maximum number of Builder Base attacks per cycle (1..=10).
-    #[serde(default = "default_bb_attacks_per_cycle")]
-    pub builder_base_attacks_per_cycle: u32,
+    #[serde(
+        default = "default_max_attack_bb",
+        alias = "builder_base_attacks_per_cycle"
+    )]
+    pub max_attack_bb: u32,
     /// Minimum interval between Builder Base visits in single-account mode (seconds).
     /// When multi-account switching is active, Builder Base runs once per account cycle.
     pub builder_base_interval_secs: u64,
@@ -985,7 +988,7 @@ impl VillageTasksConfig {
     }
 }
 
-fn default_bb_attacks_per_cycle() -> u32 { 1 }
+fn default_max_attack_bb() -> u32 { 1 }
 
 fn default_bb_lab() -> LabConfig {
     LabConfig {
@@ -1055,7 +1058,7 @@ impl Default for VillageTasksConfig {
             wallbb_min_elixir: 0,
             builder_base_attack: false,
             builder_base_attack_only_star_bonus: true,
-            builder_base_attacks_per_cycle: default_bb_attacks_per_cycle(),
+            max_attack_bb: default_max_attack_bb(),
             builder_base_interval_secs: 1800,
         }
     }

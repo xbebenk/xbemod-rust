@@ -1225,13 +1225,13 @@ pub async fn run_builder_base_attack(
     })
 }
 
-/// Run Builder Base attacks up to `builder_base_attacks_per_cycle` (1..=10) per visit,
+/// Run Builder Base attacks up to `max_attack_bb` (1..=10) per visit,
 /// stopping early if `builder_base_attack_only_star_bonus` is enabled and Star Bonus depletes.
 pub async fn run_builder_base_attack_loop(
     bot: &mut Bot,
     roi: &BuilderBaseRoiConfig,
 ) -> Result<Vec<BbAttackOutcome>> {
-    let max_attacks = bot.config.village.builder_base_attacks_per_cycle.clamp(1, 10) as usize;
+    let max_attacks = bot.config.village.max_attack_bb.clamp(1, 10) as usize;
     let mut outcomes = Vec::new();
     let analyzer = ColorAnalyzer::new();
 
