@@ -334,7 +334,7 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
             let mut candidates: Vec<(char, u32, u32, f32, f32, String)> = Vec::new(); // (ch, tw, th, zncc, iou, fname)
             for (ch, tg, tfile) in &tmpls {
                 let (tw, th) = tg.dimensions();
-                if tw == 0 || th == 0 || tw > sw + 2 || th > rh + 2 {
+                if tw == 0 || th == 0 || tw > sw + 2 || sw > tw + 2 || th > rh + 2 {
                     continue;
                 }
                 let mut tg_fg = 0u32;
@@ -345,45 +345,45 @@ pub fn recognize(&self, image: &Image, font_name: &str) -> Result<OcrResult> {
                         }
                     }
                 }
-                let padded;
-                let seg_use: &image::GrayImage = if tw > sw || th > rh {
-                    padded = pad_to_black(&seg, sw.max(tw), rh.max(th));
-                    &padded
-                } else {
-                    &seg
-                };
-                let seg_h = seg_use.height();
+                let is_solid_tmpl = tg_fg == tw * th;
+                let max_x_shift = if tw > sw { tw - sw } else { sw - tw };
                 let mut best_zncc = f32::MIN;
                 let mut best_iou = 0.0f32;
-                for y in 0..=(seg_h - th) {
-                    let mut score = zncc(seg_use, tg, 0, y as u32);
-                    // Huruf 'l' sempit (w=3..4): batang vertikal tanpa celah titik seperti 'i'
-                    if *ch == 'l' && sw <= 4 && score < 0.95 {
-                        let active_rows: Vec<u32> = (0..seg_h)
-                            .filter(|&yy| (0..sw).any(|xx| seg_use.get_pixel(xx, yy).0[0] >= 128))
-                            .collect();
-                        if active_rows.len() >= 11 {
-                            let is_continuous = active_rows.windows(2).all(|w| w[1] == w[0] + 1);
-                            if is_continuous {
-                                score = 1.0;
+                for x_shift in 0..=max_x_shift {
+                    let padded;
+                    let (seg_use, ox): (&image::GrayImage, u32) = if tw > sw || th > rh {
+                        let pad_x = if tw > sw { x_shift } else { 0 };
+                        let ox_in_padded = if tw > sw { 0 } else { x_shift };
+                        padded = pad_to_black_at(&seg, sw.max(tw), rh.max(th), pad_x, 0);
+                        (&padded, ox_in_padded)
+                    } else {
+                        (&seg, x_shift)
+                    };
+                    let seg_h = seg_use.height();
+                    for y in 0..=(seg_h - th) {
+                        let mut inter = 0u32;
+                        for ty in 0..th {
+                            for tx in 0..tw {
+                                if seg_use.get_pixel(ox + tx, y as u32 + ty).0[0] >= 128
+                                    && tg.get_pixel(tx, ty).0[0] >= 128
+                                {
+                                    inter += 1;
+                                }
                             }
                         }
-                    }
-                    let mut inter = 0u32;
-                    for ty in 0..th {
-                        for tx in 0..tw {
-                            if seg_use.get_pixel(tx, y as u32 + ty).0[0] >= 128
-                                && tg.get_pixel(tx, ty).0[0] >= 128
-                            {
-                                inter += 1;
-                            }
+                        let union = seg_fg + tg_fg - inter;
+                        let iou = if union > 0 { inter as f32 / union as f32 } else { 0.0 };
+                        let score = if is_solid_tmpl {
+                            // Template solid penuh (mis. 'l', 'I', '-') punya var_b == 0 di ZNCC;
+                            // gunakan IoU agar tidak selalu mengembalikan 0.0.
+                            iou
+                        } else {
+                            zncc(seg_use, tg, ox, y as u32)
+                        };
+                        if score > best_zncc || ((score - best_zncc).abs() <= 1e-4 && iou > best_iou) {
+                            best_zncc = score;
+                            best_iou = iou;
                         }
-                    }
-                    let union = seg_fg + tg_fg - inter;
-                    let iou = if union > 0 { inter as f32 / union as f32 } else { 0.0 };
-                    if score > best_zncc || ((score - best_zncc).abs() <= 1e-4 && iou > best_iou) {
-                        best_zncc = score;
-                        best_iou = iou;
                     }
                 }
                 candidates.push((*ch, tw, th, best_zncc, best_iou, tfile.clone()));
@@ -584,6 +584,7 @@ fn match_connected_components(
 
     let mut out = Vec::with_capacity(comps.len());
     for (min_x, min_y, cw, ch, pixels) in comps {
+        let comp_fg = pixels.len() as u32;
         let mut sub = image::GrayImage::from_pixel(cw, ch, image::Luma([0u8]));
         for (px, py) in pixels {
             sub.put_pixel(px - min_x, py - min_y, image::Luma([255u8]));
@@ -595,6 +596,15 @@ fn match_connected_components(
             if tw == 0 || th == 0 || tw > cw + 2 || th > ch + 2 {
                 continue;
             }
+            let mut tg_fg = 0u32;
+            for yy in 0..th {
+                for xx in 0..tw {
+                    if tg.get_pixel(xx, yy).0[0] >= 128 {
+                        tg_fg += 1;
+                    }
+                }
+            }
+            let is_solid_tmpl = tg_fg == tw * th;
             let padded;
             let sub_use: &image::GrayImage = if tw > cw || th > ch {
                 padded = pad_to_black(&sub, cw.max(tw), ch.max(th));
@@ -606,7 +616,22 @@ fn match_connected_components(
             let max_ox = sub_use.width().saturating_sub(tw);
             for oy in 0..=max_oy {
                 for ox in 0..=max_ox {
-                    let score = zncc(sub_use, tg, ox, oy);
+                    let score = if is_solid_tmpl {
+                        let mut inter = 0u32;
+                        for ty in 0..th {
+                            for tx in 0..tw {
+                                if sub_use.get_pixel(ox + tx, oy + ty).0[0] >= 128
+                                    && tg.get_pixel(tx, ty).0[0] >= 128
+                                {
+                                    inter += 1;
+                                }
+                            }
+                        }
+                        let union = comp_fg + tg_fg - inter;
+                        if union > 0 { inter as f32 / union as f32 } else { 0.0 }
+                    } else {
+                        zncc(sub_use, tg, ox, oy)
+                    };
                     if best.map_or(true, |(_, bs, _)| score > bs) {
                         best = Some((*tch, score, tfile.as_str()));
                     }
@@ -678,13 +703,24 @@ fn invert_image(img: &Image) -> ImageBuf {
     out
 }
 
-/// Pad a grayscale image with black (0) to at least `w` x `h`.
-fn pad_to_black(img: &image::GrayImage, w: u32, h: u32) -> image::GrayImage {
+/// Pad a grayscale image with black (0) to at least `w` x `h`, placing `img` at `(ox, oy)`.
+fn pad_to_black_at(
+    img: &image::GrayImage,
+    w: u32,
+    h: u32,
+    ox: u32,
+    oy: u32,
+) -> image::GrayImage {
     let (iw, ih) = img.dimensions();
     let (nw, nh) = (iw.max(w), ih.max(h));
     let mut out = image::GrayImage::from_pixel(nw, nh, image::Luma([0u8]));
-    image::imageops::replace(&mut out, img, 0, 0);
+    image::imageops::replace(&mut out, img, ox as i64, oy as i64);
     out
+}
+
+/// Pad a grayscale image with black (0) to at least `w` x `h`.
+fn pad_to_black(img: &image::GrayImage, w: u32, h: u32) -> image::GrayImage {
+    pad_to_black_at(img, w, h, 0, 0)
 }
 
 /// Grayscale via max(R,G,B) — reads both white and bright-green text.
@@ -1328,5 +1364,141 @@ mod tests {
         assert!(cached2);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recognize_solid_vertical_bar_matches_without_zncc_zero() {
+        let mut symbols = HashMap::new();
+        let l_img = ImageBuf::from_pixel(2, 10, image::Rgba([255, 255, 255, 255]));
+        symbols.insert(
+            'l',
+            vec![Template {
+                image: l_img,
+                scale: 1.0,
+                filename: "l.png".to_string(),
+            }],
+        );
+        let mut ocr = SymbolOcr::new();
+        ocr.fonts.insert(
+            "test-solid".to_string(),
+            FontSymbols {
+                symbols,
+                char_width_range: (2, 2),
+                char_height_range: (10, 10),
+                baseline_offset: 0,
+            },
+        );
+
+        let mut line = ImageBuf::from_pixel(12, 16, image::Rgba([0, 0, 0, 255]));
+        for y in 3..13 {
+            for x in 4..6 {
+                line.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let res = ocr.recognize(&line, "test-solid").unwrap();
+        assert_eq!(res.text, "l");
+        assert!((res.confidence - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn recognize_horizontal_shift_matches_narrower_segment() {
+        // Template 7x7 berbentuk 'u' dengan margin kosong di kiri 1px
+        let mut tmpl_img = ImageBuf::from_pixel(7, 7, image::Rgba([0, 0, 0, 255]));
+        for y in 0..6 {
+            tmpl_img.put_pixel(1, y, image::Rgba([255, 255, 255, 255]));
+            tmpl_img.put_pixel(6, y, image::Rgba([255, 255, 255, 255]));
+        }
+        for x in 2..6 {
+            tmpl_img.put_pixel(x, 6, image::Rgba([255, 255, 255, 255]));
+        }
+        let mut symbols = HashMap::new();
+        symbols.insert(
+            'u',
+            vec![Template {
+                image: tmpl_img,
+                scale: 1.0,
+                filename: "u.png".to_string(),
+            }],
+        );
+        let mut ocr = SymbolOcr::new();
+        ocr.fonts.insert(
+            "test-shift".to_string(),
+            FontSymbols {
+                symbols,
+                char_width_range: (7, 7),
+                char_height_range: (7, 7),
+                baseline_offset: 0,
+            },
+        );
+
+        // Input di layar hanya lebar 6px (kolom kiri template tidak ada)
+        let mut line = ImageBuf::from_pixel(12, 11, image::Rgba([0, 0, 0, 255]));
+        for y in 2..8 {
+            line.put_pixel(3, y, image::Rgba([255, 255, 255, 255]));
+            line.put_pixel(8, y, image::Rgba([255, 255, 255, 255]));
+        }
+        for x in 4..8 {
+            line.put_pixel(x, 8, image::Rgba([255, 255, 255, 255]));
+        }
+        let res = ocr.recognize(&line, "test-shift").unwrap();
+        assert_eq!(res.text, "u");
+        assert!((res.confidence - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn recognize_does_not_match_narrow_n_on_wide_m_segment() {
+        // Template 'n' (7x7): persis separuh kiri huruf 'm' (12x7)
+        let mut n_img = ImageBuf::from_pixel(7, 7, image::Rgba([0, 0, 0, 255]));
+        for x in 0..7 {
+            n_img.put_pixel(x, 0, image::Rgba([255, 255, 255, 255]));
+        }
+        for y in 1..7 {
+            n_img.put_pixel(0, y, image::Rgba([255, 255, 255, 255]));
+            n_img.put_pixel(5, y, image::Rgba([255, 255, 255, 255]));
+            n_img.put_pixel(6, y, image::Rgba([255, 255, 255, 255]));
+        }
+
+        // Template 'm' (12x7): beda 1px di ujung kanan dibanding input
+        let mut m_img = ImageBuf::from_pixel(12, 7, image::Rgba([0, 0, 0, 255]));
+        for x in 0..12 {
+            m_img.put_pixel(x, 0, image::Rgba([255, 255, 255, 255]));
+        }
+        for y in 1..7 {
+            m_img.put_pixel(0, y, image::Rgba([255, 255, 255, 255]));
+            m_img.put_pixel(5, y, image::Rgba([255, 255, 255, 255]));
+            m_img.put_pixel(6, y, image::Rgba([255, 255, 255, 255]));
+            m_img.put_pixel(11, y, image::Rgba([255, 255, 255, 255]));
+        }
+
+        let mut symbols = HashMap::new();
+        symbols.insert('n', vec![Template { image: n_img, scale: 1.0, filename: "n.png".to_string() }]);
+        symbols.insert('m', vec![Template { image: m_img, scale: 1.0, filename: "m.png".to_string() }]);
+
+        let mut ocr = SymbolOcr::new();
+        ocr.fonts.insert(
+            "test-mn".to_string(),
+            FontSymbols {
+                symbols,
+                char_width_range: (7, 12),
+                char_height_range: (7, 7),
+                baseline_offset: 0,
+            },
+        );
+
+        let mut line = ImageBuf::from_pixel(16, 10, image::Rgba([0, 0, 0, 255]));
+        for x in 2..14 {
+            line.put_pixel(x, 1, image::Rgba([255, 255, 255, 255]));
+        }
+        for y in 2..8 {
+            line.put_pixel(2, y, image::Rgba([255, 255, 255, 255]));
+            line.put_pixel(7, y, image::Rgba([255, 255, 255, 255]));
+            line.put_pixel(8, y, image::Rgba([255, 255, 255, 255]));
+            line.put_pixel(13, y, image::Rgba([255, 255, 255, 255]));
+        }
+        // 1px variasi di kanan bawah m
+        line.put_pixel(12, 7, image::Rgba([255, 255, 255, 255]));
+
+        let res = ocr.recognize(&line, "test-mn").unwrap();
+        assert_eq!(res.text, "m");
     }
 }
