@@ -1225,21 +1225,13 @@ pub async fn run_builder_base_attack(
     })
 }
 
-/// Run Builder Base attacks in a loop while Star Bonus is available (when `only_star_bonus = true`,
-/// capped at 8 attacks per visit), or a single attack when `only_star_bonus = false`.
+/// Run Builder Base attacks up to `builder_base_attacks_per_cycle` (1..=10) per visit,
+/// stopping early if `builder_base_attack_only_star_bonus` is enabled and Star Bonus depletes.
 pub async fn run_builder_base_attack_loop(
     bot: &mut Bot,
     roi: &BuilderBaseRoiConfig,
 ) -> Result<Vec<BbAttackOutcome>> {
-    let cg_running = crate::clan_games::is_cg_runtime_active(bot);
-    let bb_cfg_max = bot.config.village.builder_base_attacks_per_cycle.clamp(1, 10) as usize;
-    let max_attacks = if bot.cg_active_bb_challenge {
-        bb_cfg_max
-    } else if !cg_running && bot.config.village.builder_base_attack_only_star_bonus {
-        8usize
-    } else {
-        bb_cfg_max
-    };
+    let max_attacks = bot.config.village.builder_base_attacks_per_cycle.clamp(1, 10) as usize;
     let mut outcomes = Vec::new();
     let analyzer = ColorAnalyzer::new();
 

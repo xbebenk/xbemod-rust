@@ -3,6 +3,7 @@
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
 ## [Unreleased]
+- **Builder Base Attacks/Cycle Limit (`crates/xbemod-core/src/builderbase/attack.rs`)**: Menghapus override hardcoded `8usize` saat `builder_base_attack_only_star_bonus` aktif di `run_builder_base_attack_loop` agar jumlah serangan BB per kunjungan selalu mematuhi nilai `builder_base_attacks_per_cycle` (`1..=10`), sambil tetap berhenti lebih awal bila Star Bonus sudah habis.
 - **Attack Transition `ScreenStep::Clouds` & Post-Attack Retry (`crates/xbemod-core/src/screen.rs`, `crates/xbemod-core/src/attack/search.rs`)**:
   - Menambahkan definisi `ScreenStep::Clouds` (6 titik awan putih tersebar + detektor terpisah `is_clouds_return_home_visible`) dengan prioritas di atas `PostDefense` & `LeftChatPopup` agar layar awan—baik awan saja maupun disertai tombol `Return Home`—tidak lagi salah terdeteksi sebagai `LeftChatPopup`/`PostDefense`.
   - Memperbarui alur `enter_search` setelah `ArmyOverviewWindow`: klik `Attack!` -> tunggu 1s -> verifikasi tombol hilang (retry klik hingga 3x bila lag) -> tunggu 1s -> pantau transisi `Clouds` -> `AttackPage` per 1s; jika awan macet >= 60s, tap `Return Home` dan ulang siklus dari `MainScreen` (maks 3x).
