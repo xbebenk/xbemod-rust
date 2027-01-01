@@ -882,11 +882,13 @@ async fn run_free_magic_once(
             bot.notifier.send(NotifyMessage {
                 event: NotifyEvent::ManualAction,
                 severity: NotifySeverity::Info,
-                title: "Free Magic Item Full! Dijual Otomatis".to_string(),
-                description: format!(
-                    "Item Free Magic Box bertanda Full! berhasil dijual otomatis (Sell={:.1}%, Okay={:.1}%).",
-                    sell_ratio * 100.0,
-                    ok_ratio * 100.0
+                title: xbemod_common::tr("notify.free_magic_sold_title").to_string(),
+                description: xbemod_common::tr_fmt(
+                    "notify.free_magic_sold_desc",
+                    &[
+                        ("sell_pct", &format!("{:.1}", sell_ratio * 100.0)),
+                        ("ok_pct", &format!("{:.1}", ok_ratio * 100.0)),
+                    ],
                 ),
                 fields: vec![
                     ("Full Detected".to_string(), full_hits.len().to_string(), true),

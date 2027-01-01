@@ -1364,20 +1364,14 @@ fn notify_daily_storage_full(bot: &mut Bot, screen: &Image, detail: &str, auto_s
     };
     let (title, description, cooldown_prefix) = if auto_sell_sold {
         (
-            "Daily / Season Reward Auto-Sold for Gems",
-            format!(
-                "{} — berhasil dijual otomatis jadi Gems karena 'Sell when Storage Full' aktif (cek pengaturan jika tidak sengaja aktif).",
-                detail
-            ),
+            xbemod_common::tr("notify.daily_sold_title"),
+            xbemod_common::tr_fmt("notify.daily_sold_desc", &[("detail", detail)]),
             "daily_bonus_sell",
         )
     } else {
         (
-            "Daily / Season Reward Storage Penuh",
-            format!(
-                "{} — dilewati aman (auto-sell nonaktif atau tombol Sell tidak tersedia). Klaim atau pakai item secara manual.",
-                detail
-            ),
+            xbemod_common::tr("notify.daily_full_title"),
+            xbemod_common::tr_fmt("notify.daily_full_desc", &[("detail", detail)]),
             "daily_bonus_full",
         )
     };
@@ -1914,18 +1908,20 @@ async fn execute_live_claim_passes(bot: &mut Bot, force_save_overlay: bool, pref
 
     let storage_full_count = storage_full_notes.len();
     if let Some(ref full_scr) = last_full_screen {
-        let summary = format!(
-            "{} slot storage penuh: {}",
-            storage_full_count,
-            storage_full_notes.join(" | ")
+        let cnt_str = storage_full_count.to_string();
+        let notes_str = storage_full_notes.join(" | ");
+        let summary = xbemod_common::tr_fmt(
+            "notify.daily_full_summary",
+            &[("count", &cnt_str), ("notes", &notes_str)],
         );
         notify_daily_storage_full(bot, full_scr, &summary, false);
     }
     if let Some(ref sold_scr) = last_sold_screen {
-        let summary = format!(
-            "{} reward terjual otomatis: {}",
-            sold_notes.len(),
-            sold_notes.join(" | ")
+        let cnt_str = sold_notes.len().to_string();
+        let notes_str = sold_notes.join(" | ");
+        let summary = xbemod_common::tr_fmt(
+            "notify.daily_sold_summary",
+            &[("count", &cnt_str), ("notes", &notes_str)],
         );
         notify_daily_storage_full(bot, sold_scr, &summary, true);
     }
