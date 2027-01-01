@@ -2,7 +2,7 @@
 
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
-## [Unreleased]
+## [0.6.1]
 - **Per-Account Enable/Disable Toggle & Nickname Tab Cycle (`crates/xbemod-common/src/config.rs`, `crates/xbemod-core/src/{bot,village/mod}.rs`, `crates/xbemod-gui/src/settings.rs`, `crates/xbemod-common/locales/{en,id,ru}.toml`)**:
   - Menambahkan `disabled_accounts: Vec<u32>` (`#[serde(default)]`) di `GeneralConfig` beserta helper `is_account_enabled`, `set_account_enabled`, `active_switch_accounts`, dan validasi `1..=16` tanpa duplikat.
   - `Bot::switch_accounts` kini hanya memutar akun yang aktif, sementara `Bot::total_registered_accounts` tetap menyimpan slot tertinggi terdaftar (termasuk yang nonaktif) untuk `resolve_splitter_index` pada `bottom_page` (terverifikasi live: skip `#2` `#1 -> #3` dan skip `#11` `#10 -> #1`).

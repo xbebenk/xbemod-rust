@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "dev-studio"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "eframe",
@@ -3263,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "ocr-symbol-converter"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "image",
@@ -5614,7 +5614,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "xbemod"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -5640,7 +5640,7 @@ dependencies = [
 
 [[package]]
 name = "xbemod-common"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -5650,7 +5650,7 @@ dependencies = [
 
 [[package]]
 name = "xbemod-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "image",
@@ -5668,7 +5668,7 @@ dependencies = [
 
 [[package]]
 name = "xbemod-emulator"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5682,7 +5682,7 @@ dependencies = [
 
 [[package]]
 name = "xbemod-gui"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "eframe",
@@ -5704,7 +5704,7 @@ dependencies = [
 
 [[package]]
 name = "xbemod-vision"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5758,7 +5758,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.6.0"
+version = "0.6.1"
 
 [[package]]
 name = "y4m"
