@@ -327,39 +327,61 @@ pub fn resolve_bluestacks_instance<'a>(
     None
 }
 
-fn detect_running_bluestacks_keys() -> HashSet<String> {
+fn parse_running_bluestacks_cmdline(stdout: &str) -> (bool, HashSet<String>) {
     let mut keys = HashSet::new();
+    let mut has_any_process = false;
+    for line in stdout.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        has_any_process = true;
+        if let Some(pos) = l.find("--instance") {
+            let after = l[pos + "--instance".len()..].trim_start();
+            let inst = after
+                .trim_start_matches('=')
+                .trim_start()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches('"');
+            if !inst.is_empty() {
+                keys.insert(inst.to_ascii_lowercase());
+                continue;
+            }
+        }
+        keys.insert("__single_default__".to_string());
+    }
+    (has_any_process, keys)
+}
+
+fn detect_running_bluestacks_keys() -> HashSet<String> {
     let out = hidden_std_cmd("powershell")
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Get-CimInstance Win32_Process -Filter \"Name='HD-Player.exe'\" | Select-Object -ExpandProperty CommandLine",
+            "Get-CimInstance Win32_Process -Filter \"Name='HD-Player.exe'\" | ForEach-Object { if ($_.CommandLine) { $_.CommandLine } else { '__NO_CMDLINE__' } }",
         ])
         .output();
-    if let Ok(o) = out {
-        if o.status.success() {
-            let txt = String::from_utf8_lossy(&o.stdout);
-            for line in txt.lines() {
-                let l = line.trim();
-                if l.is_empty() {
-                    continue;
+    let (has_any_process, mut keys) = match out {
+        Ok(o) if o.status.success() => {
+            parse_running_bluestacks_cmdline(&String::from_utf8_lossy(&o.stdout))
+        }
+        _ => (false, HashSet::new()),
+    };
+
+    // Fallback when HD-Player.exe is elevated (CommandLine hidden) or WMI/PowerShell returns empty.
+    if !has_any_process {
+        let tasklist_out = hidden_std_cmd("tasklist")
+            .args(["/fi", "imagename eq HD-Player.exe", "/fo", "csv", "/nh"])
+            .output();
+        if let Ok(o) = tasklist_out {
+            if o.status.success() {
+                let txt = String::from_utf8_lossy(&o.stdout);
+                if txt.to_ascii_lowercase().contains("hd-player.exe") {
+                    keys.insert("__single_default__".to_string());
                 }
-                if let Some(pos) = l.find("--instance") {
-                    let after = l[pos + "--instance".len()..].trim_start();
-                    let inst = after
-                        .trim_start_matches('=')
-                        .trim_start()
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .trim_matches('"');
-                    if !inst.is_empty() {
-                        keys.insert(inst.to_ascii_lowercase());
-                        continue;
-                    }
-                }
-                keys.insert("__single_default__".to_string());
             }
         }
     }
@@ -722,5 +744,19 @@ bst.instance.Pie64_2.status.adb_port="5575"
         assert_eq!(list[0].height, 760);
         assert_eq!(list[0].dpi, 160);
         assert_eq!(list[1].adb_port, 5575);
+    }
+
+    #[test]
+    fn parse_running_bluestacks_cmdline_handles_instance_and_null_cmdline() {
+        let (has_any, keys) = parse_running_bluestacks_cmdline(
+            "\"C:\\Program Files\\BlueStacks_nxt\\HD-Player.exe\" --instance Pie64_2\n__NO_CMDLINE__\n",
+        );
+        assert!(has_any);
+        assert!(keys.contains("pie64_2"));
+        assert!(keys.contains("__single_default__"));
+
+        let (empty, empty_keys) = parse_running_bluestacks_cmdline("\n   \n");
+        assert!(!empty);
+        assert!(empty_keys.is_empty());
     }
 }
