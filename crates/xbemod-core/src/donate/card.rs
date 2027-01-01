@@ -22,7 +22,7 @@ pub const KNOWN_DONATE_TROOPS: &[&str] = &[
 ];
 
 pub const KNOWN_DONATE_SPELLS: &[&str] = &[
-    "AngrySpell", "BatSpell", "CloneSpell", "EarthquakeSpell", "FreezeSpell", "HasteSpell",
+    "AngrySpell", "BatSpell", "CloneSpell", "EarthquakeSpell", "FreezeSpell", "HasteSpell", "HeroicSpell",
     "HealSpell", "IceBlockSpell", "InvisibilitySpell", "JumpSpell", "LightningSpell",
     "OverGrowthSpell", "PoisonSpell", "RageSpell", "RecallSpell", "ReviveSpell", "SkeletonSpell",
     "TotemSpell",
@@ -111,6 +111,7 @@ pub fn canonical_donate_stem(stem: &str) -> &str {
         "fspell" | "freezespell" => "FreezeSpell",
         "haspell" | "hastespell" => "HasteSpell",
         "hspell" | "healspell" => "HealSpell",
+        "herospell" | "heroicspell" => "HeroicSpell",
         "iceblockspell" => "IceBlockSpell",
         "ispell" | "invisibilityspell" => "InvisibilitySpell",
         "jspell" | "jumpspell" => "JumpSpell",

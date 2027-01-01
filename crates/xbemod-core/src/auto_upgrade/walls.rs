@@ -14,7 +14,8 @@
 //! 5. Ulangi hingga resource menyentuh `wall_min_*` atau tidak ada baris `Wall` lagi.
 
 use crate::auto_upgrade::actions::{
-    close_builder_menu, open_main_builder, refresh_village_report, switch_builder_tab,
+    close_builder_menu, is_goblin_builder_in_main, is_goblin_builder_in_menu,
+    is_second_goblin_hat, open_main_builder, refresh_village_report, switch_builder_tab,
 };
 use crate::auto_upgrade::assets::AutoUpgradeAssets;
 use crate::auto_upgrade::models::{ResourceType, UpgradeTab};
@@ -411,6 +412,22 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
         );
         return Ok(false);
     }
+    if report.free_builders <= 1 {
+        let main_screen =
+            grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if let Some(conf) = is_goblin_builder_in_main(
+            &main_screen,
+            &bot.auto_upgrade_assets,
+            &bot.auto_upgrade_roi,
+        ) {
+            tracing::info!(
+                "Wall Upgrade: skip (Goblin Builder active on MainScreen conf={:.2} with free_builders={})",
+                conf,
+                report.free_builders
+            );
+            return Ok(false);
+        }
+    }
 
     let (mut gold, mut elixir) = (report.gold, report.elixir);
     let has_dark_hint = Some(report.dark > 0 || cfg.town_hall_level >= 7);
@@ -469,6 +486,35 @@ pub async fn run_wall_upgrade(bot: &mut Bot) -> Result<bool> {
         )
         .await;
         return Ok(false);
+    }
+
+    if report.free_builders <= 1 {
+        let menu_screen =
+            grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        let menu_hit = is_goblin_builder_in_menu(
+            &menu_screen,
+            &bot.auto_upgrade_assets,
+            &bot.auto_upgrade_roi,
+        );
+        let hat_hit = menu_hit.is_none()
+            && is_second_goblin_hat(&menu_screen, &bot.auto_upgrade_roi).await;
+        if menu_hit.is_some() || hat_hit {
+            tracing::info!(
+                "Wall Upgrade: skip (Goblin Builder detected in BuilderMenu menu={:?} hat={} with free_builders={})",
+                menu_hit,
+                hat_hit,
+                report.free_builders
+            );
+            let _ = close_builder_menu(
+                &*bot.emulator,
+                &mut *bot.capture,
+                &bot.screenshot_path,
+                &bot.auto_upgrade_roi,
+                &bot.screen_cfg,
+            )
+            .await;
+            return Ok(false);
+        }
     }
 
     refresh_drawer_gold_elix(bot, has_dark_hint, &mut gold, &mut elixir).await;

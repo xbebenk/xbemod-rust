@@ -2251,20 +2251,13 @@ impl ConfigApp {
                 );
                 ui.add_space(8.0);
                 ui.separator();
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(xbemod_common::tr("settings.donate.interval"))
-                            .color(TEXT_SECONDARY),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut s.config.donate.request_interval_secs)
-                            .range(30..=3600)
-                            .suffix(" s"),
-                    );
-                });
                 ui.add_space(4.0);
-                ui.add_enabled_ui(false, |ui| {
+                ui.add_enabled_ui(s.config.donate.request_enabled, |ui| {
+                    use xbemod_core::donate::request::{
+                        all_requestable_units, format_request_spec_entry, parse_request_spec_entry,
+                        UnitCategory,
+                    };
+
                     ui.add(
                         egui::Label::new(
                             RichText::new(xbemod_common::tr("settings.donate.req_note"))
@@ -2274,14 +2267,383 @@ impl ConfigApp {
                         .wrap(),
                     );
                     ui.add_space(6.0);
-                    widgets::string_list_editor(
+
+                    let all_units = all_requestable_units();
+                    let mut troop_entries: Vec<(String, Option<u32>, u32)> = Vec::new();
+                    let mut spell_entries: Vec<(String, Option<u32>, u32)> = Vec::new();
+                    let mut siege_entries: Vec<(String, Option<u32>, u32)> = Vec::new();
+                    let mut unknown_entries: Vec<String> = Vec::new();
+
+                    for raw in &s.config.donate.request_troops {
+                        let t = raw.trim();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if let Some(spec) = parse_request_spec_entry(t) {
+                            let item = (spec.name, spec.count, spec.housing_space);
+                            match spec.category {
+                                UnitCategory::Troop => troop_entries.push(item),
+                                UnitCategory::Spell => spell_entries.push(item),
+                                UnitCategory::Siege => siege_entries.push(item),
+                            }
+                        } else {
+                            unknown_entries.push(t.to_string());
+                        }
+                    }
+
+                    let mut changed = false;
+
+                    let render_cat = |ui: &mut egui::Ui,
+                                      cat: UnitCategory,
+                                      title_key: &'static str,
+                                      cat_id: &str,
+                                      default_unit: &str,
+                                      entries: &mut Vec<(String, Option<u32>, u32)>,
+                                      drafts: &mut std::collections::HashMap<String, String>|
+                     -> bool {
+                        let mut dirty = false;
+                        let fixed_sp: u32 = entries
+                            .iter()
+                            .filter_map(|(_, cnt, sp)| cnt.map(|n| n * sp))
+                            .sum();
+                        let has_auto = entries.iter().any(|(_, cnt, _)| cnt.is_none());
+                        let space_badge = if has_auto {
+                            format!("{fixed_sp}+auto sp")
+                        } else {
+                            format!("{fixed_sp} sp")
+                        };
+
+                        egui::Frame::group(ui.style())
+                            .inner_margin(egui::Margin::same(8.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(xbemod_common::tr(title_key))
+                                            .strong()
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(space_badge)
+                                                    .small()
+                                                    .monospace()
+                                                    .color(TEXT_MUTED),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.add_space(4.0);
+
+                                let mut move_up: Option<usize> = None;
+                                let mut move_down: Option<usize> = None;
+                                let mut remove_idx: Option<usize> = None;
+
+                                if entries.is_empty() {
+                                    ui.label(
+                                        RichText::new(xbemod_common::tr("common.no_items"))
+                                            .small()
+                                            .italics()
+                                            .color(TEXT_MUTED),
+                                    );
+                                } else {
+                                    let len = entries.len();
+                                    for (i, (name, count, sp)) in entries.iter_mut().enumerate() {
+                                        ui.push_id((cat_id, "row", i), |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!("#{:<2}", i + 1))
+                                                        .monospace()
+                                                        .size(11.5)
+                                                        .color(TEXT_MUTED),
+                                                );
+                                                ui.label(RichText::new(name.as_str()).color(TEXT_PRIMARY));
+                                                let mut qty = count.unwrap_or(0).min(55);
+                                                if ui
+                                                    .add(egui::DragValue::new(&mut qty).range(0..=55))
+                                                    .changed()
+                                                {
+                                                    *count = if qty == 0 { None } else { Some(qty) };
+                                                    dirty = true;
+                                                }
+                                                let badge = match *count {
+                                                    Some(n) => format!("{}sp", n * *sp),
+                                                    None => "auto".to_string(),
+                                                };
+                                                ui.label(
+                                                    RichText::new(badge)
+                                                        .small()
+                                                        .monospace()
+                                                        .color(TEXT_MUTED),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        if ui
+                                                            .button(
+                                                                RichText::new(icons::TRASH).color(DANGER),
+                                                            )
+                                                            .on_hover_text(xbemod_common::tr("common.remove"))
+                                                            .clicked()
+                                                        {
+                                                            remove_idx = Some(i);
+                                                        }
+                                                        if ui
+                                                            .add_enabled(
+                                                                i + 1 < len,
+                                                                egui::Button::new(icons::ARROW_DOWN),
+                                                            )
+                                                            .on_hover_text(xbemod_common::tr("common.move_down"))
+                                                            .clicked()
+                                                        {
+                                                            move_down = Some(i);
+                                                        }
+                                                        if ui
+                                                            .add_enabled(
+                                                                i > 0,
+                                                                egui::Button::new(icons::ARROW_UP),
+                                                            )
+                                                            .on_hover_text(xbemod_common::tr("common.move_up"))
+                                                            .clicked()
+                                                        {
+                                                            move_up = Some(i);
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    }
+                                }
+
+                                if let Some(i) = move_up {
+                                    entries.swap(i, i - 1);
+                                    dirty = true;
+                                } else if let Some(i) = move_down {
+                                    entries.swap(i, i + 1);
+                                    dirty = true;
+                                } else if let Some(i) = remove_idx {
+                                    entries.remove(i);
+                                    dirty = true;
+                                }
+
+                                ui.add_space(4.0);
+                                let filter_key = format!("{cat_id}_filter");
+                                let open_key = format!("{cat_id}_open");
+                                let sel_key = format!("{cat_id}_sel");
+                                let qty_key = format!("{cat_id}_qty");
+
+                                let mut filter_txt = drafts.get(&filter_key).cloned().unwrap_or_default();
+                                let mut is_open = drafts
+                                    .get(&open_key)
+                                    .map(|v| v == "1")
+                                    .unwrap_or(false);
+                                let mut sel_unit = drafts
+                                    .get(&sel_key)
+                                    .cloned()
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| default_unit.to_string());
+                                let mut add_qty: u32 = drafts
+                                    .get(&qty_key)
+                                    .and_then(|v| v.parse::<u32>().ok())
+                                    .unwrap_or(1)
+                                    .min(55);
+
+                                let q = filter_txt.trim().to_ascii_lowercase();
+                                let mut cat_units: Vec<(&'static str, u32)> = all_units
+                                    .iter()
+                                    .filter(|(_, c, _)| *c == cat)
+                                    .map(|&(n, _, sp)| (n, sp))
+                                    .collect();
+
+                                if !q.is_empty() {
+                                    let mut starts: Vec<(&'static str, u32)> = Vec::new();
+                                    let mut contains: Vec<(&'static str, u32)> = Vec::new();
+                                    for (n, sp) in cat_units {
+                                        let low = n.to_ascii_lowercase();
+                                        if low.starts_with(&q) {
+                                            starts.push((n, sp));
+                                        } else if low.contains(&q) {
+                                            contains.push((n, sp));
+                                        }
+                                    }
+                                    starts.extend(contains);
+                                    cat_units = starts;
+                                    if let Some(&(first_name, _)) = cat_units.first() {
+                                        sel_unit = first_name.to_string();
+                                    }
+                                }
+
+                                ui.push_id((cat_id, "picker"), |ui| {
+                                    ui.horizontal(|ui| {
+                                        let search_resp = ui.add(
+                                            egui::TextEdit::singleline(&mut filter_txt)
+                                                .desired_width(140.0)
+                                                .hint_text(xbemod_common::tr(
+                                                    "settings.donate.req_search_hint",
+                                                )),
+                                        );
+                                        if search_resp.gained_focus() || search_resp.changed() {
+                                            is_open = true;
+                                        }
+                                        let toggle_lbl = if is_open { "▲" } else { "▼" };
+                                        if ui.button(toggle_lbl).clicked() {
+                                            is_open = !is_open;
+                                        }
+                                        ui.label(
+                                            RichText::new(&sel_unit)
+                                                .small()
+                                                .strong()
+                                                .color(TEXT_SECONDARY),
+                                        );
+                                        ui.add(egui::DragValue::new(&mut add_qty).range(0..=55));
+                                        let enter_add = search_resp.lost_focus()
+                                            && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+                                        if (ui
+                                            .button(format!(
+                                                "{}  {}",
+                                                icons::PLUS,
+                                                xbemod_common::tr("common.add")
+                                            ))
+                                            .clicked()
+                                            || enter_add)
+                                            && !cat_units.is_empty()
+                                        {
+                                            let sp = cat_units
+                                                .iter()
+                                                .find(|&&(n, _)| n.eq_ignore_ascii_case(&sel_unit))
+                                                .map(|&(_, sp)| sp)
+                                                .unwrap_or(1);
+                                            let cnt_opt =
+                                                if add_qty == 0 { None } else { Some(add_qty) };
+                                            entries.push((sel_unit.clone(), cnt_opt, sp));
+                                            filter_txt.clear();
+                                            is_open = false;
+                                            dirty = true;
+                                        }
+                                    });
+
+                                    if is_open {
+                                        ui.add_space(3.0);
+                                        egui::Frame::none()
+                                            .fill(ui.visuals().extreme_bg_color)
+                                            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                                            .inner_margin(egui::Margin::same(4.0))
+                                            .show(ui, |ui| {
+                                                if cat_units.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(xbemod_common::tr("common.no_items"))
+                                                            .small()
+                                                            .color(TEXT_MUTED),
+                                                    );
+                                                } else {
+                                                    egui::ScrollArea::vertical()
+                                                        .id_source((cat_id, "scroll"))
+                                                        .max_height(130.0)
+                                                        .auto_shrink([false, true])
+                                                        .show(ui, |ui| {
+                                                            for &(u_name, u_sp) in &cat_units {
+                                                                let selected = sel_unit
+                                                                    .eq_ignore_ascii_case(u_name);
+                                                                let lbl = format!("{u_name} ({u_sp} sp)");
+                                                                if ui
+                                                                    .selectable_label(selected, lbl)
+                                                                    .clicked()
+                                                                {
+                                                                    sel_unit = u_name.to_string();
+                                                                    filter_txt.clear();
+                                                                    is_open = false;
+                                                                }
+                                                            }
+                                                        });
+                                                }
+                                            });
+                                    }
+                                });
+
+                                drafts.insert(filter_key, filter_txt);
+                                drafts.insert(
+                                    open_key,
+                                    if is_open { "1".to_string() } else { "0".to_string() },
+                                );
+                                drafts.insert(sel_key, sel_unit);
+                                drafts.insert(qty_key, add_qty.to_string());
+                            });
+                        dirty
+                    };
+
+                    if render_cat(
                         ui,
-                        "donate_request",
-                        &mut s.config.donate.request_troops,
+                        UnitCategory::Troop,
+                        "settings.donate.req_cat_troops",
+                        "req_cat_troop",
+                        "Balloon",
+                        &mut troop_entries,
                         &mut s.list_drafts,
-                        xbemod_common::tr("settings.donate.troop_hint"),
-                        &["Balloon", "Dragon", "ElectroDragon", "Yeti"],
-                    );
+                    ) {
+                        changed = true;
+                    }
+                    ui.add_space(6.0);
+                    if render_cat(
+                        ui,
+                        UnitCategory::Spell,
+                        "settings.donate.req_cat_spells",
+                        "req_cat_spell",
+                        "RageSpell",
+                        &mut spell_entries,
+                        &mut s.list_drafts,
+                    ) {
+                        changed = true;
+                    }
+                    ui.add_space(6.0);
+                    if render_cat(
+                        ui,
+                        UnitCategory::Siege,
+                        "settings.donate.req_cat_siege",
+                        "req_cat_siege",
+                        "WallWrecker",
+                        &mut siege_entries,
+                        &mut s.list_drafts,
+                    ) {
+                        changed = true;
+                    }
+
+                    if !unknown_entries.is_empty() {
+                        ui.add_space(4.0);
+                        let mut drop_unk: Option<usize> = None;
+                        for (idx, unk) in unknown_entries.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}: {unk}",
+                                        xbemod_common::tr("settings.donate.req_invalid")
+                                    ))
+                                    .small()
+                                    .color(DANGER),
+                                );
+                                if ui.button(RichText::new(icons::TRASH).color(DANGER)).clicked() {
+                                    drop_unk = Some(idx);
+                                }
+                            });
+                        }
+                        if let Some(idx) = drop_unk {
+                            unknown_entries.remove(idx);
+                            changed = true;
+                        }
+                    }
+
+                    if changed {
+                        let mut rebuilt = Vec::new();
+                        for (n, cnt, _) in troop_entries
+                            .iter()
+                            .chain(spell_entries.iter())
+                            .chain(siege_entries.iter())
+                        {
+                            rebuilt.push(format_request_spec_entry(n, *cnt));
+                        }
+                        rebuilt.extend(unknown_entries);
+                        s.config.donate.request_troops = rebuilt;
+                    }
                 });
             },
         );

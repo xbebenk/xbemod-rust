@@ -18,6 +18,7 @@ pub struct AutoUpgradeAssets {
     // Optional badges / buttons / dialogs
     pub gear_badge: Option<Template>,
     pub new_badges: Vec<Template>,
+    pub goblin_builders: Vec<Template>,
     pub upgrade_button: Option<Template>,
     pub confirm_button: Option<Template>,
     pub cancel_button: Option<Template>,
@@ -119,6 +120,33 @@ impl AutoUpgradeAssets {
         if assets.new_badges.is_empty() {
             if let Some(t) = load_one("menu/new_badge.png") {
                 assets.new_badges.push(t);
+            }
+        }
+        if let Ok(entries) = xbemod_vision::assets::list_files(&menu_dir) {
+            let mut goblin_paths: Vec<PathBuf> = entries
+                .into_iter()
+                .filter(|p| {
+                    let is_png = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("png"))
+                        .unwrap_or(false);
+                    let is_goblin = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase().starts_with("goblin_builder"))
+                        .unwrap_or(false);
+                    is_png && is_goblin
+                })
+                .collect();
+            goblin_paths.sort();
+            for path in goblin_paths {
+                match Template::load(&path) {
+                    Ok(t) => assets.goblin_builders.push(t),
+                    Err(e) => {
+                        tracing::warn!("auto_upgrade: failed to load {}: {}", path.display(), e);
+                    }
+                }
             }
         }
         assets.upgrade_button = load_one("menu/upgrade_button.png");

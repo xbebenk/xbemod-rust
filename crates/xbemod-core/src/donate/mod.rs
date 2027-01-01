@@ -8,6 +8,7 @@
 //!   troop/siege/spell templates until full (anchor disappears) or re-taps the Donate button to close.
 
 pub mod card;
+pub mod request;
 pub mod roi;
 
 use self::roi::DonateRoiConfig;
@@ -294,16 +295,39 @@ pub async fn try_submit_cc_request_in_region(
         if let Some(send_match) = m.find_best_region(&s, &send_tmpl, roi.send_request_btn_rect) {
             let (sx, sy) = send_match.center();
             tracing::info!(
-                "request ({}): Send button detected at ({}, {}) conf={:.2} -> clicking rect {:?}",
+                "request ({}): Send button detected at ({}, {}) conf={:.2} -> running specific request flow",
                 source_label,
                 sx,
                 sy,
-                send_match.confidence,
-                roi.send_request_click_rect
+                send_match.confidence
             );
-            tap_rect_center(&*bot.emulator, roi.send_request_click_rect).await?;
-            crate::control::sleep_control(Duration::from_millis(600)).await?;
-            return Ok(true);
+            match request::execute_specific_cc_request(bot, false, true).await {
+                Ok(request::RequestExecutionOutcome::LegacyDirectSend)
+                | Ok(request::RequestExecutionOutcome::AlreadyMatched) => {
+                    return Ok(true);
+                }
+                Ok(request::RequestExecutionOutcome::EditedAndSent {
+                    filler_added,
+                    missing_units,
+                    ..
+                }) => {
+                    tracing::info!(
+                        "request ({}): edited & sent (filler={:?}, missing={:?})",
+                        source_label,
+                        filler_added,
+                        missing_units
+                    );
+                    return Ok(true);
+                }
+                Ok(other) => {
+                    tracing::warn!("request ({}): unexpected outcome {:?}", source_label, other);
+                    return Ok(false);
+                }
+                Err(e) => {
+                    tracing::warn!("request ({}): specific request flow failed ({:#})", source_label, e);
+                    return Ok(false);
+                }
+            }
         }
     }
 
@@ -325,11 +349,7 @@ pub async fn try_request_cc_in_army_overview(bot: &mut Bot) -> Result<bool> {
     }
 
     let bounds = bot.attack_roi.army_overview_request_btn_search_rect;
-    let sent = try_submit_cc_request_in_region(bot, bounds, "ArmyOverview").await?;
-    if sent {
-        bot.last_request = Some(Instant::now());
-    }
-    Ok(sent)
+    try_submit_cc_request_in_region(bot, bounds, "ArmyOverview").await
 }
 
 /// Open chat, try requesting CC, then close chat.
@@ -1040,30 +1060,22 @@ async fn maybe_run_chat_routine_inner(
     bot: &mut Bot,
     donate_cfg: &xbemod_common::config::DonateConfig,
 ) -> Result<()> {
-    let request_due = donate_cfg.request_enabled
-        && bot
-            .last_request
-            .map(|t| t.elapsed() >= Duration::from_secs(donate_cfg.request_interval_secs))
-            .unwrap_or(true);
+    if !donate_cfg.donate_enabled {
+        return Ok(());
+    }
 
-    let main_screen_opt = if donate_cfg.donate_enabled {
-        Some(grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?)
-    } else {
-        None
-    };
-
-    let main_kind = main_screen_opt.as_ref().and_then(|s| {
+    let main_screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let main_kind = {
         let analyzer = ColorAnalyzer::new();
-        crate::screen::check_main_screen(&analyzer, s, &bot.screen_cfg)
-    });
-    if donate_cfg.donate_enabled && main_kind.is_none() {
+        crate::screen::check_main_screen(&analyzer, &main_screen, &bot.screen_cfg)
+    };
+    if main_kind.is_none() {
         tracing::debug!("donate: skip badge check (screen is not MainScreen Normal/BuilderBase)");
         return Ok(());
     }
 
-    let mut donate_allowed = donate_cfg.donate_enabled;
-    if donate_allowed && donate_cfg.min_elixir_to_donate > 0 {
-        if let Some(el) = resolve_elixir_for_donate(bot, main_screen_opt.as_ref()) {
+    if donate_cfg.min_elixir_to_donate > 0 {
+        if let Some(el) = resolve_elixir_for_donate(bot, Some(&main_screen)) {
             if el < donate_cfg.min_elixir_to_donate {
                 tracing::info!(
                     "donate: skipping donate because Elixir ({}) < min_elixir_to_donate ({}) [kind={:?}]",
@@ -1071,71 +1083,43 @@ async fn maybe_run_chat_routine_inner(
                     donate_cfg.min_elixir_to_donate,
                     main_kind
                 );
-                donate_allowed = false;
+                return Ok(());
             }
         }
     }
 
-    let badge_state = if donate_allowed {
-        main_screen_opt
-            .as_ref()
-            .and_then(|s| check_chat_badge(s, &bot.screen_cfg))
-    } else {
-        None
-    };
+    let badge_state = check_chat_badge(&main_screen, &bot.screen_cfg);
+    if badge_state != Some(true) {
+        return Ok(());
+    }
+
     let badge_cooldown = bot
         .last_donate_empty
         .map(|t| t.elapsed() < Duration::from_secs(60))
         .unwrap_or(false);
-    let raw_badge = badge_state == Some(true);
-    if raw_badge && badge_cooldown && !request_due {
+    if badge_cooldown {
         tracing::debug!(
             "donate: red badge active on {:?} but 60s empty-donate cooldown active, skip",
             main_kind
         );
         return Ok(());
     }
-    let has_badge = raw_badge && !badge_cooldown;
-    if has_badge {
-        tracing::info!(
-            "donate: new chat red badge detected on {:?} -> prioritizing donatecc",
-            main_kind
-        );
-    }
 
-    if !has_badge && !request_due {
-        return Ok(());
-    }
+    tracing::info!(
+        "donate: new chat red badge detected on {:?} -> prioritizing donatecc",
+        main_kind
+    );
 
     if !open_clan_chat(bot).await? {
         return Ok(());
     }
 
-    if has_badge {
-        // Badge merah terdeteksi -> Donate dulu, lalu sekalian coba Request selagi chat terbuka.
-        let served = run_donate_cc_in_open_chat(bot).await?;
-        bot.last_donate = Some(Instant::now());
-        bot.last_donate_empty = if served == 0 { Some(Instant::now()) } else { None };
-        if donate_cfg.request_enabled {
-            let sent = run_request_cc_in_open_chat(bot).await?;
-            if sent {
-                bot.last_request = Some(Instant::now());
-            } else {
-                tracing::debug!("donate: piggyback request CC not sent (cooldown/full/miss) -> keeping last_request timer");
-            }
-        }
-    } else if request_due {
-        // Sekali buka chat untuk Request -> sekalian kejar Donate jika enabled & Elixir cukup.
-        let sent = run_request_cc_in_open_chat(bot).await?;
-        bot.last_request = Some(Instant::now());
-        if !sent {
-            tracing::debug!("donate: scheduled request CC not sent (cooldown/full/miss) -> reset interval to avoid chat spam");
-        }
-        if donate_allowed {
-            let served = run_donate_cc_in_open_chat(bot).await?;
-            bot.last_donate = Some(Instant::now());
-            bot.last_donate_empty = if served == 0 { Some(Instant::now()) } else { None };
-        }
+    // Badge merah terdeteksi -> Donate dulu, lalu sekalian coba Request tanpa interval selagi chat terbuka.
+    let served = run_donate_cc_in_open_chat(bot).await?;
+    bot.last_donate = Some(Instant::now());
+    bot.last_donate_empty = if served == 0 { Some(Instant::now()) } else { None };
+    if donate_cfg.request_enabled {
+        let _ = run_request_cc_in_open_chat(bot).await?;
     }
 
     close_clan_chat(bot).await?;

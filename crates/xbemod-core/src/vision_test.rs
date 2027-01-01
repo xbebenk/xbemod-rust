@@ -799,6 +799,222 @@ pub async fn test_request_button(
 }
 /// Vision Tester: inspect `donate_btn.png` inside `donate_btn_search_rect`,
 /// saving raw + debug overlay to `Logs/donate_crops/donate_btn_overlay.png`.
+/// Vision Tester: inspect `Request Reinforcements` & `Edit Request` (CC capacities OCR,
+/// active/locked slots, edit/remove/confirm buttons, 2x8 picker grid, and target plan vs config),
+/// saving raw, crops, and `Logs/donate_crops/request_inspect_overlay.png`.
+pub async fn test_request_cc(bot: &mut crate::Bot) -> Result<String> {
+    if !bot.screenshot_path.as_os_str().is_empty() {
+        bot.emulator.take_screenshot(&bot.screenshot_path).await?;
+    }
+    let screen = bot.capture.capture(None).await?;
+    let dbg_dir = xbemod_common::logs_path("donate_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = screen.save(dbg_dir.join("request_inspect_raw.png"));
+
+    let mut overlay = screen.clone();
+    let roi = &bot.donate_roi;
+    let min_conf = bot.config.advanced.template_confidence;
+    let tset = crate::donate::request::RequestTemplateSet::load();
+    let (ocr, font_name, font_ready) = crate::donate::request::load_request_ocr_font();
+    let mode = crate::donate::request::detect_request_popup_mode(&screen, roi, &tset, min_conf);
+
+    let mode_to_scan = mode.unwrap_or(crate::donate::request::RequestPopupMode::Main);
+    let (caps, raw_caps) = crate::donate::request::read_cc_capacities(
+        &screen,
+        mode_to_scan,
+        roi,
+        if font_ready { Some((&ocr, font_name)) } else { None },
+        Some(&dbg_dir),
+    );
+
+    let (slots, slot_details) = crate::donate::request::inspect_request_slots(
+        &screen,
+        mode_to_scan,
+        roi,
+        &tset,
+        if font_ready { Some((&ocr, font_name)) } else { None },
+        min_conf,
+        Some(&dbg_dir),
+    );
+
+    for r in match mode_to_scan {
+        crate::donate::request::RequestPopupMode::Main => [
+            roi.req_win_troop_cap_rect,
+            roi.req_win_spell_cap_rect,
+            roi.req_win_siege_cap_rect,
+        ],
+        crate::donate::request::RequestPopupMode::Edit => [
+            roi.edit_troop_cap_rect,
+            roi.edit_spell_cap_rect,
+            roi.edit_siege_cap_rect,
+        ],
+    } {
+        crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, (0, 220, 255, 255), 1);
+    }
+
+    for sd in &slot_details {
+        let color = if !sd.occupied {
+            (130, 130, 130, 255)
+        } else if sd.remove_btn_center.is_some() {
+            (0, 255, 100, 255)
+        } else {
+            (255, 200, 0, 255)
+        };
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            sd.slot_rect.0,
+            sd.slot_rect.1,
+            sd.slot_rect.2,
+            sd.slot_rect.3,
+            color,
+            2,
+        );
+        crate::helpers::pixels::draw_rect(
+            &mut overlay,
+            sd.qty_rect.0,
+            sd.qty_rect.1,
+            sd.qty_rect.2,
+            sd.qty_rect.3,
+            (255, 140, 0, 255),
+            1,
+        );
+        if let Some((rx, ry)) = sd.remove_btn_center {
+            crate::helpers::pixels::draw_rect(&mut overlay, rx - 6, ry - 4, 12, 8, (255, 60, 60, 255), 2);
+        }
+    }
+
+    let mut picker_summary = String::new();
+    if mode_to_scan == crate::donate::request::RequestPopupMode::Edit {
+        let cells = crate::donate::request::inspect_edit_picker_grid(&screen, roi, &tset, Some(&dbg_dir));
+        let mut cell_desc = Vec::new();
+        for c in &cells {
+            if !c.occupied {
+                crate::helpers::pixels::draw_rect(
+                    &mut overlay,
+                    c.cell_rect.0,
+                    c.cell_rect.1,
+                    c.cell_rect.2,
+                    c.cell_rect.3,
+                    (100, 100, 100, 255),
+                    1,
+                );
+                continue;
+            }
+            let color = if c.active { (0, 255, 100, 255) } else { (255, 200, 0, 255) };
+            crate::helpers::pixels::draw_rect(
+                &mut overlay,
+                c.cell_rect.0,
+                c.cell_rect.1,
+                c.cell_rect.2,
+                c.cell_rect.3,
+                color,
+                2,
+            );
+            let u = c
+                .best_unit
+                .as_ref()
+                .map(|(n, _, cf, sc)| format!("{n}({cf:.2}@{sc:.2})"))
+                .unwrap_or_else(|| "?".to_string());
+            cell_desc.push(format!(
+                "r{}c{}:{}[{}]",
+                c.row,
+                c.col,
+                u,
+                if c.active { "ON" } else { "OFF" }
+            ));
+        }
+        picker_summary = format!(" | picker({})=[{}]", cell_desc.len(), cell_desc.join(", "));
+    }
+
+    let edit_btn_res = inspect_button_in_rect(
+        &screen,
+        &mut overlay,
+        "edit_btn",
+        Path::new("assets/templates/donate/buttons/edit_request_btn.png"),
+        roi.req_win_edit_btn_rect,
+        (0, 200, 255, 255),
+        false,
+        min_conf,
+    );
+    let confirm_btn_res = inspect_button_in_rect(
+        &screen,
+        &mut overlay,
+        "confirm_btn",
+        Path::new("assets/templates/donate/buttons/confirm_request_btn.png"),
+        roi.edit_confirm_btn_rect,
+        (80, 255, 120, 255),
+        false,
+        min_conf,
+    );
+
+    let (specs, invalid_specs) =
+        crate::donate::request::parse_request_troops(&bot.config.donate.request_troops);
+    let plan = crate::donate::request::build_target_request_plan(
+        &specs,
+        &caps,
+        &bot.config.attack.preferred_siege,
+        &slots,
+    );
+    let matches_cfg = crate::donate::request::is_current_request_matching(&slots, &caps, &plan);
+
+    let fmt_cap = |c: Option<crate::donate::card::CapacityProgress>, raw: &str| match c {
+        Some(p) => format!("{}/{}", p.current, p.max),
+        None => format!("?(raw={:?})", raw),
+    };
+    let slot_desc: Vec<String> = slot_details
+        .iter()
+        .filter(|s| s.occupied)
+        .map(|s| {
+            let u = s
+                .best_unit
+                .as_ref()
+                .map(|(n, _, cf, sc)| format!("{n}({cf:.2}@{sc:.2})"))
+                .unwrap_or_else(|| "?".to_string());
+            let q = s
+                .parsed_qty
+                .map(|v| format!("{v}x"))
+                .unwrap_or_else(|| format!("?x(raw={:?})", s.raw_qty));
+            let rm = if mode_to_scan == crate::donate::request::RequestPopupMode::Main {
+                if s.mean_chroma >= 12.0 {
+                    "active".to_string()
+                } else {
+                    "gray".to_string()
+                }
+            } else {
+                s.remove_btn_conf
+                    .map(|c| format!("rm={c:.2}"))
+                    .unwrap_or_else(|| "locked".to_string())
+            };
+            format!("#{} {} {} [{}]", s.slot_idx, u, q, rm)
+        })
+        .collect();
+
+    let _ = overlay.save(dbg_dir.join("request_inspect_overlay.png"));
+    Ok(format!(
+        "Mode={:?} | font={}({}) | T:{} S:{} G:{} | {} | {} | slots=[{}]{} | match_cfg={} filler={:?} invalid_cfg={:?} | saved Logs/donate_crops/request_inspect_overlay.png",
+        mode,
+        font_name,
+        if font_ready { "READY" } else { "EMPTY" },
+        fmt_cap(caps.troops, &raw_caps[0]),
+        fmt_cap(caps.spells, &raw_caps[1]),
+        fmt_cap(caps.siege, &raw_caps[2]),
+        edit_btn_res,
+        confirm_btn_res,
+        slot_desc.join(" ; "),
+        picker_summary,
+        matches_cfg,
+        plan.filler_added,
+        invalid_specs
+    ))
+}
+
+/// Vision Tester: run the full specific CC request reconciliation flow on an open
+/// `Request Reinforcements` / `Edit Request` window (`dry_run = true` inspects & plans only).
+pub async fn test_request_cc_execute(bot: &mut crate::Bot, dry_run: bool) -> Result<String> {
+    let outcome = crate::donate::request::execute_specific_cc_request(bot, dry_run, true).await?;
+    Ok(format!("RequestFlow(dry={}): {:?}", dry_run, outcome))
+}
+
 pub async fn test_donate_button(
     emulator: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,
@@ -1364,10 +1580,98 @@ pub async fn inspect_upgrade_drawer_tab(bot: &mut crate::Bot) -> Result<String> 
         format!("{} corner anchors (Buildings) | new_badges={:?} (loaded={})", anchors.len(), new_hits_desc, bot.auto_upgrade_assets.new_badges.len())
     };
 
+    let gb_main = crate::auto_upgrade::actions::is_goblin_builder_in_main(&screen, &bot.auto_upgrade_assets, roi);
+    let gb_menu = crate::auto_upgrade::actions::is_goblin_builder_in_menu(&screen, &bot.auto_upgrade_assets, roi);
+    let gl_main = crate::auto_upgrade::actions::is_goblin_lab_in_main(&screen, &bot.auto_upgrade_assets, roi);
+    let gl_menu = crate::auto_upgrade::actions::is_goblin_lab_in_menu(&screen, &bot.auto_upgrade_assets, roi);
+    for (r, hit) in [
+        (roi.goblin_builder_main_roi, gb_main),
+        (roi.goblin_builder_menu_roi, gb_menu),
+        (roi.goblin_lab_main_roi, gl_main),
+        (roi.goblin_lab_menu_roi, gl_menu),
+    ] {
+        let color = if hit.is_some() { (255, 60, 60, 255) } else { (180, 255, 80, 255) };
+        crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, color, 2);
+    }
+    let fmt_g = |o: Option<f32>| o.map(|c| format!("{c:.2}")).unwrap_or_else(|| "NONE".to_string());
+    let goblin_desc = format!(
+        "Goblin(tmpl={} b_main={} b_menu={} l_main={} l_menu={})",
+        bot.auto_upgrade_assets.goblin_builders.len(),
+        fmt_g(gb_main),
+        fmt_g(gb_menu),
+        fmt_g(gl_main),
+        fmt_g(gl_menu)
+    );
+
     let _ = overlay.save(dbg_dir.join("drawer_overlay.png"));
     Ok(format!(
-        "Tab={:?} | BusyTopBar={} | {} | {} | saved Logs/upgrade_crops/drawer_overlay.png",
-        tab, busy, hud_desc, rows_desc
+        "Tab={:?} | BusyTopBar={} | {} | {} | {} | saved Logs/upgrade_crops/drawer_overlay.png",
+        tab, busy, goblin_desc, hud_desc, rows_desc
+    ))
+}
+
+/// Vision Tester: run `run_village_report` (`ocr_debug = true`) on MainScreen and
+/// inspect MainScreen Goblin Builder / Goblin Lab templates (`Logs/village_crops/goblin_main_overlay.png`).
+pub async fn test_village_report(bot: &mut crate::Bot) -> Result<String> {
+    let rep = {
+        let ocr = bot.auto_upgrade_ocr.borrow();
+        crate::village::report::run_village_report(
+            &*bot.emulator,
+            &mut *bot.capture,
+            &bot.screenshot_path,
+            &ocr,
+            &crate::village::report::VillageConfig::default(),
+            &bot.screen_cfg,
+            None,
+            true,
+        )
+        .await?
+    };
+
+    let dir = Path::new("assets").join("templates").join("auto_upgrade");
+    bot.auto_upgrade_assets = crate::auto_upgrade::assets::AutoUpgradeAssets::load(&dir);
+    let screen = bot.capture.capture(None).await?;
+    let roi = &bot.auto_upgrade_roi;
+    let gb_main = crate::auto_upgrade::actions::is_goblin_builder_in_main(
+        &screen,
+        &bot.auto_upgrade_assets,
+        roi,
+    );
+    let gl_main = crate::auto_upgrade::actions::is_goblin_lab_in_main(
+        &screen,
+        &bot.auto_upgrade_assets,
+        roi,
+    );
+
+    let mut overlay = screen.clone();
+    for (r, hit) in [
+        (roi.goblin_builder_main_roi, gb_main),
+        (roi.goblin_lab_main_roi, gl_main),
+    ] {
+        let color = if hit.is_some() {
+            (255, 60, 60, 255)
+        } else {
+            (180, 255, 80, 255)
+        };
+        crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, color, 2);
+    }
+    let dbg_dir = xbemod_common::logs_path("village_crops");
+    let _ = std::fs::create_dir_all(&dbg_dir);
+    let _ = overlay.save(dbg_dir.join("goblin_main_overlay.png"));
+
+    let fmt_g = |o: Option<f32>| o.map(|c| format!("{c:.2}")).unwrap_or_else(|| "NONE".to_string());
+    Ok(format!(
+        "VillageReport -> G:{} E:{} D:{} Gem:{} Builders:{}/{} (ok={}) | GoblinMain(tmpl={} b_main={} l_main={}) | saved Logs/village_crops/ & goblin_main_overlay.png",
+        rep.gold,
+        rep.elixir,
+        rep.dark,
+        rep.gems,
+        rep.free_builders,
+        rep.total_builders,
+        rep.ok,
+        bot.auto_upgrade_assets.goblin_builders.len(),
+        fmt_g(gb_main),
+        fmt_g(gl_main)
     ))
 }
 

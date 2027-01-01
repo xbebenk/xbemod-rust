@@ -233,6 +233,94 @@ pub async fn is_goblin_builder(screen: &Image, roi: &AutoUpgradeRoiConfig) -> bo
     analyzer.color_at(screen, gx as u32, gy as u32, green, roi.tolerance)
 }
 
+/// Cocokkan semua template `menu/goblin_builder*.png` di dalam `roi` (`(x, y, w, h)`).
+pub fn match_goblin_templates_in_roi(
+    screen: &Image,
+    templates: &[xbemod_vision::Template],
+    roi: (i32, i32, u32, u32),
+) -> Option<f32> {
+    if templates.is_empty() || roi.2 == 0 || roi.3 == 0 {
+        return None;
+    }
+    let bounds = (
+        roi.0.max(0),
+        roi.1.max(0),
+        (roi.0 + roi.2 as i32).min(screen.width() as i32),
+        (roi.1 + roi.3 as i32).min(screen.height() as i32),
+    );
+    if bounds.2 <= bounds.0 || bounds.3 <= bounds.1 {
+        return None;
+    }
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: 0.85,
+        ..Default::default()
+    };
+    let mut best: Option<f32> = None;
+    for tpl in templates {
+        if let Some(m) = matcher.find_best_region(screen, tpl, bounds) {
+            if best.map_or(true, |b| m.confidence > b) {
+                best = Some(m.confidence);
+            }
+        }
+    }
+    best
+}
+
+/// Cek Goblin Builder pada MainScreen (template `goblin_builder*.png`, fallback 1-pixel bila kosong).
+pub fn is_goblin_builder_in_main(
+    screen: &Image,
+    assets: &crate::auto_upgrade::assets::AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+) -> Option<f32> {
+    if !assets.goblin_builders.is_empty() {
+        return match_goblin_templates_in_roi(screen, &assets.goblin_builders, roi.goblin_builder_main_roi);
+    }
+    let (gx, gy) = roi.goblin_badge;
+    if gx < 0 || gy < 0 {
+        return None;
+    }
+    let analyzer = ColorAnalyzer::new();
+    let green = Rgba([
+        roi.goblin_green.0,
+        roi.goblin_green.1,
+        roi.goblin_green.2,
+        roi.goblin_green.3,
+    ]);
+    if analyzer.color_at(screen, gx as u32, gy as u32, green, roi.tolerance) {
+        Some(1.0)
+    } else {
+        None
+    }
+}
+
+/// Cek Goblin Builder pada BuilderMenu.
+pub fn is_goblin_builder_in_menu(
+    screen: &Image,
+    assets: &crate::auto_upgrade::assets::AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+) -> Option<f32> {
+    match_goblin_templates_in_roi(screen, &assets.goblin_builders, roi.goblin_builder_menu_roi)
+}
+
+/// Cek Goblin Researcher (Lab) pada MainScreen.
+pub fn is_goblin_lab_in_main(
+    screen: &Image,
+    assets: &crate::auto_upgrade::assets::AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+) -> Option<f32> {
+    match_goblin_templates_in_roi(screen, &assets.goblin_builders, roi.goblin_lab_main_roi)
+}
+
+/// Cek Goblin Researcher (Lab) pada BuilderMenu.
+pub fn is_goblin_lab_in_menu(
+    screen: &Image,
+    assets: &crate::auto_upgrade::assets::AutoUpgradeAssets,
+    roi: &AutoUpgradeRoiConfig,
+) -> Option<f32> {
+    match_goblin_templates_in_roi(screen, &assets.goblin_builders, roi.goblin_lab_menu_roi)
+}
+
 /// Cek 2nd Goblin Builder hat (oranye 0xD79146).
 pub async fn is_second_goblin_hat(screen: &Image, roi: &AutoUpgradeRoiConfig) -> bool {
     let (hx, hy) = roi.goblin_hat_2nd;

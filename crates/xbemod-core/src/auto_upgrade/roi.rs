@@ -71,10 +71,18 @@ pub struct AutoUpgradeRoiConfig {
     pub gem_open: (i32, i32),
     /// Tombol Builder utama di main screen (x,y).
     pub builder_btn_rect: (i32, i32, u32, u32),
-    /// Badge Goblin Builder hijau (x,y) single pixel.
+    /// Badge Goblin Builder hijau (x,y) single pixel (fallback bila template kosong).
     pub goblin_badge: (i32, i32),
     /// Topi Goblin Builder ke-2 oranye (x,y) single pixel.
     pub goblin_hat_2nd: (i32, i32),
+    /// ROI template `goblin_builder*.png` untuk Builder di MainScreen.
+    pub goblin_builder_main_roi: (i32, i32, u32, u32),
+    /// ROI template `goblin_builder*.png` untuk Builder di BuilderMenu.
+    pub goblin_builder_menu_roi: (i32, i32, u32, u32),
+    /// ROI template `goblin_builder*.png` untuk Laboratory di MainScreen.
+    pub goblin_lab_main_roi: (i32, i32, u32, u32),
+    /// ROI template `goblin_builder*.png` untuk Laboratory di BuilderMenu.
+    pub goblin_lab_menu_roi: (i32, i32, u32, u32),
     /// Progress bar builder teratas untuk apprentice (x,y,w,h).
     pub apprentice_progress: (i32, i32, u32, u32),
     /// Posisi klik badge apprentice di builder menu (x,y).
@@ -190,6 +198,10 @@ impl Default for AutoUpgradeRoiConfig {
             gem_open: (540, 300),
             goblin_badge: (995, 620),
             goblin_hat_2nd: (950, 700),
+            goblin_builder_main_roi: (955, 575, 48, 35),
+            goblin_builder_menu_roi: (680, 670, 64, 50),
+            goblin_lab_main_roi: (1010, 575, 48, 35),
+            goblin_lab_menu_roi: (780, 670, 64, 50),
             apprentice_badge_pos: (880, 200),
             magic_items_btn_region: (575, 690, 55, 55),
             magic_items_potion_region: (100, 265, 880, 85),

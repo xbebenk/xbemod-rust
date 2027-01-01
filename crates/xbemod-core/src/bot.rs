@@ -35,7 +35,6 @@ struct AccountState {
     last_tombstones_check: Option<Instant>,
     last_loot_cart_check: Option<Instant>,
     last_upgrade_check: Option<Instant>,
-    last_request: Option<Instant>,
     last_donate: Option<Instant>,
     last_donate_empty: Option<Instant>,
     last_builder_base: Option<Instant>,
@@ -177,7 +176,6 @@ pub struct Bot {
     pub last_tombstones_check: Option<Instant>,
     pub last_loot_cart_check: Option<Instant>,
     pub last_upgrade_check: Option<Instant>,
-    pub last_request: Option<Instant>,
     pub last_donate: Option<Instant>,
     pub last_donate_empty: Option<Instant>,
     pub last_builder_base: Option<Instant>,
@@ -454,7 +452,6 @@ impl Bot {
             last_tombstones_check: None,
             last_loot_cart_check: None,
             last_upgrade_check: None,
-            last_request: None,
             last_donate: None,
             last_donate_empty: None,
             last_builder_base: None,
@@ -2160,8 +2157,7 @@ impl Bot {
                     last_tombstones_check: self.last_tombstones_check,
                     last_loot_cart_check: self.last_loot_cart_check,
                     last_upgrade_check: self.last_upgrade_check,
-                    last_request: self.last_request,
-                    last_donate: self.last_donate,
+                            last_donate: self.last_donate,
                     last_donate_empty: self.last_donate_empty,
                     last_builder_base: self.last_builder_base,
                     last_clock_tower: self.last_clock_tower,
@@ -2205,7 +2201,6 @@ impl Bot {
         self.last_tombstones_check = next_state.last_tombstones_check;
         self.last_loot_cart_check = next_state.last_loot_cart_check;
         self.last_upgrade_check = next_state.last_upgrade_check;
-        self.last_request = next_state.last_request;
         self.last_donate = next_state.last_donate;
         self.last_donate_empty = next_state.last_donate_empty;
         self.last_builder_base = next_state.last_builder_base;

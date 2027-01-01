@@ -11,10 +11,11 @@ Ringkasan fitur dari referensi `xbeMOD v1.2.6[#140]` (MyBot v7.9.9) yang disepak
 - [x] **Android Util — `Enable/Disable Touches`**: Tombol utilitas ADB untuk mengaktifkan/menonaktifkan sentuhan layar emulator.
 - [x] **Vision Tester — General Vision Lab**: Form interaktif OCR (`ALL FONTS`), Template (filter/ROI/multi-scale), Pixel/Color, Screenshot/Crop, dan Tap/Swipe (menggantikan bar `Fn:`).
 - [x] **Auto-Start Delay (10s) & Daily Scheduler**: Countdown auto-start saat GUI dibuka (dengan tombol Cancel & status pill) serta pembatasan jam operasional harian 24 jam (`daily_active_start`..`daily_active_end`, mendukung lintas tengah malam) yang menahan bot di luar jam aktif.
+- [ ] **CSV Attack Script Guide**: Dokumentasi lengkap penulisan script attack CSV (directive aktif `MAKE`/`DROP`/`WAIT`/`ABILITY`, referensi kode nama unit di `assets/templates/attack_bar/` termasuk unit baru seperti `Thrower`, serta catatan directive legacy MyBot yang diabaikan seperti `TRAIN`, `CCREQ`, `REDLN`, `DRPLN`, `RECALC`, `REMAIN`).
 
 ## 2. Fitur Inti Menengah
 - [x] **Sell Magic Items (di `MagicItemWindow`)**: Modal seluruh template magic item, jual langsung dari `MagicItemWindow` (bukan dari Daily Bonus) untuk menambah gems dan membersihkan tombol boost hero/troop saat attack.
-- [ ] **Auto Request Specific Troop**: Edit isi slot request Clan Castle (Troop/Spell/Siege + qty) langsung di popup request CoC.
+- [x] **Auto Request Specific Troop**: Edit isi slot request Clan Castle (Troop/Spell/Siege + qty) langsung di popup request CoC.
 - [ ] **Hero Preference (Main Village)**: Pilih hero yang diinginkan; pengecekan & perubahan dilakukan di `ArmyOverview` sebelum berangkat attack.
 - [x] **Siege Preference (Main Village)**: Cek Siege di attack bar; jika tidak sesuai preference, switch ke Siege pilihan.
 - [ ] **Auto Upgrade — Books & Pet Potion**:

@@ -725,8 +725,6 @@ impl Default for PetHouseConfig {
 pub struct DonateConfig {
     /// Enable automatic Clan Castle troop requests.
     pub request_enabled: bool,
-    /// Minimum interval between CC request checks (seconds).
-    pub request_interval_secs: u64,
     /// Enable automatic Clan Castle donations.
     pub donate_enabled: bool,
     /// Minimum Elixir to keep in storage before donating (0 = no limit).
@@ -739,7 +737,6 @@ impl Default for DonateConfig {
     fn default() -> Self {
         Self {
             request_enabled: true,
-            request_interval_secs: 60,
             donate_enabled: true,
             min_elixir_to_donate: 0,
             request_troops: vec!["Balloon".to_string(), "Dragon".to_string()],

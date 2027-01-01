@@ -2,7 +2,7 @@
 
 use crate::auto_upgrade::actions::{
     check_builder_potion, check_lab_potion, close_builder_menu, do_drawer_upgrade, do_upgrade,
-    find_th_in_upgrade_progress, is_goblin_builder, is_least_upgrade_time_over_one_day,
+    find_th_in_upgrade_progress, is_least_upgrade_time_over_one_day,
     is_second_goblin_hat, open_main_builder, refresh_village_report, switch_builder_tab,
 };
 use crate::auto_upgrade::apprentice::{check_builder_apprentice, check_lab_assistant};
@@ -80,42 +80,27 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         session.found_new_upgrade = false;
     }
 
-    // 1. Goblin Builder check (main screen)
-    {
+    // 1. Goblin Builder & Goblin Lab check (main screen)
+    let (goblin_builder_main, goblin_lab_main) = {
         let screen = bot.capture.capture(None).await?;
-        if is_goblin_builder(&screen, &bot.auto_upgrade_roi).await {
-            tracing::info!("Goblin Builder badge detected, handling apprentice");
-            if open_main_builder(
-                &*bot.emulator,
-                &mut *bot.capture,
-                &bot.screenshot_path,
-                &bot.auto_upgrade_roi,
-                &bot.screen_cfg,
-            )
-            .await?
-            {
-                check_builder_apprentice(
-                    &*bot.emulator,
-                    &mut *bot.capture,
-                    &bot.screenshot_path,
-                    &bot.auto_upgrade_assets,
-                    &bot.auto_upgrade_roi,
-                    &config,
-                )
-                .await?;
-                close_builder_menu(
-                    &*bot.emulator,
-                    &mut *bot.capture,
-                    &bot.screenshot_path,
-                    &bot.auto_upgrade_roi,
-                    &bot.screen_cfg,
-                )
-                .await?;
-            }
-            tracing::info!("=== Auto-Upgrade DONE (goblin) ===");
-            return Ok(());
+        let gb = crate::auto_upgrade::actions::is_goblin_builder_in_main(
+            &screen,
+            &bot.auto_upgrade_assets,
+            &bot.auto_upgrade_roi,
+        );
+        let gl = crate::auto_upgrade::actions::is_goblin_lab_in_main(
+            &screen,
+            &bot.auto_upgrade_assets,
+            &bot.auto_upgrade_roi,
+        );
+        if let Some(c) = gb {
+            tracing::info!("Goblin Builder detected on MainScreen (conf={:.2})", c);
         }
-    }
+        if let Some(c) = gl {
+            tracing::info!("Goblin Lab detected on MainScreen (conf={:.2})", c);
+        }
+        (gb.is_some(), gl.is_some())
+    };
 
     // 2. Refresh village report
     let report = refresh_village_report(
@@ -129,6 +114,13 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
     bot.record_village_report(report.clone());
     let (mut gold, mut elixir, mut dark) = (report.gold, report.elixir, report.dark);
     let (mut free_builders, _total_builders) = (report.free_builders, report.total_builders);
+    if goblin_builder_main && free_builders <= 1 {
+        tracing::info!(
+            "Goblin Builder active on MainScreen with free_builders={} -> treating effective free_builders=0",
+            free_builders
+        );
+        free_builders = 0;
+    }
     let has_dark_hint = Some(report.dark > 0 || config.town_hall_level >= 7);
     tracing::info!(
         "Village report: G{} E{} D{} builders {}/{}",
@@ -202,11 +194,22 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
         return Ok(());
     }
 
-    // 6. 2nd Goblin hat check when free == 1
+    // 6. Goblin Builder check in BuilderMenu when free == 1
     if free_builders == 1 {
         let screen = bot.capture.capture(None).await?;
-        if is_second_goblin_hat(&screen, &bot.auto_upgrade_roi).await {
-            tracing::info!("2nd Goblin Builder hat detected");
+        if let Some(conf) = crate::auto_upgrade::actions::is_goblin_builder_in_menu(
+            &screen,
+            &bot.auto_upgrade_assets,
+            &bot.auto_upgrade_roi,
+        ) {
+            tracing::info!(
+                "Goblin Builder detected in BuilderMenu (conf={:.2}) with free_builders=1 -> treating effective free_builders=0",
+                conf
+            );
+            free_builders = 0;
+        } else if is_second_goblin_hat(&screen, &bot.auto_upgrade_roi).await {
+            tracing::info!("2nd Goblin Builder hat detected with free_builders=1 -> treating effective free_builders=0");
+            free_builders = 0;
         }
     }
 
@@ -246,7 +249,11 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
             gold = refreshed.gold;
             elixir = refreshed.elixir;
             dark = refreshed.dark;
-            free_builders = refreshed.free_builders;
+            free_builders = if goblin_builder_main && refreshed.free_builders <= 1 {
+                0
+            } else {
+                refreshed.free_builders
+            };
             tracing::info!(
                 "Post-potion village report: G{} E{} D{} builders {}/{}",
                 gold,
@@ -501,6 +508,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
             &config,
             has_dark_hint,
             lab_potion_seen,
+            goblin_lab_main,
             &mut gold,
             &mut elixir,
             &mut dark,
@@ -523,6 +531,7 @@ pub async fn run_auto_upgrade(bot: &mut Bot) -> Result<()> {
             &config,
             has_dark_hint,
             None,
+            false,
             &mut gold,
             &mut elixir,
             &mut dark,
@@ -771,6 +780,7 @@ async fn run_drawer_single_tab(
     config: &AutoUpgradeConfig,
     has_dark_hint: Option<bool>,
     lab_potion_seen: Option<bool>,
+    goblin_lab_main: bool,
     gold: &mut u64,
     elixir: &mut u64,
     dark: &mut u64,
@@ -800,10 +810,29 @@ async fn run_drawer_single_tab(
         return Ok(());
     }
 
-    // Anti-Goblin guard: jika baris teratas ada progress bar hijau, slot normal sedang aktif
+    // Anti-Goblin guard: jika baris teratas ada progress bar hijau atau template goblin_builder di Lab
     {
         let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        if has_active_top_progress_bar(&screen, &bot.auto_upgrade_roi) {
+        let goblin_lab_hit = if tab == UpgradeTab::Laboratory {
+            let menu_hit = crate::auto_upgrade::actions::is_goblin_lab_in_menu(
+                &screen,
+                &bot.auto_upgrade_assets,
+                &bot.auto_upgrade_roi,
+            );
+            if goblin_lab_main || menu_hit.is_some() {
+                tracing::info!(
+                    "[Laboratory] Goblin Builder detected (main={}, menu={:?}) -> skip lab upgrade",
+                    goblin_lab_main,
+                    menu_hit
+                );
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if goblin_lab_hit || has_active_top_progress_bar(&screen, &bot.auto_upgrade_roi) {
             if tab == UpgradeTab::Laboratory {
                 let _ = check_lab_assistant(
                     &*bot.emulator,

@@ -5459,31 +5459,8 @@ impl ConfigApp {
                                     false,
                                     "Running Test Village Report...",
                                     |mut b| async move {
-                                        let ocr = b.auto_upgrade_ocr.borrow();
-                                        let rep = xbemod_core::village::report::run_village_report(
-                                            &*b.emulator,
-                                            &mut *b.capture,
-                                            &b.screenshot_path,
-                                            &ocr,
-                                            &xbemod_core::village::report::VillageConfig::default(),
-                                            &b.screen_cfg,
-                                            None,
-                                            true,
-                                        )
-                                        .await?;
-                                        Ok(VisionTaskResult::ok(
-                                            VisionTarget::Screen,
-                                            format!(
-                                                "VillageReport -> G:{} E:{} D:{} Gem:{} Builders:{}/{} (ok={}) | saved Logs/village_crops/",
-                                                rep.gold,
-                                                rep.elixir,
-                                                rep.dark,
-                                                rep.gems,
-                                                rep.free_builders,
-                                                rep.total_builders,
-                                                rep.ok
-                                            ),
-                                        ))
+                                        let msg = xbemod_core::vision_test::test_village_report(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Screen, msg))
                                     },
                                 );
                             }
@@ -7466,6 +7443,48 @@ impl ConfigApp {
                                             b.config.advanced.template_confidence,
                                         )
                                         .await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
+                                    },
+                                );
+                            }
+
+                            if ui.button(format!("{}  Test Request CC", icons::MAGNIFYING_GLASS)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Request CC...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Donate,
+                                    false,
+                                    false,
+                                    "Running Test Request CC...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_request_cc(&mut b).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
+                                    },
+                                );
+                            }
+
+                            if ui.button(format!("{}  Test Req Flow (Dry)", icons::FLASK)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Req Flow (Dry)...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Donate,
+                                    false,
+                                    false,
+                                    "Running Test Req Flow (Dry)...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_request_cc_execute(&mut b, true).await?;
+                                        Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
+                                    },
+                                );
+                            }
+
+                            if ui.button(format!("{}  Test Req Flow (Live)", icons::PLAY)).clicked() {
+                                s.add_log("INFO", "VisionTester: running Test Req Flow (Live)...");
+                                s.spawn_vision_task(
+                                    VisionTarget::Donate,
+                                    false,
+                                    false,
+                                    "Running Test Req Flow (Live)...",
+                                    |mut b| async move {
+                                        let msg = xbemod_core::vision_test::test_request_cc_execute(&mut b, false).await?;
                                         Ok(VisionTaskResult::ok(VisionTarget::Donate, msg))
                                     },
                                 );

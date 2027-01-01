@@ -133,6 +133,26 @@ pub struct CoCScreenConfig {
     /// Rect/coord to tap collect chest.
     pub chestpage_collect_ok: Rect,
 
+    /// Hoggy Bank reward opening page (tap 5x inside bank area, wait 10s).
+    pub hoggy_bank: [PixelPoint; 2],
+    /// Rect for tapping Hoggy Bank 5x randomly.
+    pub hoggy_bank_ok: Rect,
+
+    /// Hoggy Bank collect page (after tapping Hoggy Bank 5x).
+    pub hoggy_bank_collect: [PixelPoint; 2],
+    /// Rect for tapping the Hoggy Bank collect button.
+    pub hoggy_bank_collect_ok: Rect,
+
+    /// Card Unpack reward opening page (tap 5x inside card area, wait 10s).
+    pub card_unpack: [PixelPoint; 2],
+    /// Rect for tapping Card Unpack 5x randomly.
+    pub card_unpack_ok: Rect,
+
+    /// Card Unpack collect page (after tapping Card Unpack 5x).
+    pub card_unpack_collect: [PixelPoint; 2],
+    /// Rect for tapping the Card Unpack collect button.
+    pub card_unpack_collect_ok: Rect,
+
     /// Profile button rect `(x, y, w, h)` on main screen to open Profile/Settings modal.
     pub profile_btn: Rect,
     /// Profile/Settings modal checks (red X at 975,118 + left top/bottom borders).
@@ -433,6 +453,28 @@ impl Default for CoCScreenConfig {
             ],
             chestpage_collect_ok: (550, 610, 0, 0),
 
+            hoggy_bank: [
+                PixelPoint::rgb(621, 147, 0xB4, 0x39, 0x36),
+                PixelPoint::rgb(392, 524, 0x5A, 0x52, 0x52),
+            ],
+            hoggy_bank_ok: (316, 133, 503, 476),
+            hoggy_bank_collect: [
+                PixelPoint::rgb(534, 157, 0xFF, 0xFF, 0xF6),
+                PixelPoint::rgb(540, 652, 0x75, 0xBB, 0x2E),
+            ],
+            hoggy_bank_collect_ok: (484, 617, 112, 42),
+
+            card_unpack: [
+                PixelPoint::rgb(237, 143, 0x6F, 0x3C, 0x1C),
+                PixelPoint::rgb(1036, 618, 0xFF, 0xFF, 0x2E),
+            ],
+            card_unpack_ok: (316, 133, 503, 476),
+            card_unpack_collect: [
+                PixelPoint::rgb(500, 586, 0xC3, 0xE4, 0x93),
+                PixelPoint::rgb(1044, 624, 0x80, 0x80, 0x17),
+            ],
+            card_unpack_collect_ok: (492, 588, 139, 36),
+
             profile_btn: (25, 35, 70, 70),
             settings_modal: [
                 PixelPoint::rgb(975, 118, 0xDE, 0x21, 0x25), // red X button on Settings modal
@@ -726,6 +768,10 @@ pub const SCREEN_TEMPLATE_SPECS: &[ScreenTemplateSpec] = &[
     ScreenTemplateSpec { stage_key: "problem", roi: (485, 315, 60, 60) },
     ScreenTemplateSpec { stage_key: "chestpage", roi: (690, 520, 100, 80) },
     ScreenTemplateSpec { stage_key: "chestpage_collect", roi: (480, 590, 140, 40) },
+    ScreenTemplateSpec { stage_key: "hoggy_bank", roi: (488, 334, 106, 94) },
+    ScreenTemplateSpec { stage_key: "hoggy_bank_collect", roi: (484, 617, 112, 42) },
+    ScreenTemplateSpec { stage_key: "card_unpack", roi: (439, 423, 233, 164) },
+    ScreenTemplateSpec { stage_key: "card_unpack_collect", roi: (492, 588, 139, 36) },
     ScreenTemplateSpec { stage_key: "settings_modal", roi: (825, 80, 100, 60) }, //done
     ScreenTemplateSpec { stage_key: "supercell_drawer", roi: (840, 290, 80, 60) }, //done
     ScreenTemplateSpec { stage_key: "chat_drawer", roi: (430, 325, 60, 60) }, //done
@@ -922,6 +968,10 @@ fn screen_check_template_key(check: ScreenCheck) -> Option<&'static str> {
             ScreenStep::Problem => Some("problem"),
             ScreenStep::ChestPage => Some("chestpage"),
             ScreenStep::ChestPageCollect => Some("chestpage_collect"),
+        ScreenStep::HoggyBank => Some("hoggy_bank"),
+        ScreenStep::HoggyBankCollect => Some("hoggy_bank_collect"),
+        ScreenStep::CardUnpack => Some("card_unpack"),
+        ScreenStep::CardUnpackCollect => Some("card_unpack_collect"),
             ScreenStep::SettingsModal => Some("settings_modal"),
             ScreenStep::SupercellIdDrawer => Some("supercell_drawer"),
             ScreenStep::MagicItemWindow => Some("magic_item_window"),
@@ -983,6 +1033,10 @@ fn obstacle_pixel_points(step: ScreenStep, cfg: &CoCScreenConfig) -> &[PixelPoin
         ScreenStep::Problem => &cfg.problem,
         ScreenStep::ChestPage => &cfg.chestpage,
         ScreenStep::ChestPageCollect => &cfg.chestpage_collect,
+        ScreenStep::HoggyBank => &cfg.hoggy_bank,
+        ScreenStep::HoggyBankCollect => &cfg.hoggy_bank_collect,
+        ScreenStep::CardUnpack => &cfg.card_unpack,
+        ScreenStep::CardUnpackCollect => &cfg.card_unpack_collect,
         ScreenStep::SettingsModal => &cfg.settings_modal,
         ScreenStep::SupercellIdDrawer => &cfg.supercell_drawer,
         ScreenStep::MagicItemWindow => &cfg.magic_item_window,
@@ -1113,6 +1167,10 @@ pub enum ScreenStep {
     ChestPage,
     /// Chest page collect button.
     ChestPageCollect,
+    HoggyBank,
+    HoggyBankCollect,
+    CardUnpack,
+    CardUnpackCollect,
     /// Supercell ID account list drawer (over SettingsModal).
     SupercellIdDrawer,
     /// Profile/Settings modal left open (can be dismissed via close X).
@@ -1612,6 +1670,10 @@ pub fn log_all_pixels(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     log_stage(analyzer, img, "snackpack_collect", &cfg.snackpack_collect, cfg.tolerance);
     log_stage(analyzer, img, "chestpage", &cfg.chestpage, cfg.tolerance);
     log_stage(analyzer, img, "chestpage_collect", &cfg.chestpage_collect, cfg.tolerance);
+    log_stage(analyzer, img, "hoggy_bank", &cfg.hoggy_bank, cfg.tolerance);
+    log_stage(analyzer, img, "hoggy_bank_collect", &cfg.hoggy_bank_collect, cfg.tolerance);
+    log_stage(analyzer, img, "card_unpack", &cfg.card_unpack, cfg.tolerance);
+    log_stage(analyzer, img, "card_unpack_collect", &cfg.card_unpack_collect, cfg.tolerance);
     log_stage(analyzer, img, "supercell_drawer", &cfg.supercell_drawer, cfg.tolerance);
     log_stage(analyzer, img, "settings", &cfg.settings_modal, cfg.tolerance);
     log_stage(analyzer, img, "magic_item_window", &cfg.magic_item_window, cfg.tolerance);
@@ -1906,6 +1968,14 @@ pub fn check_obstacles_in_context(
         ScreenStep::ChestPageCollect
     } else if allow_village && is_chest_page(analyzer, img, cfg) {
         ScreenStep::ChestPage
+    } else if allow_village && is_hoggy_bank_collect_page(analyzer, img, cfg) {
+        ScreenStep::HoggyBankCollect
+    } else if allow_village && is_hoggy_bank_page(analyzer, img, cfg) {
+        ScreenStep::HoggyBank
+    } else if allow_village && is_card_unpack_collect_page(analyzer, img, cfg) {
+        ScreenStep::CardUnpackCollect
+    } else if allow_village && is_card_unpack_page(analyzer, img, cfg) {
+        ScreenStep::CardUnpack
     } else if allow_village && is_magic_item_window(analyzer, img, cfg) {
         ScreenStep::MagicItemWindow
     } else if allow_village && is_upgrade_window(analyzer, img, cfg) {
@@ -2036,6 +2106,10 @@ pub fn matching_screens(
     if is_snackpack_page(analyzer, img, cfg) { hits.push(ScreenStep::SnackPack); }
     if is_chest_page_collect(analyzer, img, cfg) { hits.push(ScreenStep::ChestPageCollect); }
     if is_chest_page(analyzer, img, cfg) { hits.push(ScreenStep::ChestPage); }
+    if is_hoggy_bank_collect_page(analyzer, img, cfg) { hits.push(ScreenStep::HoggyBankCollect); }
+    if is_hoggy_bank_page(analyzer, img, cfg) { hits.push(ScreenStep::HoggyBank); }
+    if is_card_unpack_collect_page(analyzer, img, cfg) { hits.push(ScreenStep::CardUnpackCollect); }
+    if is_card_unpack_page(analyzer, img, cfg) { hits.push(ScreenStep::CardUnpack); }
     if is_supercell_drawer(analyzer, img, cfg) { hits.push(ScreenStep::SupercellIdDrawer); }
     if is_settings_modal(analyzer, img, cfg) { hits.push(ScreenStep::SettingsModal); }
     if is_magic_item_window(analyzer, img, cfg) { hits.push(ScreenStep::MagicItemWindow); }
@@ -2444,6 +2518,22 @@ pub fn is_chest_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfi
 /// Chest page collect button.
 pub fn is_chest_page_collect(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
     stage_match(analyzer, img, cfg, &cfg.chestpage_collect, "chestpage_collect")
+}
+
+pub fn is_hoggy_bank_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.hoggy_bank, "hoggy_bank")
+}
+
+pub fn is_hoggy_bank_collect_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.hoggy_bank_collect, "hoggy_bank_collect")
+}
+
+pub fn is_card_unpack_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.card_unpack, "card_unpack")
+}
+
+pub fn is_card_unpack_collect_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
+    stage_match(analyzer, img, cfg, &cfg.card_unpack_collect, "card_unpack_collect")
 }
 
 /// Builder base (night) main screen.
@@ -3126,6 +3216,34 @@ pub async fn dismiss_screen_step_with_image(
         ScreenStep::ChestPageCollect => {
             tap_if_calibrated(emulator, "Chest collect button", cfg.chestpage_collect_ok).await
         }
+        ScreenStep::HoggyBank => {
+            tap_multi_and_wait(
+                emulator,
+                "Hoggy bank",
+                cfg.hoggy_bank_ok,
+                5,
+                Duration::from_millis(500),
+                Duration::from_secs(5),
+            )
+            .await
+        }
+        ScreenStep::HoggyBankCollect => {
+            tap_if_calibrated(emulator, "Hoggy bank collect button", cfg.hoggy_bank_collect_ok).await
+        }
+        ScreenStep::CardUnpack => {
+            tap_multi_and_wait(
+                emulator,
+                "Card unpack",
+                cfg.card_unpack_ok,
+                5,
+                Duration::from_millis(500),
+                Duration::from_secs(5),
+            )
+            .await
+        }
+        ScreenStep::CardUnpackCollect => {
+            tap_if_calibrated(emulator, "Card unpack collect button", cfg.card_unpack_collect_ok).await
+        }
         ScreenStep::SupercellIdDrawer => {
             tap_if_calibrated(emulator, "Supercell ID drawer", cfg.supercell_drawer_close).await
         }
@@ -3805,6 +3923,10 @@ pub async fn wait_main_screen_kind(
                             confirm_step,
                             ScreenStep::ChestPage
                                 | ScreenStep::ChestPageCollect
+                                | ScreenStep::HoggyBank
+                                | ScreenStep::HoggyBankCollect
+                                | ScreenStep::CardUnpack
+                                | ScreenStep::CardUnpackCollect
                                 | ScreenStep::StarBonusPage
                                 | ScreenStep::SnackPack
                                 | ScreenStep::SnackPackCollect
@@ -3920,6 +4042,10 @@ pub async fn wait_main_screen_kind(
                         step,
                         ScreenStep::ChestPage
                             | ScreenStep::ChestPageCollect
+                            | ScreenStep::HoggyBank
+                            | ScreenStep::HoggyBankCollect
+                            | ScreenStep::CardUnpack
+                            | ScreenStep::CardUnpackCollect
                             | ScreenStep::StarBonusPage
                             | ScreenStep::SnackPack
                             | ScreenStep::SnackPackCollect
@@ -4826,6 +4952,36 @@ mod surrender_and_bb_bonus_tests {
         let hits = matching_screens(&analyzer, &rh, &cfg);
         assert!(hits.contains(&ScreenStep::ReturnHomeBb));
         assert!(!hits.contains(&ScreenStep::StarBonusPage));
+    }
+
+    #[test]
+    fn hoggy_bank_and_card_unpack_detected_with_collect_priority() {
+        let mut cfg = CoCScreenConfig::default();
+        cfg.use_screen_templates = false;
+        let analyzer = ColorAnalyzer::new();
+        let make_img = |pts: &[PixelPoint]| {
+            let mut img = RgbaImage::from_pixel(1080, 760, Rgba([0, 0, 0, 255]));
+            for p in pts {
+                img.put_pixel(p.x, p.y, p.color);
+            }
+            img
+        };
+
+        assert_eq!(detect_screen(&analyzer, &make_img(&cfg.hoggy_bank), &cfg), ScreenStep::HoggyBank);
+        assert_eq!(detect_screen(&analyzer, &make_img(&cfg.hoggy_bank_collect), &cfg), ScreenStep::HoggyBankCollect);
+        let mut hb_both = make_img(&cfg.hoggy_bank);
+        for p in &cfg.hoggy_bank_collect {
+            hb_both.put_pixel(p.x, p.y, p.color);
+        }
+        assert_eq!(detect_screen(&analyzer, &hb_both, &cfg), ScreenStep::HoggyBankCollect);
+
+        assert_eq!(detect_screen(&analyzer, &make_img(&cfg.card_unpack), &cfg), ScreenStep::CardUnpack);
+        assert_eq!(detect_screen(&analyzer, &make_img(&cfg.card_unpack_collect), &cfg), ScreenStep::CardUnpackCollect);
+        let mut cu_both = make_img(&cfg.card_unpack);
+        for p in &cfg.card_unpack_collect {
+            cu_both.put_pixel(p.x, p.y, p.color);
+        }
+        assert_eq!(detect_screen(&analyzer, &cu_both, &cfg), ScreenStep::CardUnpackCollect);
     }
 
     #[test]
