@@ -14,7 +14,7 @@ members = [
 default-members = ["crates/xbemod"]
 
 [workspace.package]
-version = "0.5.9"
+version = "0.6.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
