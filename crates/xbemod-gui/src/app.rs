@@ -385,6 +385,7 @@ pub struct ConfigApp {
     hovered_log_row: Option<usize>,
     pub vision_status: String,
     pub vision_village_dry_run: bool,
+    pub vision_switch_account_slot: u32,
     pub vision_gembox_margin_x: i32,
     pub vision_gembox_margin_y: i32,
     pub vision_obs_normal: bool,
@@ -636,6 +637,7 @@ impl ConfigApp {
             hovered_log_row: None,
             vision_status: String::new(),
             vision_village_dry_run: true,
+            vision_switch_account_slot: 1,
             vision_gembox_margin_x: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_X,
             vision_gembox_margin_y: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_Y,
             vision_obs_normal: true,
@@ -5464,6 +5466,36 @@ impl ConfigApp {
                                     },
                                 );
                             }
+
+                            ui.separator();
+                            ui.add(
+                                egui::DragValue::new(&mut s.vision_switch_account_slot)
+                                    .range(1..=16)
+                                    .prefix("Slot #"),
+                            );
+                            let slot = s.vision_switch_account_slot.clamp(1, 16);
+                            if ui
+                                .button(format!("{}  Test Switch Account", icons::USER))
+                                .clicked()
+                            {
+                                s.add_log(
+                                    "INFO",
+                                    &format!("VisionTester: running Test Switch Account -> Slot #{}...", slot),
+                                );
+                                s.spawn_vision_task(
+                                    VisionTarget::Screen,
+                                    true,
+                                    false,
+                                    &format!("Switching to Slot #{}...", slot),
+                                    move |mut b| async move {
+                                        xbemod_core::village::switch_account(&mut b, slot).await?;
+                                        Ok(VisionTaskResult::ok(
+                                            VisionTarget::Screen,
+                                            format!("Switch Account -> Slot #{} OK", slot),
+                                        ))
+                                    },
+                                );
+                            }
                         });
                     });
 
@@ -10166,6 +10198,7 @@ mod tests {
             hovered_log_row: None,
             vision_status: String::new(),
             vision_village_dry_run: true,
+            vision_switch_account_slot: 1,
             vision_gembox_margin_x: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_X,
             vision_gembox_margin_y: xbemod_core::village::gembox::DEFAULT_GEMBOX_MARGIN_Y,
             vision_obs_normal: true,
