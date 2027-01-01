@@ -659,6 +659,8 @@ summary_disabled = "Rotasi: Nonaktif"
 summary_one = "Rotasi: Nonaktif (baru {label} — tambah 1 akun lagi)"
 summary_order = "Urutan: {order}"
 
+toggle_enabled = "Aktifkan atau nonaktifkan akun ini di rotasi (tetap terdaftar agar jumlah slot CoC tetap akurat)"
+summary_disabled_suffix = " ({count} nonaktif)"
 [settings.halt]
 title = "Hentikan Serangan (Storage Penuh)"
 sub = "Berhenti/lewati saat bar resource sendiri penuh"
@@ -740,6 +742,7 @@ calibrated_note = "Semua opsi EBO (Loot 0/0/0, Loot Tidak Berubah, 1/2 Bintang, 
 req_title = "Request Clan Castle"
 req_sub = "Request pasukan CC otomatis"
 req_enable = "Aktifkan Request CC"
+req_specific_enable = "Aktifkan Request Pasukan Spesifik (edit sebelum Send)"
 req_note = "Format: Unit:Jumlah (mis. Balloon:2) atau Unit (isi penuh). Sebelum Send, bot cek jendela Request, edit jika tidak sesuai, dan isi sisa kapasitas CC baru (+ alert Discord)."
 troop_hint = "Unit atau Unit:Jumlah"
 req_add_unit = "Unit:"

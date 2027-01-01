@@ -208,6 +208,8 @@ pub struct Bot {
     pub main_wall_cache: Option<crate::auto_upgrade::walls::WallCostCache>,
     pub bb_wall_cache: Option<crate::auto_upgrade::walls::WallCostCache>,
     pub switch_accounts: Vec<u32>, // misal: vec![1, 2, 3, 4], kosong = nonaktif
+    /// Max registered slot in `config.general.switch_accounts` (including disabled slots).
+    pub total_registered_accounts: Option<u32>,
     pub(crate) account_cursor: usize,
     account_timers: HashMap<u32, AccountState>,
     account_snapshots: std::collections::BTreeMap<u32, AccountRuntimeSnapshot>,
@@ -368,8 +370,19 @@ impl Bot {
             );
         }
 
-        let switch_accounts = config.general.switch_accounts.clone();
-        let pending_start_account = config.general.start_account;
+        let total_registered_accounts = config.general.switch_accounts.iter().copied().max();
+        let switch_accounts = config.general.active_switch_accounts();
+        let pending_start_account = config.general.start_account.and_then(|acc| {
+            if config.general.is_account_enabled(acc) {
+                Some(acc)
+            } else {
+                tracing::warn!(
+                    "Ignoring start_account #{} because it is currently disabled in rotation",
+                    acc
+                );
+                None
+            }
+        });
         let initial_cursor = pending_start_account
             .and_then(|acc| switch_accounts.iter().position(|&x| x == acc))
             .unwrap_or(0);
@@ -480,6 +493,7 @@ impl Bot {
             main_wall_cache: None,
             bb_wall_cache: None,
             switch_accounts,
+            total_registered_accounts,
             account_cursor: initial_cursor,
             account_timers: HashMap::new(),
             account_snapshots,

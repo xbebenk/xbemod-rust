@@ -294,6 +294,18 @@ pub async fn try_submit_cc_request_in_region(
         let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
         if let Some(send_match) = m.find_best_region(&s, &send_tmpl, roi.send_request_btn_rect) {
             let (sx, sy) = send_match.center();
+            if !bot.config.donate.request_specific_enabled {
+                tracing::info!(
+                    "request ({}): Send button detected at ({}, {}) conf={:.2} -> direct Send (specific troop disabled)",
+                    source_label,
+                    sx,
+                    sy,
+                    send_match.confidence
+                );
+                crate::helpers::click::tap_rect_center(&*bot.emulator, roi.send_request_click_rect).await?;
+                crate::control::sleep_control(Duration::from_millis(600)).await?;
+                return Ok(true);
+            }
             tracing::info!(
                 "request ({}): Send button detected at ({}, {}) conf={:.2} -> running specific request flow",
                 source_label,

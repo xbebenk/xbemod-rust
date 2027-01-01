@@ -645,7 +645,7 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
         }
     };
     let page_index = account_page_index(account_number);
-    let total_accounts = bot.switch_accounts.iter().copied().max();
+    let total_accounts = bot.total_registered_accounts;
     let save_dbg = xbemod_common::save_debug_images(bot.config.advanced.debug_images);
 
     // 6. Detect splitters on page 0 first, then page down with card-fingerprint verification
@@ -1005,5 +1005,24 @@ mod tests {
         assert_eq!(resolve_splitter_index(7, 2, true, Some(7)), (1, true));
         assert_eq!(resolve_splitter_index(13, 2, true, Some(13)), (1, true));
         assert_eq!(resolve_splitter_index(16, 2, true, Some(16)), (1, true));
+    }
+
+    #[test]
+    fn disabled_accounts_filter_rotation_but_preserve_registered_max() {
+        let mut general = xbemod_common::config::GeneralConfig::default();
+        general.switch_accounts = (1..=11).collect();
+        general.set_account_enabled(11, false);
+        general.set_account_enabled(3, false);
+        general.set_account_enabled(3, false); // idempotent
+
+        assert_eq!(general.disabled_accounts, vec![11, 3]);
+        assert!(!general.is_account_enabled(11));
+        assert!(!general.is_account_enabled(3));
+        assert!(general.is_account_enabled(10));
+        assert_eq!(general.active_switch_accounts(), vec![1, 2, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(general.switch_accounts.iter().copied().max(), Some(11));
+
+        general.set_account_enabled(3, true);
+        assert_eq!(general.disabled_accounts, vec![11]);
     }
 }

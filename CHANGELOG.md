@@ -3,6 +3,14 @@
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
 ## [Unreleased]
+- **Per-Account Enable/Disable Toggle & Nickname Tab Cycle (`crates/xbemod-common/src/config.rs`, `crates/xbemod-core/src/{bot,village/mod}.rs`, `crates/xbemod-gui/src/settings.rs`, `crates/xbemod-common/locales/{en,id,ru}.toml`)**:
+  - Menambahkan `disabled_accounts: Vec<u32>` (`#[serde(default)]`) di `GeneralConfig` beserta helper `is_account_enabled`, `set_account_enabled`, `active_switch_accounts`, dan validasi `1..=16` tanpa duplikat.
+  - `Bot::switch_accounts` kini hanya memutar akun yang aktif, sementara `Bot::total_registered_accounts` tetap menyimpan slot tertinggi terdaftar (termasuk yang nonaktif) untuk `resolve_splitter_index` pada `bottom_page` (terverifikasi live: skip `#2` `#1 -> #3` dan skip `#11` `#10 -> #1`).
+  - Menambahkan checkbox Enable/Disable per baris akun di GUI Settings (termasuk sync saat ubah slot/hapus/clear all, summary akun aktif + jumlah nonaktif, dan terjemahan `en`/`id`/`ru`).
+  - Memperbaiki siklus `Tab` / `Shift+Tab` di daftar akun agar hanya berhenti pada kolom nama akun yang aktif (`enabled_name_ids` + `set_focus_lock_filter` untuk `egui::EventFilter { tab: true, .. }`).
+- **Specific Troop CC Request Opt-In Toggle (`crates/xbemod-common/src/config.rs`, `crates/xbemod-core/src/donate/mod.rs`, `crates/xbemod-gui/src/settings.rs`, `crates/xbemod-common/locales/{en,id,ru}.toml`)**:
+  - Menambahkan `request_specific_enabled: bool` (`#[serde(default)]`, default **`false`**) pada `DonateConfig` agar profil lama/default tidak otomatis mengedit request CC menjadi `Balloon`/`Dragon`; saat nonaktif, bot langsung menekan `Send` menggunakan request aktif di CoC (Vision Tester `Test Req Flow` tetap dapat berjalan untuk pengujian/debug).
+  - Menambahkan toggle `req_specific_enable` di kartu **Request Clan Castle** (membungkus editor `request_troops`) beserta terjemahan `en`/`id`/`ru`.
 - **Switch Account Swipe Verification, Bottom-Page Override & Vision Tester (`crates/xbemod-core/src/village/mod.rs`, `crates/xbemod-gui/src/app.rs`, `assets/templates/switchaccount/bottom_page.png`)**:
   - Menambahkan tombol Vision Tester **Test Switch Account** beserta pemilih `Slot #1..=16` (`vision_switch_account_slot`) yang memanggil `xbemod_core::village::switch_account` langsung.
   - Menambahkan verifikasi perpindahan halaman berbasis fingerprint grayscale per-kartu relatif dari pusat splitter (`crop_account_card_gray`, `account_cards_mean_abs_diff`, `diff >= 6.0`, poll `1s × 5s`, retry maks `2x`) agar swipe yang tertahan lag emulator otomatis di-retry.

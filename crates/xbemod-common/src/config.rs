@@ -79,6 +79,10 @@ pub struct GeneralConfig {
     /// Ordered list of Supercell ID account slots (1..=16) for rotation.
     /// Empty or single item disables account switching.
     pub switch_accounts: Vec<u32>,
+    /// Optional Supercell ID slots (1..=16) kept registered in `switch_accounts`
+    /// (so `total_accounts = switch_accounts.max()` matches CoC) but skipped during rotation.
+    #[serde(default)]
+    pub disabled_accounts: Vec<u32>,
     /// Optional Supercell ID slot (1..=16) to switch to once at bot startup
     /// before running the first routine (`None` = stay on current account).
     pub start_account: Option<u32>,
@@ -127,6 +131,29 @@ impl GeneralConfig {
         } else {
             self.account_names.insert(key, trimmed.to_string());
         }
+    }
+
+    /// Return `true` if `slot` is enabled in multi-account rotation.
+    pub fn is_account_enabled(&self, slot: u32) -> bool {
+        !self.disabled_accounts.contains(&slot)
+    }
+
+    /// Enable or disable `slot` in multi-account rotation without removing it from `switch_accounts`.
+    pub fn set_account_enabled(&mut self, slot: u32, enabled: bool) {
+        if enabled {
+            self.disabled_accounts.retain(|&s| s != slot);
+        } else if !self.disabled_accounts.contains(&slot) {
+            self.disabled_accounts.push(slot);
+        }
+    }
+
+    /// Ordered list of active (enabled) Supercell ID slots for bot rotation.
+    pub fn active_switch_accounts(&self) -> Vec<u32> {
+        self.switch_accounts
+            .iter()
+            .copied()
+            .filter(|&slot| self.is_account_enabled(slot))
+            .collect()
     }
 
     /// Return the persisted Town Hall level (`1..=19`) for a Supercell ID slot (1..=16).
@@ -239,6 +266,7 @@ impl Default for GeneralConfig {
             package_name: "com.supercell.clashofclans".to_string(),
             input_mode: InputMode::Minitouch,
             switch_accounts: Vec::new(),
+            disabled_accounts: Vec::new(),
             start_account: None,
             account_names: std::collections::BTreeMap::new(),
             account_th_levels: std::collections::BTreeMap::new(),
@@ -729,6 +757,10 @@ impl Default for PetHouseConfig {
 pub struct DonateConfig {
     /// Enable automatic Clan Castle troop requests.
     pub request_enabled: bool,
+    /// Edit CC request to match `request_troops` before sending (defaults to `false` so existing
+    /// profiles keep their in-game request unless opted in).
+    #[serde(default)]
+    pub request_specific_enabled: bool,
     /// Enable automatic Clan Castle donations.
     pub donate_enabled: bool,
     /// Minimum Elixir to keep in storage before donating (0 = no limit).
@@ -741,6 +773,7 @@ impl Default for DonateConfig {
     fn default() -> Self {
         Self {
             request_enabled: true,
+            request_specific_enabled: false,
             donate_enabled: true,
             min_elixir_to_donate: 0,
             request_troops: vec!["Balloon".to_string(), "Dragon".to_string()],
@@ -1267,6 +1300,15 @@ pub fn validate_config(config: &BotConfig) -> anyhow::Result<()> {
         }
         if !seen_accounts.insert(acc) {
             anyhow::bail!("switch_accounts must not contain duplicate account {}", acc);
+        }
+    }
+    let mut seen_disabled = std::collections::HashSet::new();
+    for &acc in &config.general.disabled_accounts {
+        if !(1..=16).contains(&acc) {
+            anyhow::bail!("disabled_accounts entries must be between 1 and 16 (got {})", acc);
+        }
+        if !seen_disabled.insert(acc) {
+            anyhow::bail!("disabled_accounts must not contain duplicate account {}", acc);
         }
     }
     if !(1..=3).contains(&config.attack.saved_army_slot) {

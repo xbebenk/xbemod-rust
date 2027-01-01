@@ -659,6 +659,8 @@ summary_disabled = "Rotation: Disabled"
 summary_one = "Rotation: Disabled (only {label} — add 1 more account)"
 summary_order = "Order: {order}"
 
+toggle_enabled = "Enable or disable this account in rotation (kept registered so total slot count stays accurate)"
+summary_disabled_suffix = " ({count} disabled)"
 [settings.halt]
 title = "Halt Attack (Storage Full)"
 sub = "Stop/skip when own resource bars are full"
@@ -740,6 +742,7 @@ calibrated_note = "All EBO options (0/0/0 Loot, No Loot Change, 1/2 Stars, Damag
 req_title = "Request Clan Castle"
 req_sub = "Automatic CC troop request"
 req_enable = "Enable Request CC"
+req_specific_enable = "Enable Specific Troop Request (edit before Send)"
 req_note = "Format: Unit:Count (e.g. Balloon:2) or Unit (auto-fill). Before sending, the bot checks the Request window, edits if mismatched, and fills extra CC space with a Discord alert."
 troop_hint = "Unit or Unit:Count"
 req_add_unit = "Unit:"

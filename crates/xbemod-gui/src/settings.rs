@@ -1366,6 +1366,7 @@ impl ConfigApp {
                         && ui.button(xbemod_common::tr("settings.accounts.clear_all")).clicked()
                     {
                         s.config.general.switch_accounts.clear();
+                        s.config.general.disabled_accounts.clear();
                         s.config.general.start_account = None;
                     }
                 });
@@ -1384,17 +1385,25 @@ impl ConfigApp {
                         .iter()
                         .map(|&slot| egui::Id::new(("acc_name_input", slot)))
                         .collect();
-                    if let Some(cur_idx) = ui
-                        .ctx()
-                        .memory(|m| m.focused())
-                        .and_then(|fid| name_ids.iter().position(|&id| id == fid))
-                    {
-                        if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
-                            let prev_idx = (cur_idx + count - 1) % count;
-                            ui.ctx().memory_mut(|m| m.request_focus(name_ids[prev_idx]));
-                        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
-                            let next_idx = (cur_idx + 1) % count;
-                            ui.ctx().memory_mut(|m| m.request_focus(name_ids[next_idx]));
+                    let enabled_name_ids: Vec<egui::Id> = snapshot
+                        .iter()
+                        .filter(|&&slot| s.config.general.is_account_enabled(slot))
+                        .map(|&slot| egui::Id::new(("acc_name_input", slot)))
+                        .collect();
+                    let enabled_count = enabled_name_ids.len();
+                    if enabled_count > 0 {
+                        if let Some(cur_idx) = ui
+                            .ctx()
+                            .memory(|m| m.focused())
+                            .and_then(|fid| enabled_name_ids.iter().position(|&id| id == fid))
+                        {
+                            if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
+                                let prev_idx = (cur_idx + enabled_count - 1) % enabled_count;
+                                ui.ctx().memory_mut(|m| m.request_focus(enabled_name_ids[prev_idx]));
+                            } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                                let next_idx = (cur_idx + 1) % enabled_count;
+                                ui.ctx().memory_mut(|m| m.request_focus(enabled_name_ids[next_idx]));
+                            }
                         }
                     }
                     let mut move_up: Option<usize> = None;
@@ -1407,39 +1416,53 @@ impl ConfigApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
+                                let mut enabled = s.config.general.is_account_enabled(slot);
+                                if ui
+                                    .checkbox(&mut enabled, "")
+                                    .on_hover_text(xbemod_common::tr("settings.accounts.toggle_enabled"))
+                                    .changed()
+                                {
+                                    s.config.general.set_account_enabled(slot, enabled);
+                                    if !enabled && s.config.general.start_account == Some(slot) {
+                                        s.config.general.start_account = None;
+                                    }
+                                }
+
                                 ui.add_sized(
                                     [28.0, 22.0],
                                     egui::Label::new(
                                         RichText::new(format!("#{:>2}", idx + 1))
                                             .monospace()
                                             .strong()
-                                            .color(TEXT_SECONDARY),
+                                            .color(if enabled { TEXT_SECONDARY } else { TEXT_MUTED }),
                                     ),
                                 );
 
                                 let mut chosen = slot;
-                                egui::ComboBox::from_id_source(("acc_slot", slot))
-                                    .width(74.0)
-                                    .selected_text(xbemod_common::tr_fmt(
-                                        "settings.accounts.slot_label",
-                                        &[("slot", &slot.to_string())],
-                                    ))
-                                    .show_ui(ui, |ui| {
-                                        for cand in 1..=16 {
-                                            let in_use_elsewhere = cand != slot
-                                                && snapshot.contains(&cand);
-                                            if !in_use_elsewhere {
-                                                ui.selectable_value(
-                                                    &mut chosen,
-                                                    cand,
-                                                    xbemod_common::tr_fmt(
-                                                        "settings.accounts.slot_label",
-                                                        &[("slot", &cand.to_string())],
-                                                    ),
-                                                );
+                                ui.add_enabled_ui(enabled, |ui| {
+                                    egui::ComboBox::from_id_source(("acc_slot", slot))
+                                        .width(74.0)
+                                        .selected_text(xbemod_common::tr_fmt(
+                                            "settings.accounts.slot_label",
+                                            &[("slot", &slot.to_string())],
+                                        ))
+                                        .show_ui(ui, |ui| {
+                                            for cand in 1..=16 {
+                                                let in_use_elsewhere = cand != slot
+                                                    && snapshot.contains(&cand);
+                                                if !in_use_elsewhere {
+                                                    ui.selectable_value(
+                                                        &mut chosen,
+                                                        cand,
+                                                        xbemod_common::tr_fmt(
+                                                            "settings.accounts.slot_label",
+                                                            &[("slot", &cand.to_string())],
+                                                        ),
+                                                    );
+                                                }
                                             }
-                                        }
-                                    });
+                                        });
+                                });
                                 if chosen != slot {
                                     slot_change = Some((idx, slot, chosen));
                                 }
@@ -1487,18 +1510,31 @@ impl ConfigApp {
                                             .to_string();
                                         let name_w = ui.available_width().max(70.0);
                                         let name_id = name_ids[idx];
-                                        let resp = ui.add(
-                                            egui::TextEdit::singleline(&mut name_buf)
-                                                .id(name_id)
-                                                .desired_width(name_w)
-                                                .hint_text(xbemod_common::tr_fmt(
-                                                    "settings.accounts.nickname_hint",
-                                                    &[("slot", &slot.to_string())],
-                                                )),
-                                        );
-                                        if resp.changed() {
-                                            s.config.general.set_account_name(slot, &name_buf);
-                                        }
+                                        ui.add_enabled_ui(enabled, |ui| {
+                                            let resp = ui.add(
+                                                egui::TextEdit::singleline(&mut name_buf)
+                                                    .id(name_id)
+                                                    .desired_width(name_w)
+                                                    .hint_text(xbemod_common::tr_fmt(
+                                                        "settings.accounts.nickname_hint",
+                                                        &[("slot", &slot.to_string())],
+                                                    )),
+                                            );
+                                            if resp.has_focus() {
+                                                ui.ctx().memory_mut(|m| {
+                                                    m.set_focus_lock_filter(
+                                                        name_id,
+                                                        egui::EventFilter {
+                                                            tab: true,
+                                                            ..Default::default()
+                                                        },
+                                                    );
+                                                });
+                                            }
+                                            if resp.changed() {
+                                                s.config.general.set_account_name(slot, &name_buf);
+                                            }
+                                        });
                                     },
                                 );
                             });
@@ -1509,6 +1545,10 @@ impl ConfigApp {
                         s.config.general.switch_accounts[idx] = new_slot;
                         if s.config.general.start_account == Some(old_slot) {
                             s.config.general.start_account = Some(new_slot);
+                        }
+                        if !s.config.general.is_account_enabled(old_slot) {
+                            s.config.general.set_account_enabled(old_slot, true);
+                            s.config.general.set_account_enabled(new_slot, false);
                         }
                         if s.config.general.account_name(new_slot).is_none() {
                             if let Some(old_name) =
@@ -1527,6 +1567,7 @@ impl ConfigApp {
                     }
                     if let Some(idx) = remove_idx {
                         let removed = s.config.general.switch_accounts.remove(idx);
+                        s.config.general.set_account_enabled(removed, true);
                         if s.config.general.start_account == Some(removed) {
                             s.config.general.start_account = None;
                         }
@@ -1534,16 +1575,22 @@ impl ConfigApp {
                 }
 
                 ui.add_space(8.0);
-                let list = &s.config.general.switch_accounts;
-                let summary = if list.is_empty() {
+                let active_list = s.config.general.active_switch_accounts();
+                let disabled_count = s
+                    .config
+                    .general
+                    .switch_accounts
+                    .len()
+                    .saturating_sub(active_list.len());
+                let mut summary = if active_list.is_empty() {
                     xbemod_common::tr("settings.accounts.summary_disabled").to_string()
-                } else if list.len() == 1 {
+                } else if active_list.len() == 1 {
                     xbemod_common::tr_fmt(
                         "settings.accounts.summary_one",
-                        &[("label", &s.config.general.account_label(list[0]))],
+                        &[("label", &s.config.general.account_label(active_list[0]))],
                     )
                 } else {
-                    let order: Vec<String> = list
+                    let order: Vec<String> = active_list
                         .iter()
                         .map(|a| s.config.general.account_label(*a))
                         .collect();
@@ -1552,6 +1599,12 @@ impl ConfigApp {
                         &[("order", &order.join(" -> "))],
                     )
                 };
+                if disabled_count > 0 {
+                    summary.push_str(&xbemod_common::tr_fmt(
+                        "settings.accounts.summary_disabled_suffix",
+                        &[("count", &disabled_count.to_string())],
+                    ));
+                }
                 ui.add(
                     egui::Label::new(RichText::new(summary).color(TEXT_SECONDARY))
                         .wrap(),
@@ -2253,6 +2306,13 @@ impl ConfigApp {
                 ui.separator();
                 ui.add_space(4.0);
                 ui.add_enabled_ui(s.config.donate.request_enabled, |ui| {
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.donate.request_specific_enabled,
+                        xbemod_common::tr("settings.donate.req_specific_enable"),
+                    );
+                    ui.add_space(4.0);
+                    ui.add_enabled_ui(s.config.donate.request_specific_enabled, |ui| {
                     use xbemod_core::donate::request::{
                         all_requestable_units, format_request_spec_entry, parse_request_spec_entry,
                         UnitCategory,
@@ -2644,6 +2704,7 @@ impl ConfigApp {
                         rebuilt.extend(unknown_entries);
                         s.config.donate.request_troops = rebuilt;
                     }
+                    });
                 });
             },
         );
