@@ -112,6 +112,15 @@ pub async fn run_attack_cycle(bot: &mut Bot) -> Result<Option<AttackSummary>> {
                 }
                 crate::control::check_control().await?;
             }
+            let scout_delay = crate::humanize::pre_deploy_scout_delay(&bot.config.humanize);
+            if !scout_delay.is_zero() {
+                tracing::debug!(
+                    "Humanize: pre-deploy scouting observation {}ms",
+                    scout_delay.as_millis()
+                );
+                crate::control::sleep_control(scout_delay).await?;
+                crate::control::check_control().await?;
+            }
             let strategy = bot.config.attack.strategy.clone();
             tracing::warn!(
                 "Initiating {} attack ([G]:{} [E]:{} [D]:{})",

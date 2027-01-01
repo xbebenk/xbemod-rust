@@ -3,6 +3,11 @@
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
 ## [Unreleased]
+- **Human-like Behavior & Randomization Module (`crates/xbemod-core/src/humanize.rs`, `crates/xbemod-common/src/config.rs`, `crates/xbemod-core/src/{bot,lib}.rs`, `crates/xbemod-core/src/attack/{runner,search}.rs`, `crates/xbemod-gui/src/settings.rs`, `crates/xbemod-common/locales/{en,id,ru}.toml`, `ROADMAP.md`)**:
+  - Menambahkan `HumanizeConfig` (`enabled = true`, `timing_jitter_pct = 20`, `shuffle_housekeeping = true`, `occasional_idle_pause = true`) beserta card pengaturan di tab **Notify & Advanced** dan terjemahan `en`/`id`/`ru` (`[settings.humanize]`, `step.human_idle`).
+  - Menerapkan jitter simetris `±%` pada `cycle_interval`, jeda acak antar-akun (`account_switch_delay`), jeda pra-`Next` (`pre_next_search_delay`), jeda observasi pra-deploy (`pre_deploy_scout_delay`), pengacakan urutan 7 tugas housekeeping non-kritis (`Gembox`, `ClearTombstones`, `CollectLootCart`, `DailyBonus`, `Achievements`, `ClanCapitalGold`, `ClearObstacles`), serta jeda istirahat sesekali `3–8s` pasca-serangan & antar-routine (lengkap dengan unit test).
+- **Pre-Switch Blind CC Request Check (`crates/xbemod-core/src/donate/mod.rs`, `crates/xbemod-core/src/bot.rs`)**: Menambahkan `run_pre_switch_chat_routine` pada Step 9d saat multi-account (`switch_accounts.len() > 1`) agar Clan Chat tetap dibuka tanpa menunggu badge merah untuk cek Request CC tepat sebelum rotasi akun, sambil tetap mendahulukan donasi bila badge merah aktif dan Elixir mencukupi.
+- **CSV Attack Script Guide & Sample `Champion` Drop (`GUIDE.md`, `CSV/attack/xbebenkMod-EdragLoon.csv`, `ROADMAP.md`)**: Menambahkan `## 7. CSV Attack Script Guide` di `GUIDE.md` (menuntaskan Section 1 Quick Wins) serta menambahkan baris `DROP |Q|10|1|Champion` pada `xbebenkMod-EdragLoon.csv`.
 
 ## [0.6.0]
 - **Goblin Builder & Goblin Lab Guards (`crates/xbemod-core/src/auto_upgrade/{actions,assets,roi,runner,walls}.rs`, `crates/xbemod-core/src/vision_test.rs`, `crates/xbemod-gui/src/app.rs`, `assets/templates/auto_upgrade/menu/goblin_builder*.png`)**:

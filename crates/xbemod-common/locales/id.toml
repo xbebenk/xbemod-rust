@@ -793,6 +793,15 @@ daily_enabled = "Aktifkan jam operasional harian (waktu lokal PC)"
 active_window = "Jam aktif:"
 daily_hint = "Format 24 jam HH:MM. Mendukung lewat tengah malam seperti 22:00-06:00."
 
+[settings.humanize]
+title = "Perilaku Human-like & Randomisasi"
+sub = "Menambah variasi acak di atas Loop Intervals Village, jeda scouting, dan urutan tugas"
+enabled = "Aktifkan perilaku human-like & randomisasi"
+jitter_pct = "Jitter waktu:"
+jitter_tip = "Variasi acak +/-% pada cycle interval dan jeda pindah akun (0-40%, default 20%)."
+shuffle_housekeeping = "Acak urutan tugas housekeeping mandiri setiap siklus"
+idle_pause = "Jeda istirahat singkat sesekali (3-8 detik) pasca-serang & antar-rutinitas"
+
 [settings.prefs]
 title = "Data Supercell ID (shared_prefs)"
 sub = "Tarik backup akun dari MuMu atau kirim shared_prefs (butuh Root ON di MuMu)"
@@ -897,6 +906,7 @@ bb_walls = "Builder Base: upgrade tembok"
 bb_upgrade = "Builder Base: auto-upgrade"
 bb_attack = "Builder Base: menyerang"
 bb_return = "Builder Base: kembali ke Main Village"
+human_idle = "Jeda istirahat singkat"
 
 [notify]
 test_title = "xbeMod Tes Discord"

@@ -2900,6 +2900,47 @@ impl ConfigApp {
                 });
             },
         );
+
+        self.card_with_icon(
+            ui,
+            icons::ROBOT,
+            xbemod_common::tr("settings.humanize.title"),
+            Some(xbemod_common::tr("settings.humanize.sub")),
+            |s, ui| {
+                widgets::toggle_switch(
+                    ui,
+                    &mut s.config.humanize.enabled,
+                    xbemod_common::tr("settings.humanize.enabled"),
+                );
+                ui.add_space(4.0);
+                ui.add_enabled_ui(s.config.humanize.enabled, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(xbemod_common::tr("settings.humanize.jitter_pct"))
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut s.config.humanize.timing_jitter_pct)
+                                .range(0..=40)
+                                .suffix("%"),
+                        )
+                        .on_hover_text(xbemod_common::tr("settings.humanize.jitter_tip"));
+                    });
+                    ui.add_space(4.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.humanize.shuffle_housekeeping,
+                        xbemod_common::tr("settings.humanize.shuffle_housekeeping"),
+                    );
+                    ui.add_space(4.0);
+                    widgets::toggle_switch(
+                        ui,
+                        &mut s.config.humanize.occasional_idle_pause,
+                        xbemod_common::tr("settings.humanize.idle_pause"),
+                    );
+                });
+            },
+        );
     }
 
     fn card_shared_prefs(&mut self, ui: &mut egui::Ui) {

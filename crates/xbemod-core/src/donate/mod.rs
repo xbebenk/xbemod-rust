@@ -1040,9 +1040,19 @@ pub async fn run_donate_cc(bot: &mut Bot) -> Result<usize> {
 
 /// Periodic hook called from `Bot::main_loop_iteration`:
 /// - Checks red badge on MainScreen (free pixel check) when `donate_enabled`.
-/// - If badge is present & Elixir allows -> donate first, then request if due.
-/// - Otherwise if request is due -> request first, then donate if Elixir allows.
+/// - If badge is present & Elixir allows -> donate first, then piggyback CC request.
 pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
+    maybe_run_chat_routine_opts(bot, false).await
+}
+
+/// Pre-switch chat hook called right before rotating to the next account:
+/// always opens Clan Chat blindly (without requiring a red badge) when `request_enabled`
+/// is on, while still handling donations first if the red badge is active and Elixir allows.
+pub async fn run_pre_switch_chat_routine(bot: &mut Bot) -> Result<()> {
+    maybe_run_chat_routine_opts(bot, true).await
+}
+
+async fn maybe_run_chat_routine_opts(bot: &mut Bot, force_request: bool) -> Result<()> {
     if bot.in_chat_routine {
         return Ok(());
     }
@@ -1051,7 +1061,7 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
         return Ok(());
     }
     bot.in_chat_routine = true;
-    let res = maybe_run_chat_routine_inner(bot, &donate_cfg).await;
+    let res = maybe_run_chat_routine_inner(bot, &donate_cfg, force_request).await;
     bot.in_chat_routine = false;
     res
 }
@@ -1059,8 +1069,10 @@ pub async fn maybe_run_chat_routine(bot: &mut Bot) -> Result<()> {
 async fn maybe_run_chat_routine_inner(
     bot: &mut Bot,
     donate_cfg: &xbemod_common::config::DonateConfig,
+    force_request: bool,
 ) -> Result<()> {
-    if !donate_cfg.donate_enabled {
+    let want_blind_request = force_request && donate_cfg.request_enabled;
+    if !donate_cfg.donate_enabled && !want_blind_request {
         return Ok(());
     }
 
@@ -1070,11 +1082,12 @@ async fn maybe_run_chat_routine_inner(
         crate::screen::check_main_screen(&analyzer, &main_screen, &bot.screen_cfg)
     };
     if main_kind.is_none() {
-        tracing::debug!("donate: skip badge check (screen is not MainScreen Normal/BuilderBase)");
+        tracing::debug!("donate: skip chat check (screen is not MainScreen Normal/BuilderBase)");
         return Ok(());
     }
 
-    if donate_cfg.min_elixir_to_donate > 0 {
+    let mut donate_allowed = donate_cfg.donate_enabled;
+    if donate_allowed && donate_cfg.min_elixir_to_donate > 0 {
         if let Some(el) = resolve_elixir_for_donate(bot, Some(&main_screen)) {
             if el < donate_cfg.min_elixir_to_donate {
                 tracing::info!(
@@ -1083,41 +1096,59 @@ async fn maybe_run_chat_routine_inner(
                     donate_cfg.min_elixir_to_donate,
                     main_kind
                 );
-                return Ok(());
+                donate_allowed = false;
             }
         }
     }
 
-    let badge_state = check_chat_badge(&main_screen, &bot.screen_cfg);
-    if badge_state != Some(true) {
+    let has_active_badge = if donate_allowed {
+        let badge_state = check_chat_badge(&main_screen, &bot.screen_cfg);
+        if badge_state != Some(true) {
+            false
+        } else {
+            let badge_cooldown = bot
+                .last_donate_empty
+                .map(|t| t.elapsed() < Duration::from_secs(60))
+                .unwrap_or(false);
+            if badge_cooldown {
+                tracing::debug!(
+                    "donate: red badge active on {:?} but 60s empty-donate cooldown active, skip donate",
+                    main_kind
+                );
+                false
+            } else {
+                true
+            }
+        }
+    } else {
+        false
+    };
+
+    if !has_active_badge && !want_blind_request {
         return Ok(());
     }
 
-    let badge_cooldown = bot
-        .last_donate_empty
-        .map(|t| t.elapsed() < Duration::from_secs(60))
-        .unwrap_or(false);
-    if badge_cooldown {
-        tracing::debug!(
-            "donate: red badge active on {:?} but 60s empty-donate cooldown active, skip",
+    if has_active_badge {
+        tracing::info!(
+            "donate: new chat red badge detected on {:?} -> prioritizing donatecc",
             main_kind
         );
-        return Ok(());
+    } else {
+        tracing::info!(
+            "request (pre-switch): opening Clan Chat blindly (no badge check) on {:?} before switching account",
+            main_kind
+        );
     }
-
-    tracing::info!(
-        "donate: new chat red badge detected on {:?} -> prioritizing donatecc",
-        main_kind
-    );
 
     if !open_clan_chat(bot).await? {
         return Ok(());
     }
 
-    // Badge merah terdeteksi -> Donate dulu, lalu sekalian coba Request tanpa interval selagi chat terbuka.
-    let served = run_donate_cc_in_open_chat(bot).await?;
-    bot.last_donate = Some(Instant::now());
-    bot.last_donate_empty = if served == 0 { Some(Instant::now()) } else { None };
+    if has_active_badge {
+        let served = run_donate_cc_in_open_chat(bot).await?;
+        bot.last_donate = Some(Instant::now());
+        bot.last_donate_empty = if served == 0 { Some(Instant::now()) } else { None };
+    }
     if donate_cfg.request_enabled {
         let _ = run_request_cc_in_open_chat(bot).await?;
     }

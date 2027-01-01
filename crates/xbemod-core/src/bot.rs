@@ -1599,6 +1599,9 @@ impl Bot {
                 );
                 break;
             }
+            if let Some(cont) = self.maybe_human_idle_pause("post-attack").await {
+                return Ok((did_attack, mid_halted, Some(cont)));
+            }
         }
 
         self.visit_attacks_done = 0;
@@ -2355,11 +2358,17 @@ impl Bot {
                     if self.just_switched_account {
                         self.just_switched_account = false;
                         if self.account_cursor != 0 {
-                            // Baru pindah akun & masih ada akun lain di putaran ini: lanjut cepat
-                            self.sleep_responsive(Duration::from_secs(2)).await;
+                            // Baru pindah akun & masih ada akun lain di putaran ini: jeda human-like antar-akun
+                            let sw_delay = crate::humanize::account_switch_delay(&self.config.humanize);
+                            tracing::debug!(
+                                "Humanize: account-switch settle pause {}ms",
+                                sw_delay.as_millis()
+                            );
+                            self.sleep_responsive(sw_delay).await;
                         } else {
-                            // Sudah kembali ke akun pertama: tunggu sampai task berikutnya jatuh tempo
-                            let wait = self.cycle_interval.max(self.time_until_next_task());
+                            // Sudah kembali ke akun pertama: tunggu sampai task berikutnya jatuh tempo + jitter
+                            let base_wait = self.cycle_interval.max(self.time_until_next_task());
+                            let wait = crate::humanize::jitter_duration(base_wait, &self.config.humanize);
                             tracing::info!(
                                 "All accounts cycle finished (sleeping {}s before next cycle)",
                                 wait.as_secs()
@@ -2367,7 +2376,8 @@ impl Bot {
                             self.sleep_responsive(wait).await;
                         }
                     } else {
-                        self.sleep_responsive(self.cycle_interval).await;
+                        let wait = crate::humanize::jitter_duration(self.cycle_interval, &self.config.humanize);
+                        self.sleep_responsive(wait).await;
                     }
                 }
                 Err(e) => {
@@ -2507,6 +2517,21 @@ impl Bot {
             let remaining = deadline.saturating_duration_since(Instant::now());
             tokio::time::sleep(remaining.min(step)).await;
         }
+    }
+
+    /// Occasional short idle pause (3-8s) to break rigid robotic cadence between routines.
+    async fn maybe_human_idle_pause(&mut self, context: &str) -> Option<bool> {
+        let Some(ms) = crate::humanize::occasional_idle_pause_ms(&self.config.humanize) else {
+            return None;
+        };
+        tracing::info!(
+            "Humanize: occasional idle pause {:.1}s ({})",
+            ms as f32 / 1000.0,
+            context
+        );
+        self.set_telemetry_step(xbemod_common::tr("step.human_idle"));
+        self.sleep_responsive(Duration::from_millis(ms)).await;
+        self.check_abort()
     }
 
     /// Single iteration of the main loop.
@@ -2656,7 +2681,7 @@ impl Bot {
             );
         }
 
-        // 6. Collect resources & Gembox (skip jika halted & skip_collect_when_full aktif)
+        // 6. Collect resources (skip jika halted & skip_collect_when_full aktif)
         let skip_collect_full = halted && self.config.search.skip_collect_when_full;
         if skip_collect_full {
             tracing::info!("Skip Collect Resources: storage full (skip_collect_when_full=true).");
@@ -2667,24 +2692,7 @@ impl Bot {
                 .last_collect
                 .map(|t| t.elapsed() >= self.collect_interval)
                 .unwrap_or(true);
-        let should_gembox = self.config.village.collect_gembox
-            && self
-                .last_gembox_check
-                .map(|t| t.elapsed() >= self.collect_interval)
-                .unwrap_or(true);
-        if should_gembox {
-            self.set_telemetry_step(xbemod_common::tr("step.collect_gembox"));
-            let _ = crate::village::gembox::collect_gembox(self).await?;
-            if let Some(cont) = self.check_abort() {
-                return Ok(cont);
-            }
-            let now = Instant::now();
-            self.last_gembox_check = Some(now);
-            if should_collect {
-                // collect_gembox sudah menjalankan collect_resources di dalamnya.
-                self.last_collect = Some(now);
-            }
-        } else if should_collect {
+        if should_collect {
             if let Some(cont) = self.ensure_converged().await? {
                 return Ok(cont);
             }
@@ -2696,42 +2704,77 @@ impl Bot {
             self.last_collect = Some(Instant::now());
         }
 
-        if self.config.village.clear_tombstones
-            && is_cooldown_due(self.last_tombstones_check, self.collect_interval, Instant::now())
-        {
-            if let Some(cont) = self.ensure_converged().await? {
-                return Ok(cont);
-            }
-            self.check_clear_tombstones().await?;
-            if let Some(cont) = self.check_abort() {
-                return Ok(cont);
-            }
-        }
-        if self.config.village.collect_loot_cart
-            && is_cooldown_due(self.last_loot_cart_check, self.collect_interval, Instant::now())
-        {
-            if let Some(cont) = self.ensure_converged().await? {
-                return Ok(cont);
-            }
-            self.check_collect_loot_cart().await?;
-            if let Some(cont) = self.check_abort() {
-                return Ok(cont);
-            }
-        }
         self.maybe_check_chat_on_main_screen().await?;
         if let Some(cont) = self.check_abort() {
             return Ok(cont);
         }
 
-        // 7. Post-attack village checks (Daily Bonus, Achievements, Free Magic Items, Clan Capital Gold, Clear Obstacles)
-        self.check_daily_bonus().await?;
-        self.check_achievements().await?;
+        // 7. Safe Housekeeping Tasks (shuffled when humanize.shuffle_housekeeping=true)
+        let hk_order = crate::humanize::housekeeping_task_order(&self.config.humanize);
+        if self.config.humanize.enabled && self.config.humanize.shuffle_housekeeping {
+            tracing::debug!("Humanize: housekeeping order = {:?}", hk_order);
+        }
+        for task in hk_order {
+            match task {
+                crate::humanize::HousekeepingTask::Gembox => {
+                    if self.config.village.collect_gembox
+                        && is_cooldown_due(self.last_gembox_check, self.collect_interval, Instant::now())
+                    {
+                        self.set_telemetry_step(xbemod_common::tr("step.collect_gembox"));
+                        let _ = crate::village::gembox::collect_gembox(self).await?;
+                        self.last_gembox_check = Some(Instant::now());
+                    }
+                }
+                crate::humanize::HousekeepingTask::ClearTombstones => {
+                    if self.config.village.clear_tombstones
+                        && is_cooldown_due(self.last_tombstones_check, self.collect_interval, Instant::now())
+                    {
+                        if let Some(cont) = self.ensure_converged().await? {
+                            return Ok(cont);
+                        }
+                        self.check_clear_tombstones().await?;
+                    }
+                }
+                crate::humanize::HousekeepingTask::CollectLootCart => {
+                    if self.config.village.collect_loot_cart
+                        && is_cooldown_due(self.last_loot_cart_check, self.collect_interval, Instant::now())
+                    {
+                        if let Some(cont) = self.ensure_converged().await? {
+                            return Ok(cont);
+                        }
+                        self.check_collect_loot_cart().await?;
+                    }
+                }
+                crate::humanize::HousekeepingTask::DailyBonus => {
+                    self.check_daily_bonus().await?;
+                }
+                crate::humanize::HousekeepingTask::Achievements => {
+                    self.check_achievements().await?;
+                }
+                crate::humanize::HousekeepingTask::ClanCapitalGold => {
+                    self.collect_clan_capital_gold().await?;
+                }
+                crate::humanize::HousekeepingTask::ClearObstacles => {
+                    self.check_clear_obstacles().await?;
+                }
+            }
+            if let Some(cont) = self.check_abort() {
+                return Ok(cont);
+            }
+        }
         self.check_free_magic_items().await?;
-        self.collect_clan_capital_gold().await?;
+        if let Some(cont) = self.check_abort() {
+            return Ok(cont);
+        }
         self.check_trader().await?;
-        self.check_clear_obstacles().await?;
+        if let Some(cont) = self.check_abort() {
+            return Ok(cont);
+        }
         self.maybe_check_chat_on_main_screen().await?;
         if let Some(cont) = self.check_abort() {
+            return Ok(cont);
+        }
+        if let Some(cont) = self.maybe_human_idle_pause("between-routines").await {
             return Ok(cont);
         }
 
@@ -2803,8 +2846,17 @@ impl Bot {
             }
         }
 
-        // 9d. Final chat/request check right before switching account (catches timers/badges after 9b/9c)
-        self.maybe_check_chat_on_main_screen().await?;
+        // 9d. Final chat/request check right before switching account (blind request check when switching)
+        if self.switch_accounts.len() > 1 {
+            if !self.in_chat_routine
+                && (self.config.donate.request_enabled || self.config.donate.donate_enabled)
+            {
+                self.set_telemetry_step(xbemod_common::tr("step.check_chat"));
+                crate::donate::run_pre_switch_chat_routine(self).await?;
+            }
+        } else {
+            self.maybe_check_chat_on_main_screen().await?;
+        }
         if let Some(cont) = self.check_abort() {
             return Ok(cont);
         }

@@ -26,6 +26,9 @@ pub struct BotConfig {
     pub village: VillageTasksConfig,
     /// Scheduled background tasks (boosts, clock tower, shield).
     pub scheduler: SchedulerConfig,
+    /// Human-like behavior & randomization settings.
+    #[serde(default)]
+    pub humanize: HumanizeConfig,
     /// Advanced runtime tuning.
     pub advanced: AdvancedConfig,
 }
@@ -41,6 +44,7 @@ impl Default for BotConfig {
             notify: NotifyConfig::default(),
             village: VillageTasksConfig::default(),
             scheduler: SchedulerConfig::default(),
+            humanize: HumanizeConfig::default(),
             advanced: AdvancedConfig::default(),
         }
     }
@@ -1161,6 +1165,31 @@ mod scheduler_window_tests {
         // Invalid bound fails open
         cfg.daily_active_start = "invalid".to_string();
         assert!(cfg.is_within_active_window(12, 0));
+    }
+}
+
+/// Human-like timing jitter, housekeeping shuffle, and occasional idle pauses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HumanizeConfig {
+    /// Master toggle for human-like behavior & randomization.
+    pub enabled: bool,
+    /// Timing jitter percentage applied to cycle & switch delays (0..=40, default: 20).
+    pub timing_jitter_pct: u8,
+    /// Randomize execution order of independent non-critical housekeeping tasks each cycle.
+    pub shuffle_housekeeping: bool,
+    /// Enable occasional short idle pauses (3-8s) between routines or post-attack.
+    pub occasional_idle_pause: bool,
+}
+
+impl Default for HumanizeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timing_jitter_pct: 20,
+            shuffle_housekeeping: true,
+            occasional_idle_pause: true,
+        }
     }
 }
 

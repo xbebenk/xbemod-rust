@@ -12,6 +12,7 @@ pub mod clan_games;
 pub mod control;
 pub mod donate;
 pub mod helpers;
+pub mod humanize;
 pub mod notify;
 pub mod screen;
 pub mod state;

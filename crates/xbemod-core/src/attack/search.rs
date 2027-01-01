@@ -958,6 +958,11 @@ fn save_timeout_frame(bot: &Bot, frame: Option<&Image>, label: &str) -> Option<S
 
 /// Tap Next on `AttackPage` and wait until the next opponent village loads.
 pub async fn click_next_base(bot: &mut Bot) -> Result<()> {
+    let pre_next = crate::humanize::pre_next_search_delay(&bot.config.humanize);
+    if !pre_next.is_zero() {
+        tracing::debug!("Humanize: pre-Next scouting pause {}ms", pre_next.as_millis());
+        sleep_control(pre_next).await?;
+    }
     tracing::info!("Search: tap Next button {:?}", bot.attack_roi.next_btn);
     tap_rect_random(&*bot.emulator, bot.attack_roi.next_btn).await?;
     sleep_control(Duration::from_millis(1200)).await?;

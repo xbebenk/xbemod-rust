@@ -793,6 +793,15 @@ daily_enabled = "Enable daily active window (local PC time)"
 active_window = "Active hours:"
 daily_hint = "24h HH:MM format. Overnight windows like 22:00-06:00 are supported."
 
+[settings.humanize]
+title = "Human-like Behavior & Randomization"
+sub = "Adds randomized jitter on top of Village Loop Intervals, scouting delays, and task order"
+enabled = "Enable human-like behavior & randomization"
+jitter_pct = "Timing jitter:"
+jitter_tip = "Symmetric +/-% jitter on cycle intervals and account switch delays (0-40%, default 20%)."
+shuffle_housekeeping = "Shuffle independent housekeeping tasks each cycle"
+idle_pause = "Occasional short idle pauses (3-8s) post-attack & between routines"
+
 [settings.prefs]
 title = "Supercell ID Data (shared_prefs)"
 sub = "Pull account backup from MuMu or push shared_prefs (requires Root ON in MuMu)"
@@ -897,6 +906,7 @@ bb_walls = "Builder Base: upgrading walls"
 bb_upgrade = "Builder Base: upgrading"
 bb_attack = "Builder Base: attacking"
 bb_return = "Builder Base: returning to Main Village"
+human_idle = "Short idle pause"
 
 [notify]
 test_title = "xbeMod Discord Test"

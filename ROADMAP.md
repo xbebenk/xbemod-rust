@@ -24,10 +24,10 @@ Ringkasan fitur dari referensi `xbeMOD v1.2.6[#140]` (MyBot v7.9.9) yang disepak
   - [ ] `Book of Heroes` (`> X days`)
   - [ ] `Use Pet Potion`
 - [ ] **Builder Base — `Optimize BOB Control`**: Prioritaskan quest pembukaan 6th Builder.
-- [ ] **Human-like Behavior & Randomization Module**:
-  - [ ] **Timing & Interval Jitter**: Variasi jeda acak pada `cycle_interval` (±15–25%), jeda antar-akun, delay observasi/scouting sebelum deploy, dan jeda acak sebelum klik `Next` saat search.
-  - [ ] **Safe Housekeeping Task Shuffle**: Acak urutan tugas mandiri non-kritis (`Achievements`, `Daily Bonus`, `Clear Obstacles`, `Clear Tombstones`, `Collect LootCart`, `Gembox`, `Clan Capital Gold`) tanpa mengubah alur inti sekuensial (`FirstCheck -> Collect -> Upgrade/Wall -> Attack`) agar builder & resource tidak terbuang sia-sia.
-  - [ ] **Occasional Human Idle Pause**: Jeda istirahat singkat (3–8 detik) yang muncul sesekali antar-routine atau pasca-serangan.
+- [x] **Human-like Behavior & Randomization Module**:
+  - [x] **Timing & Interval Jitter**: Variasi jeda acak pada `cycle_interval` (±15–25%), jeda antar-akun, delay observasi/scouting sebelum deploy, dan jeda acak sebelum klik `Next` saat search.
+  - [x] **Safe Housekeeping Task Shuffle**: Acak urutan tugas mandiri non-kritis (`Achievements`, `Daily Bonus`, `Clear Obstacles`, `Clear Tombstones`, `Collect LootCart`, `Gembox`, `Clan Capital Gold`) tanpa mengubah alur inti sekuensial (`FirstCheck -> Collect -> Upgrade/Wall -> Attack`) agar builder & resource tidak terbuang sia-sia.
+  - [x] **Occasional Human Idle Pause**: Jeda istirahat singkat (3–8 detik) yang muncul sesekali antar-routine atau pasca-serangan.
 
 ## 3. Belakangan / Menunggu Kondisi Khusus
 - [x] **Sell Item From MagicBox**: Alur `free_magic_items` sudah ada; tinggal tunggu kejadian storage penuh untuk menangkap template.
