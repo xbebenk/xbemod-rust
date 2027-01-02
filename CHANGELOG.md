@@ -3,6 +3,14 @@
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
 ## [Unreleased]
+- **Specific CC Request — 77 Template `30x30` & Hapus Fallback (`assets/templates/donate/request_picker/*.png`, `crates/xbemod-core/src/donate/request.rs`)**:
+  - Memperbarui seluruh 77 template unit di `assets/templates/donate/request_picker/` ke crop `30x30` dari popup `Edit Request` (bebas badge level kiri bawah & tombol `-` kanan bawah).
+  - Menghapus `REQ_SLOTS_DIR`, `REQ_FALLBACK_DIRS`, `slot_templates`, dan `load_with_overrides` di `donate/request.rs` agar `RequestTemplateSet` dan `inspect_request_slots` menggunakan single source of truth murni dari `assets/templates/donate/request_picker/` tanpa fallback diam-diam (log `warn!` bila kosong, `debug!` jumlah template).
+  - Menaikkan `EDIT_PICKER_DEFAULT_MIN_CONF` dari `0.80` ke `0.90` untuk menghilangkan false positive tipis pada `picker_raw` (terverifikasi live pada kasus 8 slot: slot atas `0.91..0.98`, picker `[ON]` `9/9` `1.00`, `0` false positive).
+- **xbeMod Dev Studio — Fixed Crop 1-Click, Raw Scroll Zoom, Async Dialog & `Ctrl+S` (`tools/dev-studio/src/{roi_tab,canvas,main}.rs`)**:
+  - Menambahkan mode `Fixed Crop (1-click)` di tab `2. ROI & Template` dengan input `W/H` (default `30x30`), preset cepat (`24x24`, `30x30`, `36x36`, `40x40`, `50x50`), dan live hover preview kotak berpusat di cursor.
+  - Mengganti `smooth_scroll_delta.y` ke `raw_scroll_delta.y` dengan skala `1.12_f32.powf((scroll / 60.0).clamp(-1.0, 1.0))` agar 1 notch scroll tidak lagi meloncat zoom ~4x.
+  - Memindahkan dialog `Open PNG...` dan `Save As PNG...` ke background thread (`BgEvent`) dengan owner WinForms `TopMost` + `CREATE_NO_WINDOW` agar UI tidak hang/putih (*Not Responding*), serta menambahkan shortcut keyboard `Ctrl+S` di tab `2. ROI & Template`.
 - **Specific CC Request — Strip Main Inspection, `EditPartial` & Raw Full-ROI Picker (`crates/xbemod-core/src/donate/{roi,request}.rs`, `crates/xbemod-core/src/vision_test.rs`, `assets/templates/donate/request_picker/x_amount.png`)**:
   - Menambahkan 3 ROI strip mode `Main` (`req_win_cap_strip_rect`, `req_win_qty_strip_rect`, `req_win_icons_strip_rect`), template `x_amount.png`, `inspect_main_request_strip`, dan `evaluate_main_request_decision` (`MainEditMode::{NoEdit, EditAll, EditPartial}`) yang membedakan slot editable vs gray/locked via chroma check (`>= 12.0`).
   - Mengganti pemindaian picker grid kaku `2x8` dengan full-ROI `All(NMS)` (`scan_edit_picker_raw` untuk `Test Request CC` dan `scan_edit_picker_for_targets` + local rival check untuk loop live) agar kebal terhadap offset scroll horizontal dan menghilangkan false positive/dobel (terverifikasi live: `9/9` Siege `0.98..1.00`, `EditPartial` `BattleBlimp:1 -> StoneSlammer:1` terkirim bersih).

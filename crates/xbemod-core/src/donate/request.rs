@@ -563,14 +563,7 @@ pub fn is_current_request_matching(
 
 pub const COC_REQUEST_FONT: &str = "coc-request";
 const DONATE_BUTTONS_DIR: &str = "assets/templates/donate/buttons";
-const REQ_SLOTS_DIR: &str = "assets/templates/donate/request_slots";
 const REQ_PICKER_DIR: &str = "assets/templates/donate/request_picker";
-const REQ_FALLBACK_DIRS: &[&str] = &[
-    "assets/templates/donate/troops",
-    "assets/templates/donate/spells",
-    "assets/templates/donate/sieges",
-    "assets/templates/donate/events",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestPopupMode {
@@ -584,7 +577,6 @@ pub struct RequestTemplateSet {
     pub confirm_btn: Option<xbemod_vision::Template>,
     pub send_btn: Option<xbemod_vision::Template>,
     pub x_amount_tmpl: Option<xbemod_vision::Template>,
-    pub slot_templates: Vec<(String, xbemod_vision::Template)>,
     pub picker_templates: Vec<(String, xbemod_vision::Template)>,
 }
 
@@ -637,25 +629,17 @@ fn load_dir_templates(dirs: &[&str], scales: Vec<f32>) -> Vec<(String, xbemod_vi
 }
 
 impl RequestTemplateSet {
-    fn load_with_overrides(override_dir: &str) -> Vec<(String, xbemod_vision::Template)> {
-        let overrides = load_dir_templates(&[override_dir], vec![1.0]);
-        let override_keys: std::collections::HashSet<String> = overrides
-            .iter()
-            .map(|(s, _)| canonical_donate_stem(s).to_ascii_lowercase())
-            .collect();
-        let mut combined = overrides;
-        for (stem, tmpl) in load_dir_templates(REQ_FALLBACK_DIRS, vec![1.0]) {
-            let key = canonical_donate_stem(&stem).to_ascii_lowercase();
-            if !override_keys.contains(&key) {
-                combined.push((stem, tmpl));
-            }
-        }
-        combined
-    }
-
     pub fn load() -> Self {
-        let slot_templates = Self::load_with_overrides(REQ_SLOTS_DIR);
-        let picker_templates = Self::load_with_overrides(REQ_PICKER_DIR);
+        let picker_templates = load_dir_templates(&[REQ_PICKER_DIR], vec![1.0]);
+        if picker_templates.is_empty() {
+            tracing::warn!("request: no templates loaded from {}", REQ_PICKER_DIR);
+        } else {
+            tracing::debug!(
+                "request: loaded {} templates from {} (no fallback)",
+                picker_templates.len(),
+                REQ_PICKER_DIR
+            );
+        }
         let x_amount_path = std::path::Path::new(REQ_PICKER_DIR).join("x_amount.png");
         let x_amount_tmpl = if xbemod_vision::assets::exists(&x_amount_path) {
             xbemod_vision::Template::load(&x_amount_path)
@@ -671,7 +655,6 @@ impl RequestTemplateSet {
             confirm_btn: load_btn("confirm_request_btn"),
             send_btn: load_btn("send_request_btn"),
             x_amount_tmpl,
-            slot_templates,
             picker_templates,
         }
     }
@@ -1433,7 +1416,7 @@ pub fn inspect_request_slots(
             (strip_rect.1 + strip_rect.3 as i32).min(sh as i32),
         );
         if let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(screen, bounds) {
-            for (stem, tmpl) in &tset.slot_templates {
+            for (stem, tmpl) in &tset.picker_templates {
                 if let Some(m) = probe.find_best_cached(&cache, tmpl) {
                     let canon = canonical_donate_stem(stem).to_string();
                     if let Some(cat) = unit_category(&canon) {
@@ -1586,7 +1569,7 @@ impl PickerHit {
 }
 
 const EDIT_PICKER_NMS_IOU: f32 = 0.30;
-const EDIT_PICKER_DEFAULT_MIN_CONF: f32 = 0.80;
+const EDIT_PICKER_DEFAULT_MIN_CONF: f32 = 0.90;
 
 fn box_iou(a: Rect, b: Rect) -> f32 {
     let ax1 = a.0;
