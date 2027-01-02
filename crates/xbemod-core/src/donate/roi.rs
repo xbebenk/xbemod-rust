@@ -35,6 +35,12 @@ pub struct DonateRoiConfig {
     pub req_win_siege_cap_rect: Rect,
     /// Active requested unit slots strip in Request Reinforcements popup.
     pub req_win_slots_rect: Rect,
+    /// Combined header strip ROI for Troop/Spell/Siege capacities (`cur/max`) in Request Reinforcements popup.
+    pub req_win_cap_strip_rect: Rect,
+    /// Combined horizontal strip ROI for `x_amount.png` anchors and `Nx` quantity OCR in Request Reinforcements popup.
+    pub req_win_qty_strip_rect: Rect,
+    /// Combined horizontal strip ROI for unit card portraits in Request Reinforcements popup.
+    pub req_win_icons_strip_rect: Rect,
     /// Search region for the pencil/Edit button in Request Reinforcements popup.
     pub req_win_edit_btn_rect: RectBounds,
 
@@ -74,6 +80,9 @@ impl Default for DonateRoiConfig {
             req_win_spell_cap_rect: (494, 161, 41, 17),
             req_win_siege_cap_rect: (608, 161, 40, 16),
             req_win_slots_rect: (287, 222, 470, 84),
+            req_win_cap_strip_rect: (333, 155, 343, 34),
+            req_win_qty_strip_rect: (287, 196, 470, 26),
+            req_win_icons_strip_rect: (287, 222, 470, 90),
             req_win_edit_btn_rect: rect_bounds((747, 148, 48, 43)),
 
             edit_troop_cap_rect: (247, 108, 69, 17),

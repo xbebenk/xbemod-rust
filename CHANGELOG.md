@@ -3,6 +3,14 @@
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
 ## [Unreleased]
+- **Specific CC Request — Strip Main Inspection, `EditPartial` & Raw Full-ROI Picker (`crates/xbemod-core/src/donate/{roi,request}.rs`, `crates/xbemod-core/src/vision_test.rs`, `assets/templates/donate/request_picker/x_amount.png`)**:
+  - Menambahkan 3 ROI strip mode `Main` (`req_win_cap_strip_rect`, `req_win_qty_strip_rect`, `req_win_icons_strip_rect`), template `x_amount.png`, `inspect_main_request_strip`, dan `evaluate_main_request_decision` (`MainEditMode::{NoEdit, EditAll, EditPartial}`) yang membedakan slot editable vs gray/locked via chroma check (`>= 12.0`).
+  - Mengganti pemindaian picker grid kaku `2x8` dengan full-ROI `All(NMS)` (`scan_edit_picker_raw` untuk `Test Request CC` dan `scan_edit_picker_for_targets` + local rival check untuk loop live) agar kebal terhadap offset scroll horizontal dan menghilangkan false positive/dobel (terverifikasi live: `9/9` Siege `0.98..1.00`, `EditPartial` `BattleBlimp:1 -> StoneSlammer:1` terkirim bersih).
+  - Menyambungkan `inspect_main_request_strip`, `evaluate_main_request_decision`, dukungan `EditPartial` (hanya menghapus `to_delete` sambil mempertahankan slot editable yang sudah benar), dan guard pembatalan sebelum Confirm/Send (`RequestExecutionOutcome::IncompleteEdit`) ke `execute_specific_cc_request`.
+  - Menghapus dead code `all_main_slots_confident`.
+- **xbeMod Dev Studio — Template Search (in ROI) (`tools/dev-studio/src/{roi_tab,main,canvas}.rs`)**:
+  - Menambahkan seksi `Template Search (in ROI)` di tab `2. ROI & Template` (`Full Screen` vs ROI drag, `Best (1/tmpl)` vs `All (NMS)`, `Min Conf`, `NMS IoU`, custom `Scales`, filter grup/teks, multi-select checklist, `best near-miss`, dan overlay kotak+label+titik tengah).
+  - Menghapus field `rel_path` yang tidak terpakai pada `TmplHit`.
 - **Screencap & Multi-Instance Recovery Timeout Hardening (`crates/xbemod-emulator/src/{capture,launch}.rs`, `crates/xbemod-core/src/bot.rs`)**:
   - Menaikkan timeout `run_screencap` dari `15s` ke `20s` dengan 1x retry (jeda `1s`) sebelum mengembalikan error timeout.
   - Menambahkan 1x retry jeda `3s` di `Bot::ensure_ready` saat `ensure_game_alive` gagal karena `screencap timed out` (tetap menghormati `Stop`) sebelum memicu `emulator.relaunch()`.

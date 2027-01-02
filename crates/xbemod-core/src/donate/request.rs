@@ -583,6 +583,7 @@ pub struct RequestTemplateSet {
     pub remove_btn: Option<xbemod_vision::Template>,
     pub confirm_btn: Option<xbemod_vision::Template>,
     pub send_btn: Option<xbemod_vision::Template>,
+    pub x_amount_tmpl: Option<xbemod_vision::Template>,
     pub slot_templates: Vec<(String, xbemod_vision::Template)>,
     pub picker_templates: Vec<(String, xbemod_vision::Template)>,
 }
@@ -617,6 +618,9 @@ fn load_dir_templates(dirs: &[&str], scales: Vec<f32>) -> Vec<(String, xbemod_vi
                 continue;
             }
             if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                if stem.eq_ignore_ascii_case("x_amount") {
+                    continue;
+                }
                 files.push((stem.to_string(), p));
             }
         }
@@ -652,12 +656,21 @@ impl RequestTemplateSet {
     pub fn load() -> Self {
         let slot_templates = Self::load_with_overrides(REQ_SLOTS_DIR);
         let picker_templates = Self::load_with_overrides(REQ_PICKER_DIR);
+        let x_amount_path = std::path::Path::new(REQ_PICKER_DIR).join("x_amount.png");
+        let x_amount_tmpl = if xbemod_vision::assets::exists(&x_amount_path) {
+            xbemod_vision::Template::load(&x_amount_path)
+                .ok()
+                .map(|t| t.with_name("x_amount").with_scales(vec![1.0]))
+        } else {
+            None
+        };
 
         Self {
             edit_btn: load_btn("edit_request_btn"),
             remove_btn: load_btn("remove_slot_btn"),
             confirm_btn: load_btn("confirm_request_btn"),
             send_btn: load_btn("send_request_btn"),
+            x_amount_tmpl,
             slot_templates,
             picker_templates,
         }
@@ -741,7 +754,442 @@ pub fn detect_request_popup_mode(
 }
 
 fn isolate_request_text(img: &xbemod_vision::ImageBuf) -> xbemod_vision::ImageBuf {
-    xbemod_vision::ocr::isolate_target_color(img, [0xF9, 0xFB, 0xFD], 30, 6, true, 120)
+    xbemod_vision::ocr::isolate_target_color(img, [0xFF, 0xFF, 0xFF], 35, 6, true, 120)
+}
+
+const MAIN_SLOT_ACTIVE_MIN_CHROMA: f32 = 12.0;
+const MAIN_X_AMOUNT_MIN_CONF: f32 = 0.70;
+const MAIN_ICON_MIN_CONF: f32 = 0.85;
+
+#[derive(Debug, Clone)]
+pub struct MainStripInspection {
+    pub caps: CcCapacities,
+    pub raw_caps: [String; 3],
+    pub slots: Vec<CurrentRequestSlot>,
+    pub details: Vec<SlotInspectionDetail>,
+    pub x_anchors: Vec<(i32, i32, u32, u32, f32)>,
+    pub qty_ocr_raw: String,
+    pub qty_ocr_conf: f32,
+    pub icon_hits: Vec<(String, UnitCategory, i32, i32, u32, u32, f32, f32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainEditMode {
+    NoEdit,
+    EditAll,
+    EditPartial,
+}
+
+#[derive(Debug, Clone)]
+pub struct MainRequestDecision {
+    pub edit_mode: MainEditMode,
+    pub caps_all_readable: bool,
+    pub caps_all_full: bool,
+    pub all_editable: bool,
+    pub editable_categories: Vec<UnitCategory>,
+    pub to_delete: Vec<(String, u32)>,
+    pub to_add: Vec<(String, u32)>,
+    pub reason: String,
+}
+
+fn group_ocr_chars_by_x_gap(
+    chars: &[xbemod_vision::ocr::CharResult],
+    min_gap_px: i32,
+) -> Vec<(i32, String)> {
+    let mut sorted: Vec<&xbemod_vision::ocr::CharResult> = chars.iter().collect();
+    sorted.sort_by_key(|c| c.bbox.0);
+
+    let mut groups: Vec<(i32, i32, String)> = Vec::new();
+    for ch in sorted {
+        let x0 = ch.bbox.0;
+        let x1 = ch.bbox.0 + ch.bbox.2 as i32;
+        if let Some(last) = groups.last_mut() {
+            if x0 - last.1 < min_gap_px {
+                last.1 = last.1.max(x1);
+                last.2.push(ch.ch);
+                continue;
+            }
+        }
+        let mut s = String::new();
+        s.push(ch.ch);
+        groups.push((x0, x1, s));
+    }
+
+    groups
+        .into_iter()
+        .map(|(x0, x1, text)| ((x0 + x1) / 2, text))
+        .collect()
+}
+
+/// Split single-strip CC capacity OCR (`50#503#32#2`) into Troop/Spell/Siege headers using X gaps.
+pub fn parse_ocr_capacity_strip_groups(
+    chars: &[xbemod_vision::ocr::CharResult],
+) -> (CcCapacities, [String; 3]) {
+    let mut caps = CcCapacities::default();
+    let mut raws = [String::new(), String::new(), String::new()];
+    for (cx, text) in group_ocr_chars_by_x_gap(chars, 24) {
+        let normalized = text.replace('#', "/");
+        let parsed = super::card::parse_capacity_str(&normalized);
+        if cx < 130 {
+            raws[0] = text;
+            caps.troops = parsed;
+        } else if cx < 245 {
+            raws[1] = text;
+            caps.spells = parsed;
+        } else {
+            raws[2] = text;
+            caps.siege = parsed;
+        }
+    }
+    (caps, raws)
+}
+
+/// Split single-strip quantity OCR (`1x1x10x3x`) into `(center_x, raw_text, parsed_qty)` using X gaps.
+pub fn parse_ocr_qty_strip_groups(
+    chars: &[xbemod_vision::ocr::CharResult],
+) -> Vec<(i32, String, Option<u32>)> {
+    group_ocr_chars_by_x_gap(chars, 18)
+        .into_iter()
+        .map(|(cx, text)| {
+            let parsed = parse_request_qty_str(&text);
+            (cx, text, parsed)
+        })
+        .collect()
+}
+
+/// Inspect `Request Reinforcements` (`Main`) using calibrated strip ROIs:
+/// 1x OCR capacity strip, `x_amount.png` + 1x OCR qty strip, and 1x multi-template RGB icon strip.
+pub fn inspect_main_request_strip(
+    screen: &xbemod_vision::Image,
+    roi: &super::roi::DonateRoiConfig,
+    tset: &RequestTemplateSet,
+    ocr: Option<(&xbemod_vision::SymbolOcr, &str)>,
+    dump_dir: Option<&std::path::Path>,
+) -> MainStripInspection {
+    let mut caps = CcCapacities::default();
+    let mut raw_caps = [String::new(), String::new(), String::new()];
+
+    if let Some((_, cap_crop)) = super::card::crop_clamped(screen, roi.req_win_cap_strip_rect) {
+        let cap_mask = isolate_request_text(&cap_crop);
+        if let Some(d) = dump_dir {
+            let _ = cap_crop.save(d.join("req_cap_strip_raw.png"));
+            let _ = cap_mask.save(d.join("req_cap_strip_mask.png"));
+        }
+        if let Some((engine, font_name)) = ocr {
+            if engine.fonts.contains_key(font_name) {
+                if let Ok(res) = engine.recognize(&cap_mask, font_name) {
+                    let (c, r) = parse_ocr_capacity_strip_groups(&res.char_results);
+                    caps = c;
+                    raw_caps = r;
+                }
+            }
+        }
+    }
+
+    let (sw, sh) = screen.dimensions();
+    let q_rect = roi.req_win_qty_strip_rect;
+    let q_bounds = (
+        q_rect.0.max(0),
+        q_rect.1.max(0),
+        (q_rect.0 + q_rect.2 as i32).min(sw as i32),
+        (q_rect.1 + q_rect.3 as i32).min(sh as i32),
+    );
+    let mut x_anchors: Vec<(i32, i32, u32, u32, f32)> = Vec::new();
+    if let Some(ref x_tmpl) = tset.x_amount_tmpl {
+        let x_matcher = xbemod_vision::TemplateMatcher {
+            scales: vec![1.0],
+            min_confidence: MAIN_X_AMOUNT_MIN_CONF,
+            nms_threshold: 0.30,
+            ..Default::default()
+        };
+        if let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(screen, q_bounds) {
+            for m in x_matcher.find_all_region_cached_nms(&cache, x_tmpl) {
+                x_anchors.push((m.x, m.y, m.w, m.h, m.confidence));
+            }
+            x_anchors.sort_by_key(|a| a.0 + (a.2 as i32) / 2);
+        }
+    }
+
+    let mut qty_ocr_raw = String::new();
+    let mut qty_ocr_conf = 0.0f32;
+    let mut qty_groups: Vec<(i32, String, Option<u32>)> = Vec::new();
+    if let Some((_, q_crop)) = super::card::crop_clamped(screen, q_rect) {
+        let q_mask = isolate_request_text(&q_crop);
+        if let Some(d) = dump_dir {
+            let _ = q_crop.save(d.join("req_qty_strip_raw.png"));
+            let _ = q_mask.save(d.join("req_qty_strip_mask.png"));
+        }
+        if let Some((engine, font_name)) = ocr {
+            if engine.fonts.contains_key(font_name) {
+                if let Ok(res) = engine.recognize(&q_mask, font_name) {
+                    qty_ocr_raw = res.text;
+                    qty_ocr_conf = res.confidence;
+                    qty_groups = parse_ocr_qty_strip_groups(&res.char_results)
+                        .into_iter()
+                        .map(|(rel_cx, txt, val)| (q_rect.0 + rel_cx, txt, val))
+                        .collect();
+                }
+            }
+        }
+    }
+
+    let i_rect = roi.req_win_icons_strip_rect;
+    let i_bounds = (
+        i_rect.0.max(0),
+        i_rect.1.max(0),
+        (i_rect.0 + i_rect.2 as i32).min(sw as i32),
+        (i_rect.1 + i_rect.3 as i32).min(sh as i32),
+    );
+    let mut icon_hits: Vec<(String, UnitCategory, i32, i32, u32, u32, f32, f32)> = Vec::new();
+    let icon_matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: MAIN_ICON_MIN_CONF,
+        nms_threshold: 0.30,
+        ..Default::default()
+    };
+    if let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(screen, i_bounds) {
+        for (stem, tmpl) in &tset.picker_templates {
+            let canon = canonical_donate_stem(stem).to_string();
+            let Some(cat) = unit_category(&canon) else {
+                continue;
+            };
+            for m in icon_matcher.find_all_region_cached_nms(&cache, tmpl) {
+                icon_hits.push((canon.clone(), cat, m.x, m.y, m.w, m.h, m.confidence, m.scale));
+            }
+        }
+        icon_hits.sort_by(|a, b| b.6.total_cmp(&a.6));
+    }
+
+    let slot_centers: Vec<i32> = if !x_anchors.is_empty() {
+        x_anchors.iter().map(|a| a.0 + (a.2 as i32) / 2).collect()
+    } else {
+        qty_groups.iter().map(|g| g.0).collect()
+    };
+
+    let mut used_qty = vec![false; qty_groups.len()];
+    let mut used_icon = vec![false; icon_hits.len()];
+    let mut slots = Vec::new();
+    let mut details = Vec::new();
+
+    for (idx, &anchor_cx) in slot_centers.iter().enumerate() {
+        let sx = (anchor_cx - 38).max(0);
+        let sw_tile = 76u32.min(sw.saturating_sub(sx as u32)).max(1);
+        let slot_rect: Rect = (sx, i_rect.1, sw_tile, i_rect.3);
+        let qty_rect: Rect = (sx, q_rect.1, sw_tile, q_rect.3);
+
+        let (_, mean_chroma) = rect_has_card_content(screen, slot_rect);
+
+        let mut raw_qty = String::new();
+        let mut parsed_qty = None;
+        if let Some((q_idx, _)) = qty_groups
+            .iter()
+            .enumerate()
+            .filter(|(gi, g)| !used_qty[*gi] && (g.0 - anchor_cx).abs() <= 38)
+            .min_by_key(|(_, g)| (g.0 - anchor_cx).abs())
+        {
+            used_qty[q_idx] = true;
+            raw_qty = qty_groups[q_idx].1.clone();
+            parsed_qty = qty_groups[q_idx].2;
+        }
+
+        let mut best_unit: Option<(String, UnitCategory, f32, f32)> = None;
+        if let Some((i_idx, _)) = icon_hits
+            .iter()
+            .enumerate()
+            .find(|(ii, h)| !used_icon[*ii] && ((h.2 + (h.4 as i32) / 2) - anchor_cx).abs() <= 40)
+        {
+            used_icon[i_idx] = true;
+            let h = &icon_hits[i_idx];
+            best_unit = Some((h.0.clone(), h.1, h.6, h.7));
+        }
+
+        let removable = mean_chroma >= MAIN_SLOT_ACTIVE_MIN_CHROMA;
+        if let Some((ref name, cat, conf, _)) = best_unit {
+            if conf >= MAIN_ICON_MIN_CONF {
+                slots.push(CurrentRequestSlot {
+                    name: name.clone(),
+                    category: cat,
+                    count: parsed_qty.unwrap_or(1),
+                    removable,
+                    slot_rect,
+                    remove_btn_center: None,
+                });
+            }
+        }
+
+        details.push(SlotInspectionDetail {
+            slot_idx: idx,
+            occupied: true,
+            mean_chroma,
+            slot_rect,
+            qty_rect,
+            raw_qty,
+            parsed_qty,
+            best_unit,
+            remove_btn_center: None,
+            remove_btn_conf: None,
+        });
+    }
+
+    MainStripInspection {
+        caps,
+        raw_caps,
+        slots,
+        details,
+        x_anchors,
+        qty_ocr_raw,
+        qty_ocr_conf,
+        icon_hits,
+    }
+}
+
+fn diff_unit_maps(
+    have: &BTreeMap<String, u32>,
+    want: &BTreeMap<String, u32>,
+) -> (Vec<(String, u32)>, Vec<(String, u32)>) {
+    let mut to_delete = Vec::new();
+    let mut to_add = Vec::new();
+    for (k, &h) in have {
+        let w = want.get(k).copied().unwrap_or(0);
+        if h > w {
+            to_delete.push((k.clone(), h - w));
+        }
+    }
+    for (k, &w) in want {
+        let h = have.get(k).copied().unwrap_or(0);
+        if w > h {
+            to_add.push((k.clone(), w - h));
+        }
+    }
+    (to_delete, to_add)
+}
+
+fn target_map_for_category(plan: &RequestPlan, cat: UnitCategory) -> BTreeMap<String, u32> {
+    let mut out = BTreeMap::new();
+    let items = match cat {
+        UnitCategory::Troop => &plan.troop_targets,
+        UnitCategory::Spell => &plan.spell_targets,
+        UnitCategory::Siege => &plan.siege_targets,
+    };
+    for (name, count) in items {
+        if *count > 0 {
+            *out.entry(name.clone()).or_insert(0) += count;
+        }
+    }
+    out
+}
+
+/// Decide from the `Main` request popup whether Edit is needed, whether all slots are editable,
+/// and exact `(to_delete, to_add)` deltas for editable slots/categories.
+pub fn evaluate_main_request_decision(
+    caps: &CcCapacities,
+    details: &[SlotInspectionDetail],
+    plan: &RequestPlan,
+) -> MainRequestDecision {
+    let caps_all_readable = caps.troops.is_some() && caps.spells.is_some() && caps.siege.is_some();
+    let cap_full = |c: Option<CapacityProgress>| match c {
+        Some(p) => p.max == 0 || p.current >= p.max,
+        None => false,
+    };
+    let caps_all_full = cap_full(caps.troops) && cap_full(caps.spells) && cap_full(caps.siege);
+
+    let occupied: Vec<&SlotInspectionDetail> = details.iter().filter(|d| d.occupied).collect();
+    let all_editable = !occupied.iter().any(|d| d.mean_chroma < MAIN_SLOT_ACTIVE_MIN_CHROMA);
+
+    let mut editable_categories: Vec<UnitCategory> = Vec::new();
+    let mut editable_unverified = false;
+
+    for sd in &occupied {
+        if sd.mean_chroma < MAIN_SLOT_ACTIVE_MIN_CHROMA {
+            continue;
+        }
+        match (&sd.best_unit, sd.parsed_qty) {
+            (Some((_, cat, conf, _)), Some(_)) if *conf >= MAIN_ICON_MIN_CONF => {
+                if !editable_categories.contains(cat) {
+                    editable_categories.push(*cat);
+                }
+            }
+            _ => {
+                editable_unverified = true;
+            }
+        }
+    }
+
+    if all_editable {
+        let mut have = BTreeMap::new();
+        for sd in &occupied {
+            if let (Some((name, _, conf, _)), Some(q)) = (&sd.best_unit, sd.parsed_qty) {
+                if *conf >= MAIN_ICON_MIN_CONF {
+                    *have.entry(name.clone()).or_insert(0) += q;
+                }
+            }
+        }
+        let want = plan.all_targets_map();
+        let (to_delete, to_add) = diff_unit_maps(&have, &want);
+        let (edit_mode, reason) = if editable_unverified {
+            (MainEditMode::EditAll, "editable slot unverified".to_string())
+        } else if !caps_all_readable || !caps_all_full {
+            (MainEditMode::EditAll, "capacity not full/unverified".to_string())
+        } else if !to_delete.is_empty() || !to_add.is_empty() {
+            (MainEditMode::EditAll, "active request differs from target".to_string())
+        } else {
+            (MainEditMode::NoEdit, "all slots match target and caps full".to_string())
+        };
+        return MainRequestDecision {
+            edit_mode,
+            caps_all_readable,
+            caps_all_full,
+            all_editable,
+            editable_categories,
+            to_delete,
+            to_add,
+            reason,
+        };
+    }
+
+    let mut to_delete = Vec::new();
+    let mut to_add = Vec::new();
+    for &cat in &editable_categories {
+        let mut have_cat = BTreeMap::new();
+        for sd in &occupied {
+            if sd.mean_chroma < MAIN_SLOT_ACTIVE_MIN_CHROMA {
+                continue;
+            }
+            if let (Some((name, c, conf, _)), Some(q)) = (&sd.best_unit, sd.parsed_qty) {
+                if c == &cat && *conf >= MAIN_ICON_MIN_CONF {
+                    *have_cat.entry(name.clone()).or_insert(0) += q;
+                }
+            }
+        }
+        let want_cat = target_map_for_category(plan, cat);
+        let (d, a) = diff_unit_maps(&have_cat, &want_cat);
+        to_delete.extend(d);
+        to_add.extend(a);
+    }
+
+    let (edit_mode, reason) = if !to_delete.is_empty() || !to_add.is_empty() {
+        (MainEditMode::EditPartial, "editable categories mismatch".to_string())
+    } else if editable_unverified {
+        (MainEditMode::EditPartial, "editable slot unverified".to_string())
+    } else if !caps_all_readable || !caps_all_full {
+        (MainEditMode::EditPartial, "capacity not full/unverified".to_string())
+    } else {
+        (
+            MainEditMode::NoEdit,
+            "editable slots match target and caps full; remaining slots gray/locked".to_string(),
+        )
+    };
+
+    MainRequestDecision {
+        edit_mode,
+        caps_all_readable,
+        caps_all_full,
+        all_editable,
+        editable_categories,
+        to_delete,
+        to_add,
+        reason,
+    }
 }
 
 fn ocr_capacity_roi(
@@ -1116,6 +1564,257 @@ pub fn inspect_edit_picker_grid(
     out
 }
 
+/// A unit template match found directly inside `edit_picker_rect` via full-ROI `All(NMS)`.
+#[derive(Debug, Clone)]
+pub struct PickerHit {
+    pub unit: String,
+    pub category: UnitCategory,
+    pub confidence: f32,
+    pub scale: f32,
+    pub rect: Rect,
+    pub active: bool,
+    pub mean_chroma: f32,
+}
+
+impl PickerHit {
+    pub fn center(&self) -> (i32, i32) {
+        (
+            self.rect.0 + (self.rect.2 as i32) / 2,
+            self.rect.1 + (self.rect.3 as i32) / 2,
+        )
+    }
+}
+
+const EDIT_PICKER_NMS_IOU: f32 = 0.30;
+const EDIT_PICKER_DEFAULT_MIN_CONF: f32 = 0.80;
+
+fn box_iou(a: Rect, b: Rect) -> f32 {
+    let ax1 = a.0;
+    let ay1 = a.1;
+    let ax2 = a.0 + a.2 as i32;
+    let ay2 = a.1 + a.3 as i32;
+    let bx1 = b.0;
+    let by1 = b.1;
+    let bx2 = b.0 + b.2 as i32;
+    let by2 = b.1 + b.3 as i32;
+
+    let ix1 = ax1.max(bx1);
+    let iy1 = ay1.max(by1);
+    let ix2 = ax2.min(bx2);
+    let iy2 = ay2.min(by2);
+    let iw = (ix2 - ix1).max(0) as f32;
+    let ih = (iy2 - iy1).max(0) as f32;
+    let inter = iw * ih;
+    if inter <= 0.0 {
+        return 0.0;
+    }
+    let area_a = (a.2 as f32) * (a.3 as f32);
+    let area_b = (b.2 as f32) * (b.3 as f32);
+    let union = area_a + area_b - inter;
+    if union <= 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+fn mean_chroma_in_rect(screen: &xbemod_vision::Image, rect: Rect) -> f32 {
+    let Some((_, crop)) = super::card::crop_clamped(screen, rect) else {
+        return 0.0;
+    };
+    let (w, h) = crop.dimensions();
+    if w == 0 || h == 0 {
+        return 0.0;
+    }
+    let mut sum_chroma = 0.0f64;
+    let mut count = 0u64;
+    for y in 0..h {
+        for x in 0..w {
+            let p = crop.get_pixel(x, y).0;
+            let r = p[0] as f64;
+            let g = p[1] as f64;
+            let b = p[2] as f64;
+            sum_chroma += r.max(g).max(b) - r.min(g).min(b);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        (sum_chroma / count as f64) as f32
+    }
+}
+
+/// Scan the entire `edit_picker_rect` raw with `All(NMS)` (no fixed 2x8 cell slicing)
+/// followed by cross-template winner-takes-all NMS (`IoU >= 0.30`).
+pub fn scan_edit_picker_raw(
+    screen: &xbemod_vision::Image,
+    roi: &super::roi::DonateRoiConfig,
+    tset: &RequestTemplateSet,
+    min_conf: f32,
+) -> Vec<PickerHit> {
+    let (sw, sh) = screen.dimensions();
+    let pr = roi.edit_picker_rect;
+    let bounds = (
+        pr.0.max(0),
+        pr.1.max(0),
+        (pr.0 + pr.2 as i32).min(sw as i32),
+        (pr.1 + pr.3 as i32).min(sh as i32),
+    );
+    let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(screen, bounds) else {
+        return Vec::new();
+    };
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: min_conf.max(EDIT_PICKER_DEFAULT_MIN_CONF).clamp(0.0, 1.0),
+        nms_threshold: EDIT_PICKER_NMS_IOU,
+        ..Default::default()
+    };
+
+    let mut candidates: Vec<(String, UnitCategory, f32, f32, Rect)> = Vec::new();
+    for (stem, tmpl) in &tset.picker_templates {
+        let canon = canonical_donate_stem(stem).to_string();
+        let Some(cat) = unit_category(&canon) else {
+            continue;
+        };
+        for m in matcher.find_all_region_cached_nms(&cache, tmpl) {
+            candidates.push((canon.clone(), cat, m.confidence, m.scale, (m.x, m.y, m.w, m.h)));
+        }
+    }
+    candidates.sort_by(|a, b| b.2.total_cmp(&a.2));
+
+    let mut kept: Vec<PickerHit> = Vec::new();
+    for (unit, category, confidence, scale, rect) in candidates {
+        if kept.iter().any(|k| box_iou(k.rect, rect) >= EDIT_PICKER_NMS_IOU) {
+            continue;
+        }
+        let mean_chroma = mean_chroma_in_rect(screen, rect);
+        let active = mean_chroma >= MAIN_SLOT_ACTIVE_MIN_CHROMA;
+        kept.push(PickerHit {
+            unit,
+            category,
+            confidence,
+            scale,
+            rect,
+            active,
+            mean_chroma,
+        });
+    }
+    kept.sort_by_key(|h| (h.rect.1 / 80, h.rect.0));
+    kept
+}
+
+/// Fast targeted full-ROI `All(NMS)` scan inside `edit_picker_rect` for only the requested
+/// `target_units`. Runs a local winner-takes-all rival check around each active hit box.
+pub fn scan_edit_picker_for_targets(
+    screen: &xbemod_vision::Image,
+    roi: &super::roi::DonateRoiConfig,
+    tset: &RequestTemplateSet,
+    target_units: &[String],
+    min_conf: f32,
+) -> Vec<PickerHit> {
+    if target_units.is_empty() {
+        return Vec::new();
+    }
+    let (sw, sh) = screen.dimensions();
+    let pr = roi.edit_picker_rect;
+    let bounds = (
+        pr.0.max(0),
+        pr.1.max(0),
+        (pr.0 + pr.2 as i32).min(sw as i32),
+        (pr.1 + pr.3 as i32).min(sh as i32),
+    );
+    let Some(cache) = xbemod_vision::TemplateMatcher::prepare_region_cache(screen, bounds) else {
+        return Vec::new();
+    };
+    let eff_min = min_conf.max(EDIT_PICKER_DEFAULT_MIN_CONF).clamp(0.0, 1.0);
+    let matcher = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: eff_min,
+        nms_threshold: EDIT_PICKER_NMS_IOU,
+        ..Default::default()
+    };
+    let rival_probe = xbemod_vision::TemplateMatcher {
+        scales: vec![1.0],
+        min_confidence: (eff_min - 0.10).max(0.60),
+        ..Default::default()
+    };
+
+    let mut candidates: Vec<(String, UnitCategory, f32, f32, Rect)> = Vec::new();
+    for (stem, tmpl) in &tset.picker_templates {
+        let canon = canonical_donate_stem(stem).to_string();
+        if !target_units.iter().any(|t| t.eq_ignore_ascii_case(&canon)) {
+            continue;
+        }
+        let Some(cat) = unit_category(&canon) else {
+            continue;
+        };
+        for m in matcher.find_all_region_cached_nms(&cache, tmpl) {
+            candidates.push((canon.clone(), cat, m.confidence, m.scale, (m.x, m.y, m.w, m.h)));
+        }
+    }
+    candidates.sort_by(|a, b| b.2.total_cmp(&a.2));
+
+    let mut kept: Vec<PickerHit> = Vec::new();
+    for (unit, category, confidence, scale, rect) in candidates {
+        if kept.iter().any(|k| box_iou(k.rect, rect) >= EDIT_PICKER_NMS_IOU) {
+            continue;
+        }
+        let mean_chroma = mean_chroma_in_rect(screen, rect);
+        let active = mean_chroma >= MAIN_SLOT_ACTIVE_MIN_CHROMA;
+
+        // Verify no other template beats this match inside the same local card box.
+        if active {
+            let local_bounds = (
+                (rect.0 - 4).max(0),
+                (rect.1 - 4).max(0),
+                (rect.0 + rect.2 as i32 + 4).min(sw as i32),
+                (rect.1 + rect.3 as i32 + 4).min(sh as i32),
+            );
+            if let Some(local_cache) =
+                xbemod_vision::TemplateMatcher::prepare_region_cache(screen, local_bounds)
+            {
+                let mut beaten = false;
+                for (stem, tmpl) in &tset.picker_templates {
+                    let canon = canonical_donate_stem(stem);
+                    if canon.eq_ignore_ascii_case(&unit) {
+                        continue;
+                    }
+                    if let Some(m) = rival_probe.find_best_cached(&local_cache, tmpl) {
+                        if m.confidence > confidence + 0.005 {
+                            tracing::debug!(
+                                "request: picker hit {}({:.2}) beaten locally by {}({:.2}) at {:?}",
+                                unit,
+                                confidence,
+                                canon,
+                                m.confidence,
+                                rect
+                            );
+                            beaten = true;
+                            break;
+                        }
+                    }
+                }
+                if beaten {
+                    continue;
+                }
+            }
+        }
+
+        kept.push(PickerHit {
+            unit,
+            category,
+            confidence,
+            scale,
+            rect,
+            active,
+            mean_chroma,
+        });
+    }
+    kept.sort_by_key(|h| (h.rect.1 / 80, h.rect.0));
+    kept
+}
+
 // ============================================================================
 // Specific CC Request Execution (Edit -> Remove -> Input -> Confirm -> Send)
 // ============================================================================
@@ -1134,6 +1833,12 @@ pub enum RequestExecutionOutcome {
     /// Bot opened Edit Request, replaced mismatched slots, confirmed, and sent.
     EditedAndSent {
         filler_added: Vec<(String, u32)>,
+        missing_units: Vec<(String, u32)>,
+        caps: CcCapacities,
+    },
+    /// Edit stopped before Confirm/Send because some units could not be removed or added.
+    IncompleteEdit {
+        unremoved_units: Vec<(String, u32)>,
         missing_units: Vec<(String, u32)>,
         caps: CcCapacities,
     },
@@ -1213,20 +1918,6 @@ fn mean_crop_diff(a: &xbemod_vision::ImageBuf, b: &xbemod_vision::ImageBuf) -> f
         }
     }
     sum as f32 / count as f32
-}
-
-fn all_main_slots_confident(details: &[SlotInspectionDetail]) -> bool {
-    let occupied: Vec<&SlotInspectionDetail> = details.iter().filter(|d| d.occupied).collect();
-    // Main popup only shows up to 6 slots at once; 6 full slots may hide slots #7..#8 -> verify in Edit.
-    if occupied.len() >= 6 {
-        return false;
-    }
-    occupied.iter().all(|d| {
-        d.parsed_qty.is_some()
-            && d.best_unit
-                .as_ref()
-                .map_or(false, |(_, _, conf, _)| *conf >= SLOT_READ_MIN_CONF)
-    })
 }
 
 fn all_edit_slots_confident(details: &[SlotInspectionDetail]) -> bool {
@@ -1325,31 +2016,32 @@ pub async fn execute_specific_cc_request(
         ));
     };
 
-    // 1. If on Main popup: check if current request already matches user config.
-    if mode == RequestPopupMode::Main {
-        let (caps, _) = read_cc_capacities(&screen0, RequestPopupMode::Main, &roi, ocr_opt, None);
-        let (slots, details) = inspect_request_slots(
-            &screen0,
-            RequestPopupMode::Main,
-            &roi,
-            &tset,
-            ocr_opt,
-            min_conf,
-            None,
-        );
-        let plan = build_target_request_plan(&specs, &caps, &preferred_siege, &[]);
-        let caps_readable = caps.troops.is_some();
-        let confident = caps_readable && all_main_slots_confident(&details);
+    let mut main_decision: Option<MainRequestDecision> = None;
+    let mut main_plan_opt: Option<RequestPlan> = None;
 
-        if confident && is_current_request_matching(&slots, &caps, &plan) {
-            tracing::info!(
-                "request: Main popup matches user config ({}) -> sending directly",
-                format_caps_summary(&caps)
-            );
+    // 1. If on Main popup: inspect via calibrated strip ROIs & evaluate delta decision.
+    if mode == RequestPopupMode::Main {
+        let ms = inspect_main_request_strip(&screen0, &roi, &tset, ocr_opt, None);
+        let plan = build_target_request_plan(&specs, &ms.caps, &preferred_siege, &[]);
+        let dec = evaluate_main_request_decision(&ms.caps, &ms.details, &plan);
+        tracing::info!(
+            "request: Main strip ({}) | full={} all_editable={} decision={:?} delete=[{}] add=[{}] reason={}",
+            format_caps_summary(&ms.caps),
+            dec.caps_all_full,
+            dec.all_editable,
+            dec.edit_mode,
+            format_unit_list(&dec.to_delete),
+            format_unit_list(&dec.to_add),
+            dec.reason
+        );
+
+        if dec.edit_mode == MainEditMode::NoEdit {
             if dry_run {
                 return Ok(RequestExecutionOutcome::DryRunSummary(format!(
-                    "Main matches config ({}) -> direct Send (no edit, no Discord alert)",
-                    format_caps_summary(&caps)
+                    "Main NoEdit ({}, all_editable={}) -> direct Send ({})",
+                    format_caps_summary(&ms.caps),
+                    dec.all_editable,
+                    dec.reason
                 )));
             }
             if send_after_edit {
@@ -1360,20 +2052,20 @@ pub async fn execute_specific_cc_request(
         }
 
         if dry_run {
-            let needed = compute_remaining_needed(&plan, &[]);
             return Ok(RequestExecutionOutcome::DryRunSummary(format!(
-                "Main mismatch/unverified (caps={}, confident={}) -> would click Edit, target=[{}], filler=[{}]",
-                format_caps_summary(&caps),
-                confident,
-                format_unit_list(
-                    &needed
-                        .iter()
-                        .map(|(n, _, c)| (n.clone(), *c))
-                        .collect::<Vec<_>>()
-                ),
-                format_unit_list(&plan.filler_added)
+                "Main {:?} ({}, all_editable={}) -> would click Edit, delete=[{}], add=[{}], filler=[{}], reason={}",
+                dec.edit_mode,
+                format_caps_summary(&ms.caps),
+                dec.all_editable,
+                format_unit_list(&dec.to_delete),
+                format_unit_list(&dec.to_add),
+                format_unit_list(&plan.filler_added),
+                dec.reason
             )));
         }
+
+        main_decision = Some(dec);
+        main_plan_opt = Some(plan);
 
         let Some(ref edit_tmpl) = tset.edit_btn else {
             anyhow::bail!("request: missing template edit_request_btn.png");
@@ -1399,7 +2091,7 @@ pub async fn execute_specific_cc_request(
         }
     }
 
-    // 2. Inside Edit Request: inspect full 8 slots, locked slots, and capacities.
+    // 2. Inside Edit Request: inspect current slots, capacities, and decide EditPartial vs EditAll.
     let edit_screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
     let (caps, _) = read_cc_capacities(&edit_screen, RequestPopupMode::Edit, &roi, ocr_opt, None);
     let (slots, details) = inspect_request_slots(
@@ -1412,9 +2104,13 @@ pub async fn execute_specific_cc_request(
         None,
     );
     let locked_slots: Vec<CurrentRequestSlot> = slots.iter().filter(|s| !s.removable).cloned().collect();
-    let plan = build_target_request_plan(&specs, &caps, &preferred_siege, &locked_slots);
+    let plan = match main_plan_opt {
+        Some(p) => p,
+        None => build_target_request_plan(&specs, &caps, &preferred_siege, &locked_slots),
+    };
 
-    if caps.troops.is_some()
+    if main_decision.is_none()
+        && caps.troops.is_some()
         && all_edit_slots_confident(&details)
         && is_current_request_matching(&slots, &caps, &plan)
     {
@@ -1448,15 +2144,41 @@ pub async fn execute_specific_cc_request(
         return Ok(RequestExecutionOutcome::AlreadyMatched);
     }
 
-    let mut needed = compute_remaining_needed(&plan, &locked_slots);
+    let is_partial_with_deltas = matches!(
+        main_decision.as_ref(),
+        Some(d) if d.edit_mode == MainEditMode::EditPartial && (!d.to_delete.is_empty() || !d.to_add.is_empty())
+    );
+    let mut partial_to_delete: BTreeMap<String, u32> = BTreeMap::new();
+    let mut needed: Vec<(String, UnitCategory, u32)> = if is_partial_with_deltas {
+        let dec = main_decision.as_ref().unwrap();
+        for (n, c) in &dec.to_delete {
+            if *c > 0 {
+                *partial_to_delete.entry(n.clone()).or_insert(0) += *c;
+            }
+        }
+        let mut out = Vec::new();
+        for (n, c) in &dec.to_add {
+            if *c > 0 {
+                if let Some(cat) = unit_category(n) {
+                    out.push((n.clone(), cat, *c));
+                }
+            }
+        }
+        out
+    } else {
+        compute_remaining_needed(&plan, &locked_slots)
+    };
     let removable_count = details.iter().filter(|d| d.remove_btn_center.is_some()).count();
 
     if dry_run {
+        let mode_lbl = if is_partial_with_deltas { "EditPartial" } else { "EditAll" };
+        let del_vec: Vec<(String, u32)> = partial_to_delete.iter().map(|(k, v)| (k.clone(), *v)).collect();
         return Ok(RequestExecutionOutcome::DryRunSummary(format!(
-            "Edit needed (caps={}, removable_slots={}, locked_slots={}) -> would remove & input [{}], filler=[{}]",
+            "{mode_lbl} needed (caps={}, removable_slots={}, locked_slots={}) -> delete=[{}], add=[{}], filler=[{}]",
             format_caps_summary(&caps),
             removable_count,
             locked_slots.len(),
+            format_unit_list(&del_vec),
             format_unit_list(
                 &needed
                     .iter()
@@ -1467,53 +2189,126 @@ pub async fn execute_specific_cc_request(
         )));
     }
 
-    // 3. Remove all removable slots (`-` click reduces 1 unit per tap).
-    tracing::info!(
-        "request: removing {} removable slots before inputting [{}]",
-        removable_count,
-        format_unit_list(
-            &needed
-                .iter()
-                .map(|(n, _, c)| (n.clone(), *c))
-                .collect::<Vec<_>>()
-        )
-    );
-    for _ in 0..64 {
-        crate::control::check_control().await?;
-        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let (_, cur_details) = inspect_request_slots(
-            &s,
-            RequestPopupMode::Edit,
-            &roi,
-            &tset,
-            ocr_opt,
-            min_conf,
-            None,
+    // 3. Remove mismatched units (`EditPartial`: only `to_delete`; `EditAll`: all removable slots).
+    let mut unremoved_units: Vec<(String, u32)> = Vec::new();
+    if is_partial_with_deltas {
+        let del_summary: Vec<(String, u32)> =
+            partial_to_delete.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        tracing::info!(
+            "request: EditPartial deleting [{}] (preserving other editable slots) before adding [{}]",
+            format_unit_list(&del_summary),
+            format_unit_list(
+                &needed
+                    .iter()
+                    .map(|(n, _, c)| (n.clone(), *c))
+                    .collect::<Vec<_>>()
+            )
         );
-        let Some(target) = cur_details.iter().find(|d| d.remove_btn_center.is_some()) else {
-            break;
-        };
-        let (rx, ry) = target.remove_btn_center.unwrap();
-        let qty = target.parsed_qty.unwrap_or(1);
-        let burst = qty.saturating_sub(1).min(8);
-        for _ in 0..burst {
-            bot.emulator.tap(rx, ry).await?;
-            crate::control::sleep_control(Duration::from_millis(85)).await?;
+        for _ in 0..64 {
+            if partial_to_delete.values().all(|&rem| rem == 0) {
+                break;
+            }
+            crate::control::check_control().await?;
+            let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let (_, cur_details) = inspect_request_slots(
+                &s,
+                RequestPopupMode::Edit,
+                &roi,
+                &tset,
+                ocr_opt,
+                min_conf,
+                None,
+            );
+            let Some((matched_name, rx, ry, qty)) = cur_details.iter().find_map(|d| {
+                let (rx, ry) = d.remove_btn_center?;
+                let (ref name, _, conf, _) = d.best_unit.as_ref()?;
+                if *conf < min_conf.min(0.75) {
+                    return None;
+                }
+                let canon = canonical_donate_stem(name).to_string();
+                let rem = partial_to_delete.get(&canon).copied().unwrap_or(0);
+                if rem == 0 {
+                    return None;
+                }
+                Some((canon, rx, ry, d.parsed_qty.unwrap_or(1)))
+            }) else {
+                break;
+            };
+            let rem_need = partial_to_delete.get(&matched_name).copied().unwrap_or(0);
+            let clicks = rem_need.min(qty).min(12);
+            tracing::info!(
+                "request: EditPartial removing {} x{} (slot qty={}, need={}) at ({}, {})",
+                matched_name,
+                clicks,
+                qty,
+                rem_need,
+                rx,
+                ry
+            );
+            for i in 0..clicks {
+                bot.emulator.tap(rx, ry).await?;
+                if i + 1 < clicks {
+                    crate::control::sleep_control(Duration::from_millis(90)).await?;
+                }
+            }
+            if let Some(entry) = partial_to_delete.get_mut(&matched_name) {
+                *entry = entry.saturating_sub(clicks);
+            }
+            crate::control::sleep_control(Duration::from_millis(220)).await?;
         }
-        bot.emulator.tap(rx, ry).await?;
-        crate::control::sleep_control(Duration::from_millis(180)).await?;
+        unremoved_units = partial_to_delete
+            .into_iter()
+            .filter(|(_, rem)| *rem > 0)
+            .collect();
+        if !unremoved_units.is_empty() {
+            tracing::warn!(
+                "request: EditPartial could not remove all requested units: {:?}",
+                unremoved_units
+            );
+        }
+    } else {
+        tracing::info!(
+            "request: EditAll removing {} removable slots before inputting [{}]",
+            removable_count,
+            format_unit_list(
+                &needed
+                    .iter()
+                    .map(|(n, _, c)| (n.clone(), *c))
+                    .collect::<Vec<_>>()
+            )
+        );
+        for _ in 0..64 {
+            crate::control::check_control().await?;
+            let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+            let (_, cur_details) = inspect_request_slots(
+                &s,
+                RequestPopupMode::Edit,
+                &roi,
+                &tset,
+                ocr_opt,
+                min_conf,
+                None,
+            );
+            let Some(target) = cur_details.iter().find(|d| d.remove_btn_center.is_some()) else {
+                break;
+            };
+            let (rx, ry) = target.remove_btn_center.unwrap();
+            let qty = target.parsed_qty.unwrap_or(1);
+            let burst = qty.saturating_sub(1).min(8);
+            for _ in 0..burst {
+                bot.emulator.tap(rx, ry).await?;
+                crate::control::sleep_control(Duration::from_millis(85)).await?;
+            }
+            bot.emulator.tap(rx, ry).await?;
+            crate::control::sleep_control(Duration::from_millis(180)).await?;
+        }
     }
 
-    // 4. Input needed units across Edit Request 2x8 horizontal picker pages (fast targeted scan + transparent logs).
+    // 4. Input needed units across Edit Request horizontal picker using full-ROI `All(NMS)`.
     let picker_min_conf = min_conf.max(PICKER_CLICK_MIN_CONF);
     let mut prev_picker_crop: Option<xbemod_vision::ImageBuf> = None;
     let dbg_dir = xbemod_common::logs_path("donate_crops");
     let _ = std::fs::create_dir_all(&dbg_dir);
-    let fast_probe = xbemod_vision::TemplateMatcher {
-        scales: vec![1.0],
-        min_confidence: 0.60,
-        ..Default::default()
-    };
 
     for page in 0..MAX_PICKER_PAGES {
         if needed.iter().all(|(_, _, rem)| *rem == 0) {
@@ -1521,62 +2316,22 @@ pub async fn execute_specific_cc_request(
         }
         crate::control::check_control().await?;
         let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-        let (sw, sh) = s.dimensions();
-        let pr = roi.edit_picker_rect;
-        let cell_w = (pr.2 / 8).max(1);
-        let cell_h = (pr.3 / 2).max(1);
         let mut overlay = s.clone();
+        let pr = roi.edit_picker_rect;
+        crate::helpers::pixels::draw_rect(&mut overlay, pr.0, pr.1, pr.2, pr.3, (0, 220, 255, 255), 1);
 
-        // Precompute cell metadata & region caches once per page.
-        struct FastCell {
-            row: usize,
-            col: usize,
-            rect: Rect,
-            active: bool,
-            occupied: bool,
-            cache: Option<xbemod_vision::template::RegionCache>,
-        }
-        let mut cells = Vec::with_capacity(16);
-        for row in 0..2usize {
-            for col in 0..8usize {
-                let cx = pr.0 + (col as i32) * (cell_w as i32);
-                let cy = pr.1 + (row as i32) * (cell_h as i32);
-                let cell_rect: Rect = (cx, cy, cell_w, cell_h);
-                let (occupied, mean_chroma) = rect_has_card_content(&s, cell_rect);
-                let active = occupied && mean_chroma >= 12.0;
-                let cache = if active {
-                    let bounds = (
-                        cx.max(0),
-                        (cy + 16).max(0),
-                        (cx + cell_w as i32).min(sw as i32),
-                        (cy + cell_h as i32).min(sh as i32),
-                    );
-                    xbemod_vision::TemplateMatcher::prepare_region_cache(&s, bounds)
-                } else {
-                    None
-                };
-                if occupied {
-                    let col_rgba = if active { (0, 180, 255, 255) } else { (130, 130, 130, 255) };
-                    crate::helpers::pixels::draw_rect(&mut overlay, cx, cy, cell_w, cell_h, col_rgba, 1);
-                }
-                cells.push(FastCell {
-                    row,
-                    col,
-                    rect: cell_rect,
-                    active,
-                    occupied,
-                    cache,
-                });
-            }
-        }
-
+        let target_names: Vec<String> = needed
+            .iter()
+            .filter(|(_, _, rem)| *rem > 0)
+            .map(|(n, _, _)| n.clone())
+            .collect();
         let need_summary: Vec<String> = needed
             .iter()
             .filter(|(_, _, rem)| *rem > 0)
             .map(|(n, _, rem)| format!("{n}:{rem}"))
             .collect();
-        let active_count = cells.iter().filter(|c| c.active).count();
-        let occ_count = cells.iter().filter(|c| c.occupied).count();
+
+        let picker_hits = scan_edit_picker_for_targets(&s, &roi, &tset, &target_names, picker_min_conf);
         let mut page_hits = Vec::new();
         let mut page_notes = Vec::new();
 
@@ -1584,122 +2339,52 @@ pub async fn execute_specific_cc_request(
             if *rem == 0 {
                 continue;
             }
-            let unit_tmpls: Vec<&xbemod_vision::Template> = tset
-                .picker_templates
+            let Some(hit) = picker_hits
                 .iter()
-                .filter(|(stem, _)| canonical_donate_stem(stem).eq_ignore_ascii_case(unit_name))
-                .map(|(_, t)| t)
-                .collect();
-            if unit_tmpls.is_empty() {
-                page_notes.push(format!("{unit_name}:NO_TMPL"));
-                continue;
-            }
-
-            // Find best active cell for this specific needed unit.
-            let mut best: Option<(usize, f32)> = None;
-            for (ci, cell) in cells.iter().enumerate() {
-                if !cell.active {
-                    continue;
-                }
-                let Some(ref cache) = cell.cache else {
-                    continue;
-                };
-                for tmpl in &unit_tmpls {
-                    if let Some(m) = fast_probe.find_best_cached(cache, tmpl) {
-                        if best.map_or(true, |b| m.confidence > b.1) {
-                            best = Some((ci, m.confidence));
-                        }
-                    }
-                }
-            }
-
-            let Some((ci, conf)) = best else {
-                page_notes.push(format!("{unit_name}:MISS(<0.60)"));
+                .find(|h| h.unit.eq_ignore_ascii_case(unit_name))
+            else {
+                page_notes.push(format!("{unit_name}:MISS(<{picker_min_conf:.2})"));
                 continue;
             };
-            let cell = &cells[ci];
-            if conf < picker_min_conf {
-                page_notes.push(format!(
-                    "{unit_name}:NEAR({conf:.2}@r{}c{}<min={picker_min_conf:.2})",
-                    cell.row, cell.col
-                ));
+            if !hit.active {
+                page_notes.push(format!("{unit_name}:GRAY(c={:.1})", hit.mean_chroma));
                 crate::helpers::pixels::draw_rect(
                     &mut overlay,
-                    cell.rect.0,
-                    cell.rect.1,
-                    cell.rect.2,
-                    cell.rect.3,
+                    hit.rect.0,
+                    hit.rect.1,
+                    hit.rect.2,
+                    hit.rect.3,
                     (255, 200, 0, 255),
                     2,
                 );
                 continue;
             }
 
-            // Verify winner-takes-all against all other templates on this matched cell only.
-            let mut rival: Option<(String, f32)> = None;
-            if let Some(ref cache) = cell.cache {
-                for (stem, tmpl) in &tset.picker_templates {
-                    let canon = canonical_donate_stem(stem);
-                    if canon.eq_ignore_ascii_case(unit_name) {
-                        continue;
-                    }
-                    if let Some(m) = fast_probe.find_best_cached(cache, tmpl) {
-                        if rival.as_ref().map_or(true, |r| m.confidence > r.1) {
-                            rival = Some((canon.to_string(), m.confidence));
-                        }
-                    }
-                }
-            }
-            if let Some((ref r_name, r_conf)) = rival {
-                if r_conf > conf + 0.005 {
-                    page_notes.push(format!(
-                        "{unit_name}:BEATEN({conf:.2}<{r_name}:{r_conf:.2}@r{}c{})",
-                        cell.row, cell.col
-                    ));
-                    crate::helpers::pixels::draw_rect(
-                        &mut overlay,
-                        cell.rect.0,
-                        cell.rect.1,
-                        cell.rect.2,
-                        cell.rect.3,
-                        (255, 100, 0, 255),
-                        2,
-                    );
-                    continue;
-                }
-            }
-
-            let cx = cell.rect.0 + (cell.rect.2 as i32) / 2;
-            let cy = cell.rect.1 + (cell.rect.3 as i32) / 2;
-            let rival_info = rival
-                .as_ref()
-                .map(|(rn, rc)| format!(" vs {rn}={rc:.2}"))
-                .unwrap_or_default();
-            page_hits.push(format!(
-                "{unit_name} x{}@{:.2}(r{}c{}{rival_info})",
-                *rem, conf, cell.row, cell.col
-            ));
+            let (cx, cy) = hit.center();
             crate::helpers::pixels::draw_rect(
                 &mut overlay,
-                cell.rect.0,
-                cell.rect.1,
-                cell.rect.2,
-                cell.rect.3,
+                hit.rect.0,
+                hit.rect.1,
+                hit.rect.2,
+                hit.rect.3,
                 (0, 255, 80, 255),
                 3,
             );
+            crate::helpers::pixels::draw_rect(&mut overlay, cx - 2, cy - 2, 4, 4, (255, 80, 0, 255), 2);
+            page_hits.push(format!(
+                "{unit_name} x{}@{:.2}@({},{})[c={:.1}]",
+                *rem, hit.confidence, cx, cy, hit.mean_chroma
+            ));
 
             tracing::info!(
-                "request: page {} clicking {} x{} at ({}, {}) r{}c{} conf={:.2}{}",
+                "request: page {} clicking {} x{} at ({}, {}) conf={:.2} chroma={:.1}",
                 page,
                 unit_name,
                 *rem,
                 cx,
                 cy,
-                cell.row,
-                cell.col,
-                conf,
-                rival_info
+                hit.confidence,
+                hit.mean_chroma
             );
             let clicks = *rem;
             for idx in 0..clicks {
@@ -1715,10 +2400,9 @@ pub async fn execute_specific_cc_request(
 
         let _ = overlay.save(dbg_dir.join(format!("req_picker_page_{page}.png")));
         tracing::info!(
-            "request: page {} summary (occ={}/16 active={}) need=[{}] | hits=[{}] | notes=[{}] | saved Logs/donate_crops/req_picker_page_{}.png",
+            "request: page {} summary (matched={}) need=[{}] | hits=[{}] | notes=[{}] | saved Logs/donate_crops/req_picker_page_{}.png",
             page,
-            occ_count,
-            active_count,
+            picker_hits.len(),
             need_summary.join(", "),
             page_hits.join(", "),
             page_notes.join(", "),
@@ -1753,11 +2437,17 @@ pub async fn execute_specific_cc_request(
         .filter(|(_, _, rem)| *rem > 0)
         .map(|(n, _, rem)| (n, rem))
         .collect();
-    if !missing_units.is_empty() {
+    if !unremoved_units.is_empty() || !missing_units.is_empty() {
         tracing::warn!(
-            "request: some requested units could not be matched/input in picker: {:?}",
+            "request: aborting Confirm/Send because unremoved={:?} missing={:?}",
+            unremoved_units,
             missing_units
         );
+        return Ok(RequestExecutionOutcome::IncompleteEdit {
+            unremoved_units,
+            missing_units,
+            caps,
+        });
     }
 
     // 5. Confirm back to Main popup, capture final screenshot, Send, and alert Discord if filler was added.
@@ -1951,5 +2641,136 @@ mod tests {
             ..caps
         };
         assert!(!is_current_request_matching(&current, &not_full, &plan));
+    }
+
+    fn mk_char(ch: char, x: i32, w: u32) -> xbemod_vision::ocr::CharResult {
+        xbemod_vision::ocr::CharResult {
+            ch,
+            template_name: String::new(),
+            confidence: 0.95,
+            bbox: (x, 0, w, 24),
+        }
+    }
+
+    #[test]
+    fn parse_ocr_capacity_strip_groups_reads_three_headers_with_hash_slash() {
+        let chars = vec![
+            mk_char('5', 27, 10),
+            mk_char('0', 38, 13),
+            mk_char('#', 54, 9),
+            mk_char('5', 64, 10),
+            mk_char('0', 77, 12),
+            mk_char('3', 166, 10),
+            mk_char('#', 179, 9),
+            mk_char('3', 191, 10),
+            mk_char('2', 280, 9),
+            mk_char('#', 292, 9),
+            mk_char('2', 304, 9),
+        ];
+        let (caps, raws) = parse_ocr_capacity_strip_groups(&chars);
+        assert_eq!(raws, ["50#50", "3#3", "2#2"]);
+        assert_eq!(caps.troops.map(|c| (c.current, c.max)), Some((50, 50)));
+        assert_eq!(caps.spells.map(|c| (c.current, c.max)), Some((3, 3)));
+        assert_eq!(caps.siege.map(|c| (c.current, c.max)), Some((2, 2)));
+    }
+
+    #[test]
+    fn parse_ocr_qty_strip_groups_reads_four_slots_by_x_gap() {
+        let chars = vec![
+            mk_char('1', 29, 4),
+            mk_char('x', 35, 10),
+            mk_char('1', 119, 4),
+            mk_char('x', 125, 10),
+            mk_char('1', 209, 5),
+            mk_char('0', 216, 12),
+            mk_char('x', 231, 10),
+            mk_char('3', 312, 10),
+            mk_char('x', 324, 10),
+        ];
+        let groups = parse_ocr_qty_strip_groups(&chars);
+        assert_eq!(groups.len(), 4);
+        assert_eq!(groups[0].1, "1x");
+        assert_eq!(groups[0].2, Some(1));
+        assert_eq!(groups[1].1, "1x");
+        assert_eq!(groups[1].2, Some(1));
+        assert_eq!(groups[2].1, "10x");
+        assert_eq!(groups[2].2, Some(10));
+        assert_eq!(groups[3].1, "3x");
+        assert_eq!(groups[3].2, Some(3));
+    }
+
+    #[test]
+    fn evaluate_main_request_decision_handles_partial_siege_mismatch_and_unfull_caps() {
+        let (specs, invalid) = parse_request_troops(&[
+            "Balloon:10".to_string(),
+            "LightningSpell:3".to_string(),
+            "StoneSlammer:2".to_string(),
+        ]);
+        assert!(invalid.is_empty());
+        let caps_full = CcCapacities {
+            troops: Some(CapacityProgress { current: 50, max: 50 }),
+            spells: Some(CapacityProgress { current: 3, max: 3 }),
+            siege: Some(CapacityProgress { current: 2, max: 2 }),
+        };
+        let plan = build_target_request_plan(&specs, &caps_full, "StoneSlammer", &[]);
+
+        let mk_slot = |idx: usize, chroma: f32, qty: u32, unit: Option<(&str, UnitCategory, f32)>| {
+            SlotInspectionDetail {
+                slot_idx: idx,
+                occupied: true,
+                mean_chroma: chroma,
+                slot_rect: (0, 0, 76, 90),
+                qty_rect: (0, 0, 76, 26),
+                raw_qty: format!("{qty}x"),
+                parsed_qty: Some(qty),
+                best_unit: unit.map(|(n, c, cf)| (n.to_string(), c, cf, 1.0)),
+                remove_btn_center: None,
+                remove_btn_conf: None,
+            }
+        };
+
+        // Exact screenshot case: BattleBlimp(active,1x) + StoneSlammer(active,1x) + gray(10x) + gray(3x)
+        let details_partial = vec![
+            mk_slot(0, 60.0, 1, Some(("BattleBlimp", UnitCategory::Siege, 0.97))),
+            mk_slot(1, 60.0, 1, Some(("StoneSlammer", UnitCategory::Siege, 0.96))),
+            mk_slot(2, 0.0, 10, None),
+            mk_slot(3, 0.0, 3, None),
+        ];
+        let d = evaluate_main_request_decision(&caps_full, &details_partial, &plan);
+        assert_eq!(d.edit_mode, MainEditMode::EditPartial);
+        assert!(!d.all_editable);
+        assert!(d.caps_all_full);
+        assert_eq!(d.editable_categories, vec![UnitCategory::Siege]);
+        assert_eq!(d.to_delete, vec![("BattleBlimp".to_string(), 1)]);
+        assert_eq!(d.to_add, vec![("StoneSlammer".to_string(), 1)]);
+
+        // All editable and exact match -> NoEdit when full, EditAll when 49/50
+        let details_ok = vec![
+            mk_slot(0, 60.0, 10, Some(("Balloon", UnitCategory::Troop, 0.96))),
+            mk_slot(1, 60.0, 3, Some(("LightningSpell", UnitCategory::Spell, 0.96))),
+            mk_slot(2, 60.0, 2, Some(("StoneSlammer", UnitCategory::Siege, 0.96))),
+        ];
+        let d_ok = evaluate_main_request_decision(&caps_full, &details_ok, &plan);
+        assert_eq!(d_ok.edit_mode, MainEditMode::NoEdit);
+
+        let caps_49 = CcCapacities {
+            troops: Some(CapacityProgress { current: 49, max: 50 }),
+            spells: Some(CapacityProgress { current: 3, max: 3 }),
+            siege: Some(CapacityProgress { current: 2, max: 2 }),
+        };
+        let d_49 = evaluate_main_request_decision(&caps_49, &details_ok, &plan);
+        assert_eq!(d_49.edit_mode, MainEditMode::EditAll);
+        assert!(!d_49.caps_all_full);
+    }
+
+    #[test]
+    fn box_iou_handles_overlap_and_disjoint() {
+        let a = (418, 343, 40, 40);
+        let same = (418, 343, 40, 40);
+        let shifted = (428, 343, 40, 40);
+        let disjoint = (511, 343, 40, 40);
+        assert!((box_iou(a, same) - 1.0).abs() < 1e-5);
+        assert!(box_iou(a, shifted) > 0.30);
+        assert_eq!(box_iou(a, disjoint), 0.0);
     }
 }

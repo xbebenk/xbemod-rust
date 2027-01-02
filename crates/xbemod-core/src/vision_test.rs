@@ -819,111 +819,143 @@ pub async fn test_request_cc(bot: &mut crate::Bot) -> Result<String> {
     let mode = crate::donate::request::detect_request_popup_mode(&screen, roi, &tset, min_conf);
 
     let mode_to_scan = mode.unwrap_or(crate::donate::request::RequestPopupMode::Main);
-    let (caps, raw_caps) = crate::donate::request::read_cc_capacities(
-        &screen,
-        mode_to_scan,
-        roi,
-        if font_ready { Some((&ocr, font_name)) } else { None },
-        Some(&dbg_dir),
-    );
+    let ocr_opt = if font_ready { Some((&ocr, font_name)) } else { None };
+    let main_strip = if mode_to_scan == crate::donate::request::RequestPopupMode::Main {
+        Some(crate::donate::request::inspect_main_request_strip(
+            &screen,
+            roi,
+            &tset,
+            ocr_opt,
+            Some(&dbg_dir),
+        ))
+    } else {
+        None
+    };
 
-    let (slots, slot_details) = crate::donate::request::inspect_request_slots(
-        &screen,
-        mode_to_scan,
-        roi,
-        &tset,
-        if font_ready { Some((&ocr, font_name)) } else { None },
-        min_conf,
-        Some(&dbg_dir),
-    );
+    let (caps, raw_caps, slots, slot_details) = if let Some(ref ms) = main_strip {
+        (ms.caps.clone(), ms.raw_caps.clone(), ms.slots.clone(), ms.details.clone())
+    } else {
+        let (c, rc) = crate::donate::request::read_cc_capacities(
+            &screen,
+            mode_to_scan,
+            roi,
+            ocr_opt,
+            Some(&dbg_dir),
+        );
+        let (sl, sd) = crate::donate::request::inspect_request_slots(
+            &screen,
+            mode_to_scan,
+            roi,
+            &tset,
+            ocr_opt,
+            min_conf,
+            Some(&dbg_dir),
+        );
+        (c, rc, sl, sd)
+    };
 
-    for r in match mode_to_scan {
-        crate::donate::request::RequestPopupMode::Main => [
-            roi.req_win_troop_cap_rect,
-            roi.req_win_spell_cap_rect,
-            roi.req_win_siege_cap_rect,
-        ],
-        crate::donate::request::RequestPopupMode::Edit => [
+    if let Some(ref ms) = main_strip {
+        for (r, col) in [
+            (roi.req_win_cap_strip_rect, (0, 220, 255, 255)),
+            (roi.req_win_qty_strip_rect, (255, 140, 0, 255)),
+            (roi.req_win_icons_strip_rect, (0, 220, 255, 255)),
+        ] {
+            crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, col, 1);
+        }
+        for &(ax, ay, aw, ah, _) in &ms.x_anchors {
+            crate::helpers::pixels::draw_rect(&mut overlay, ax, ay, aw, ah, (255, 230, 0, 255), 1);
+        }
+        for &(_, _, ix, iy, iw, ih, _, _) in &ms.icon_hits {
+            crate::helpers::pixels::draw_rect(&mut overlay, ix, iy, iw, ih, (0, 255, 120, 255), 2);
+        }
+        for sd in &slot_details {
+            let color = if sd.mean_chroma >= 12.0 {
+                (0, 255, 100, 255)
+            } else {
+                (160, 160, 160, 255)
+            };
+            crate::helpers::pixels::draw_rect(
+                &mut overlay,
+                sd.slot_rect.0,
+                sd.slot_rect.1,
+                sd.slot_rect.2,
+                sd.slot_rect.3,
+                color,
+                1,
+            );
+        }
+    } else {
+        for r in [
             roi.edit_troop_cap_rect,
             roi.edit_spell_cap_rect,
             roi.edit_siege_cap_rect,
-        ],
-    } {
-        crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, (0, 220, 255, 255), 1);
-    }
+        ] {
+            crate::helpers::pixels::draw_rect(&mut overlay, r.0, r.1, r.2, r.3, (0, 220, 255, 255), 1);
+        }
 
-    for sd in &slot_details {
-        let color = if !sd.occupied {
-            (130, 130, 130, 255)
-        } else if sd.remove_btn_center.is_some() {
-            (0, 255, 100, 255)
-        } else {
-            (255, 200, 0, 255)
-        };
-        crate::helpers::pixels::draw_rect(
-            &mut overlay,
-            sd.slot_rect.0,
-            sd.slot_rect.1,
-            sd.slot_rect.2,
-            sd.slot_rect.3,
-            color,
-            2,
-        );
-        crate::helpers::pixels::draw_rect(
-            &mut overlay,
-            sd.qty_rect.0,
-            sd.qty_rect.1,
-            sd.qty_rect.2,
-            sd.qty_rect.3,
-            (255, 140, 0, 255),
-            1,
-        );
-        if let Some((rx, ry)) = sd.remove_btn_center {
-            crate::helpers::pixels::draw_rect(&mut overlay, rx - 6, ry - 4, 12, 8, (255, 60, 60, 255), 2);
+        for sd in &slot_details {
+            let color = if !sd.occupied {
+                (130, 130, 130, 255)
+            } else if sd.remove_btn_center.is_some() {
+                (0, 255, 100, 255)
+            } else {
+                (255, 200, 0, 255)
+            };
+            crate::helpers::pixels::draw_rect(
+                &mut overlay,
+                sd.slot_rect.0,
+                sd.slot_rect.1,
+                sd.slot_rect.2,
+                sd.slot_rect.3,
+                color,
+                2,
+            );
+            crate::helpers::pixels::draw_rect(
+                &mut overlay,
+                sd.qty_rect.0,
+                sd.qty_rect.1,
+                sd.qty_rect.2,
+                sd.qty_rect.3,
+                (255, 140, 0, 255),
+                1,
+            );
+            if let Some((rx, ry)) = sd.remove_btn_center {
+                crate::helpers::pixels::draw_rect(&mut overlay, rx - 6, ry - 4, 12, 8, (255, 60, 60, 255), 2);
+            }
         }
     }
 
     let mut picker_summary = String::new();
     if mode_to_scan == crate::donate::request::RequestPopupMode::Edit {
-        let cells = crate::donate::request::inspect_edit_picker_grid(&screen, roi, &tset, Some(&dbg_dir));
-        let mut cell_desc = Vec::new();
-        for c in &cells {
-            if !c.occupied {
-                crate::helpers::pixels::draw_rect(
-                    &mut overlay,
-                    c.cell_rect.0,
-                    c.cell_rect.1,
-                    c.cell_rect.2,
-                    c.cell_rect.3,
-                    (100, 100, 100, 255),
-                    1,
-                );
-                continue;
-            }
-            let color = if c.active { (0, 255, 100, 255) } else { (255, 200, 0, 255) };
+        let pr = roi.edit_picker_rect;
+        crate::helpers::pixels::draw_rect(&mut overlay, pr.0, pr.1, pr.2, pr.3, (0, 220, 255, 255), 1);
+        let hits = crate::donate::request::scan_edit_picker_raw(&screen, roi, &tset, min_conf);
+        let mut hit_desc = Vec::new();
+        for h in &hits {
+            let color = if h.active { (0, 255, 100, 255) } else { (255, 200, 0, 255) };
             crate::helpers::pixels::draw_rect(
                 &mut overlay,
-                c.cell_rect.0,
-                c.cell_rect.1,
-                c.cell_rect.2,
-                c.cell_rect.3,
+                h.rect.0,
+                h.rect.1,
+                h.rect.2,
+                h.rect.3,
                 color,
                 2,
             );
-            let u = c
-                .best_unit
-                .as_ref()
-                .map(|(n, _, cf, sc)| format!("{n}({cf:.2}@{sc:.2})"))
-                .unwrap_or_else(|| "?".to_string());
-            cell_desc.push(format!(
-                "r{}c{}:{}[{}]",
-                c.row,
-                c.col,
-                u,
-                if c.active { "ON" } else { "OFF" }
+            let (cx, cy) = h.center();
+            crate::helpers::pixels::draw_rect(&mut overlay, cx - 2, cy - 2, 4, 4, (255, 80, 0, 255), 2);
+            hit_desc.push(format!(
+                "{}({:.2}@{:.2})@({},{})[{},c={:.1}]",
+                h.unit,
+                h.confidence,
+                h.scale,
+                cx,
+                cy,
+                if h.active { "ON" } else { "OFF" },
+                h.mean_chroma
             ));
         }
-        picker_summary = format!(" | picker({})=[{}]", cell_desc.len(), cell_desc.join(", "));
+        picker_summary = format!(" | picker_raw({})=[{}]", hit_desc.len(), hit_desc.join(", "));
     }
 
     let edit_btn_res = inspect_button_in_rect(
@@ -949,13 +981,47 @@ pub async fn test_request_cc(bot: &mut crate::Bot) -> Result<String> {
 
     let (specs, invalid_specs) =
         crate::donate::request::parse_request_troops(&bot.config.donate.request_troops);
+    let locked_for_plan = if main_strip.is_some() {
+        &[][..]
+    } else {
+        &slots[..]
+    };
     let plan = crate::donate::request::build_target_request_plan(
         &specs,
         &caps,
         &bot.config.attack.preferred_siege,
-        &slots,
+        locked_for_plan,
     );
     let matches_cfg = crate::donate::request::is_current_request_matching(&slots, &caps, &plan);
+    let decision_summary = if main_strip.is_some() {
+        let dec = crate::donate::request::evaluate_main_request_decision(&caps, &slot_details, &plan);
+        let cats: Vec<&str> = dec.editable_categories.iter().map(|c| c.as_str()).collect();
+        let fmt_delta = |items: &[(String, u32)]| -> String {
+            items.iter().map(|(n, c)| format!("{n}:{c}")).collect::<Vec<_>>().join(",")
+        };
+        format!(
+            " | full={} all_editable={} decision={:?} cats=[{}] delete=[{}] add=[{}] reason={}",
+            dec.caps_all_full,
+            dec.all_editable,
+            dec.edit_mode,
+            cats.join(","),
+            fmt_delta(&dec.to_delete),
+            fmt_delta(&dec.to_add),
+            dec.reason
+        )
+    } else {
+        String::new()
+    };
+    let strip_summary = if let Some(ref ms) = main_strip {
+        format!(
+            " | x_anchors={} qty_ocr={:?}({:.2})",
+            ms.x_anchors.len(),
+            ms.qty_ocr_raw,
+            ms.qty_ocr_conf
+        )
+    } else {
+        String::new()
+    };
 
     let fmt_cap = |c: Option<crate::donate::card::CapacityProgress>, raw: &str| match c {
         Some(p) => format!("{}/{}", p.current, p.max),
@@ -969,16 +1035,16 @@ pub async fn test_request_cc(bot: &mut crate::Bot) -> Result<String> {
                 .best_unit
                 .as_ref()
                 .map(|(n, _, cf, sc)| format!("{n}({cf:.2}@{sc:.2})"))
-                .unwrap_or_else(|| "?".to_string());
+                .unwrap_or_else(|| if mode_to_scan == crate::donate::request::RequestPopupMode::Main && s.mean_chroma < 12.0 { "gray".to_string() } else { "?".to_string() });
             let q = s
                 .parsed_qty
                 .map(|v| format!("{v}x"))
                 .unwrap_or_else(|| format!("?x(raw={:?})", s.raw_qty));
             let rm = if mode_to_scan == crate::donate::request::RequestPopupMode::Main {
                 if s.mean_chroma >= 12.0 {
-                    "active".to_string()
+                    format!("active,c={:.1}", s.mean_chroma)
                 } else {
-                    "gray".to_string()
+                    format!("locked,c={:.1}", s.mean_chroma)
                 }
             } else {
                 s.remove_btn_conf
@@ -991,7 +1057,7 @@ pub async fn test_request_cc(bot: &mut crate::Bot) -> Result<String> {
 
     let _ = overlay.save(dbg_dir.join("request_inspect_overlay.png"));
     Ok(format!(
-        "Mode={:?} | font={}({}) | T:{} S:{} G:{} | {} | {} | slots=[{}]{} | match_cfg={} filler={:?} invalid_cfg={:?} | saved Logs/donate_crops/request_inspect_overlay.png",
+        "Mode={:?} | font={}({}) | T:{} S:{} G:{} | {} | {}{} | slots=[{}]{}{} | match_cfg={} filler={:?} invalid_cfg={:?} | saved Logs/donate_crops/request_inspect_overlay.png",
         mode,
         font_name,
         if font_ready { "READY" } else { "EMPTY" },
@@ -1000,8 +1066,10 @@ pub async fn test_request_cc(bot: &mut crate::Bot) -> Result<String> {
         fmt_cap(caps.siege, &raw_caps[2]),
         edit_btn_res,
         confirm_btn_res,
+        strip_summary,
         slot_desc.join(" ; "),
         picker_summary,
+        decision_summary,
         matches_cfg,
         plan.filler_added,
         invalid_specs
