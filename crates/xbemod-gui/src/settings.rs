@@ -37,22 +37,28 @@ const KNOWN_LAB_UNITS: &[(&str, &[&str])] = &[
 const KNOWN_EQUIPMENTS: &[(&str, &[&str])] = &[
     ("Barbarian King", &[
         "Barbarian Puppet", "Rage Vial", "Earthquake Boots", "Vampstache",
-        "Giant Gauntlet", "Spiky Ball", "Snake Bracelet",
+        "Giant Gauntlet", "Spiky Ball", "Snake Bracelet", "Stick Horse",
+        "Blizzard Axe",
     ]),
     ("Archer Queen", &[
         "Archer Puppet", "Invisibility Vial", "Giant Arrow", "Healer Puppet",
-        "Frozen Arrow", "Magic Mirror", "Action Figure",
+        "Frozen Arrow", "Magic Mirror", "Action Figure", "Monolith Arrow",
     ]),
     ("Minion Prince", &[
         "Henchmen Puppet", "Dark Orb", "Metal Pants", "Noble Iron",
+        "Dark Crown", "Meteor Staff", "Portal Pendant",
     ]),
     ("Grand Warden", &[
         "Eternal Tome", "Life Gem", "Rage Gem", "Healing Tome",
-        "Fireball", "Lavaloon Puppet",
+        "Fireball", "Lavaloon Puppet", "Heroic Torch",
     ]),
     ("Royal Champion", &[
         "Royal Gem", "Seeking Shield", "Hog Rider Puppet", "Haste Vial",
-        "Rocket Spear", "Electro Boots",
+        "Rocket Spear", "Electro Boots", "Frost Flake",
+    ]),
+    ("Dragon Duke", &[
+        "Fire Heart", "Flame Blower", "Stun Blaster", "Electro Fangs",
+        "Rocket Backpack", "Revenge Deck",
     ]),
 ];
 
