@@ -461,7 +461,7 @@ fn scan_bb_attack_bar(
     }
     deduped.sort_by_key(|d| d.1);
 
-    let mut slots: Vec<BbSlot> = deduped
+    let slots: Vec<BbSlot> = deduped
         .into_iter()
         .map(|(name, cx, w, h, conf)| {
             tracing::info!(
@@ -484,26 +484,7 @@ fn scan_bb_attack_bar(
         })
         .collect();
 
-    // Fallback: if slot #0 (x=36..126) has a colorful Hero card (Battle Machine / Battle Copter)
-    // and no hero PNG exists yet in `attack_bar_bb/`, still treat slot #0 as BuilderHero!
-    let has_slot0 = slots.iter().any(|s| s.tap_x < 130);
-    if !has_slot0 && bb_patch_is_colorful(screen, 81, 690, 56, 56) {
-        tracing::info!(
-            "BB AttackBar: slot #0 (81,690) colored card without template -> fallback BuilderHero"
-        );
-        slots.insert(
-            0,
-            BbSlot {
-                name: "BuilderHero".to_string(),
-                tap_x: 81,
-                tap_y: roi.bb_slot_tap_y,
-                w: 76,
-                h: 92,
-                is_hero: true,
-                deployed: false,
-            },
-        );
-    }
+
 
     slots
 }
@@ -571,8 +552,9 @@ fn resolve_bb_diamond_from_tree(img: &Image) -> Option<(&'static str, (i32, i32)
 }
 
 async fn resolve_bb_enemy_diamond(bot: &mut Bot) -> Result<(i32, i32, i32, i32)> {
-    // BB opponent always starts zoomed-in -> force zoom-out before measuring BL/BH diamond.
+    // 4b. BB opponent always starts zoomed-in -> force zoom-out before measuring BL/BH diamond.
     let mut last_img: Option<Image> = None;
+    let mut last_diag = String::from("no_attempt");
     for z_attempt in 1..=2 {
         check_control().await?;
         tracing::info!("BB Attack: zoom_out enemy base ({}/2)...", z_attempt);
@@ -594,10 +576,17 @@ async fn resolve_bb_enemy_diamond(bot: &mut Bot) -> Result<(i32, i32, i32, i32)>
                 return Ok(d);
             }
         }
+        last_diag = format!(
+            "scenery={} stone_conf={:.3} tree_found={} diamond={:?}",
+            vs.scenery,
+            vs.stone.confidence,
+            !vs.tree.template.is_empty(),
+            vs.diamond
+        );
         last_img = Some(img);
     }
 
-    // Saat scouting BB, stoneBL/stoneBH sering ketutupan tombol Boost Heroes di kiri-bawah.
+    // 4c. Saat scouting BB, stoneBL/stoneBH sering ketutupan tombol Boost Heroes di kiri-bawah.
     // Pakai treeBL/treeBH di pojok kanan-atas yang bersih untuk deteksi BL vs BH & geser diamond.
     if let Some(ref img) = last_img {
         if let Some((code, pos, conf, zoom, d)) = resolve_bb_diamond_from_tree(img) {
@@ -614,11 +603,82 @@ async fn resolve_bb_enemy_diamond(bot: &mut Bot) -> Result<(i32, i32, i32, i32)>
         }
     }
 
+    // 4a. Only if both zoom-out & tree-only failed: wait for Boost Army/Heroes buttons to vanish, then re-measure.
+    if let Some(ref img) = last_img {
+        if crate::attack::search::has_attack_boost_buttons(img) {
+            tracing::info!("BB Attack: Boost Army/Heroes button visible & scenery unmeasured -> waiting until gone...");
+            let analyzer = ColorAnalyzer::new();
+            let mut boost_deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+            let mut post_boost_img: Option<Image> = None;
+            loop {
+                boost_deadline += check_control().await?;
+                boost_deadline += sleep_control(Duration::from_millis(500)).await?;
+                let frame = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+                if check_main_screen(&analyzer, &frame, &bot.screen_cfg).is_some()
+                    || crate::screen::is_return_home_bb(&analyzer, &frame, &bot.screen_cfg)
+                    || matches!(
+                        detect_screen(&analyzer, &frame, &bot.screen_cfg),
+                        ScreenStep::Problem | ScreenStep::OkCancelPage | ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose
+                    )
+                {
+                    tracing::warn!("BB Attack: left scouting screen while waiting for Boost button");
+                    break;
+                }
+                if !crate::attack::search::has_attack_boost_buttons(&frame) {
+                    tracing::info!("BB Attack: Boost button gone -> re-measuring scenery!");
+                    post_boost_img = Some(frame);
+                    break;
+                }
+                if tokio::time::Instant::now() >= boost_deadline {
+                    tracing::warn!("BB Attack: timeout 35s waiting for Boost button -> re-measuring scenery");
+                    post_boost_img = Some(frame);
+                    break;
+                }
+            }
+
+            if let Some(ref p_img) = post_boost_img {
+                let vs = get_village_size_with_scope(p_img, ScanScope::BuilderBase);
+                if vs.is_measured() {
+                    if let Some(d) = vs.diamond {
+                        tracing::info!(
+                            "BB Attack: scenery={} terukur pasca-boost zoom={:.3} diamond={:?}",
+                            vs.scenery,
+                            vs.zoom,
+                            d
+                        );
+                        return Ok(d);
+                    }
+                }
+                last_diag = format!(
+                    "post_boost scenery={} stone_conf={:.3} tree_found={} diamond={:?}",
+                    vs.scenery,
+                    vs.stone.confidence,
+                    !vs.tree.template.is_empty(),
+                    vs.diamond
+                );
+                if let Some((code, pos, conf, zoom, d)) = resolve_bb_diamond_from_tree(p_img) {
+                    tracing::info!(
+                        "BB Attack: scenery={} terukur via tree pasca-boost ({},{}) conf={:.3} zoom={:.3} diamond={:?}",
+                        code,
+                        pos.0,
+                        pos.1,
+                        conf,
+                        zoom,
+                        d
+                    );
+                    return Ok(d);
+                }
+            }
+        }
+    }
+
+    // 4d. Last-resort BL diamond when all measurement paths failed (logged with full diagnostics).
     let fallback = get_scenery_ref("BL")
         .map(|r| resolve_ref_1080(r).1)
         .unwrap_or((154, 917, 69, 638));
     tracing::warn!(
-        "BB Attack: failed to measure scenery after zoom_out -> fallback BL diamond {:?}",
+        "BB Attack: scenery unmeasured after 2x zoom_out + tree_fallback + boost-wait ({}) -> using last-resort BL diamond {:?}",
+        last_diag,
         fallback
     );
     Ok(fallback)
@@ -693,15 +753,21 @@ async fn surrender_and_return_home_bb(bot: &mut Bot, roi: &BuilderBaseRoiConfig)
         }
 
         if tokio::time::Instant::now() >= deadline {
-            tracing::warn!("BB Attack: timeout waiting for Return Home -> fallback wait_main_screen_kind");
-            let _ = wait_main_screen_kind(
+            tracing::warn!("BB Attack: timeout waiting for Return Home (75s) -> verifying main screen");
+            wait_main_screen_kind(
                 &*bot.emulator,
                 &mut *bot.capture,
                 &bot.screenshot_path,
                 &bot.screen_cfg,
                 Duration::from_secs(20),
             )
-            .await;
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "BB Attack: timeout waiting for Return Home (75s) and MainScreen not detected: {}",
+                    e
+                )
+            })?;
             return Ok(());
         }
         deadline += sleep_control(Duration::from_millis(600)).await?;

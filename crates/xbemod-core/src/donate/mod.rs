@@ -664,7 +664,7 @@ enum DonateCat {
 async fn close_donate_window_by_retap(
     bot: &mut Bot,
     cfg: &CoCScreenConfig,
-    roi: &DonateRoiConfig,
+    _roi: &DonateRoiConfig,
     donate_btn_pos: (i32, i32),
     anchor_tmpl: &Template,
     anchor_bounds: RectBounds,

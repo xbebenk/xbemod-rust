@@ -2653,69 +2653,14 @@ pub fn is_attack_page(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConf
     stage_match(analyzer, img, cfg, &cfg.attack_page, "attack_page")
 }
 
-fn is_attack_page_bb_fallback(img: &Image) -> bool {
-    let (iw, ih) = img.dimensions();
-    if iw < 140 || ih < 590 {
-        return false;
-    }
-    let mut red_px = 0usize;
-    for y in (554u32..588).step_by(2) {
-        for x in (18u32..138).step_by(2) {
-            let p = img.get_pixel(x, y).0;
-            if p[0] >= 175 && p[1] <= 55 && p[2] <= 55 {
-                red_px += 1;
-                if red_px >= 60 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Builder Base live attack / scouting page.
-/// Uses `cfg.attack_page_bb` + `attack_page_bb.png` once calibrated, else falls back to red End Battle rect.
+/// Builder Base live attack / scouting page (`cfg.attack_page_bb` pixels + optional template).
 pub fn is_attack_page_bb(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    if cfg.attack_page_bb.iter().any(|p| p.is_calibrated()) {
-        stage_match(analyzer, img, cfg, &cfg.attack_page_bb, "attack_page_bb")
-    } else {
-        is_attack_page_bb_fallback(img)
-            && verify_optional_stage_template(img, cfg, "attack_page_bb")
-    }
+    stage_match(analyzer, img, cfg, &cfg.attack_page_bb, "attack_page_bb")
 }
 
-fn is_return_home_bb_fallback(img: &Image) -> bool {
-    if is_attack_page_bb_fallback(img) {
-        return false;
-    }
-    let (iw, ih) = img.dimensions();
-    if iw < 590 || ih < 700 {
-        return false;
-    }
-    let mut green_px = 0usize;
-    for y in (644u32..698).step_by(2) {
-        for x in (425u32..585).step_by(2) {
-            let p = img.get_pixel(x, y).0;
-            if p[1] >= 155 && p[1] >= p[0].saturating_add(40) && p[1] >= p[2].saturating_add(70) {
-                green_px += 1;
-                if green_px >= 150 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Builder Base post-battle Return Home screen.
-/// Uses `cfg.return_home_bb` + `return_home_bb.png` once calibrated, else falls back to green Return Home rect.
+/// Builder Base post-battle Return Home screen (`cfg.return_home_bb` pixels + optional template).
 pub fn is_return_home_bb(analyzer: &ColorAnalyzer, img: &Image, cfg: &CoCScreenConfig) -> bool {
-    if cfg.return_home_bb.iter().any(|p| p.is_calibrated()) {
-        stage_match(analyzer, img, cfg, &cfg.return_home_bb, "return_home_bb")
-    } else {
-        is_return_home_bb_fallback(img)
-            && verify_optional_stage_template(img, cfg, "return_home_bb")
-    }
+    stage_match(analyzer, img, cfg, &cfg.return_home_bb, "return_home_bb")
 }
 
 /// Return Home screen after battle/visit (Victory / bonus badge).
@@ -4906,7 +4851,7 @@ mod surrender_and_bb_bonus_tests {
         rh.put_pixel(786, 470, Rgba([0xFF, 0xDB, 0x47, 255]));
         assert_eq!(detect_screen(&analyzer, &rh, &cfg), ScreenStep::ReturnHomeBb);
 
-        // Fallback path when BB stage pixels are uncalibrated.
+        // Uncalibrated BB stage pixels must not silently fall back to AttackPageBb / ReturnHomeBb.
         let mut cfg_fb = cfg;
         cfg_fb.attack_page_bb = [PixelPoint::todo(0, 0); 2];
         cfg_fb.return_home_bb = [PixelPoint::todo(0, 0); 2];
@@ -4917,7 +4862,7 @@ mod surrender_and_bb_bonus_tests {
                 atk_fb.put_pixel(x, y, Rgba([0xD0, 0x0D, 0x0D, 255]));
             }
         }
-        assert_eq!(detect_screen(&analyzer, &atk_fb, &cfg_fb), ScreenStep::AttackPageBb);
+        assert_ne!(detect_screen(&analyzer, &atk_fb, &cfg_fb), ScreenStep::AttackPageBb);
 
         let mut rh_fb = RgbaImage::from_pixel(1080, 760, Rgba([20, 25, 35, 255]));
         for y in 648..692 {
@@ -4925,7 +4870,7 @@ mod surrender_and_bb_bonus_tests {
                 rh_fb.put_pixel(x, y, Rgba([0x6D, 0xBB, 0x20, 255]));
             }
         }
-        assert_eq!(detect_screen(&analyzer, &rh_fb, &cfg_fb), ScreenStep::ReturnHomeBb);
+        assert_ne!(detect_screen(&analyzer, &rh_fb, &cfg_fb), ScreenStep::ReturnHomeBb);
     }
 
     #[test]

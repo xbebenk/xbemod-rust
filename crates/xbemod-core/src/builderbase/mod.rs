@@ -10,7 +10,7 @@ pub mod walls;
 use self::roi::{asset_paths, BuilderBaseRoiConfig};
 use crate::bot::Bot;
 use crate::helpers::click::{random_center_drag, tap_rect_random};
-use crate::helpers::image_search::{rect_bounds, rect_center, Rect, RectBounds};
+use crate::helpers::image_search::{rect_bounds, Rect, RectBounds};
 use crate::helpers::pixels::grab_screen;
 use crate::screen::{
     check_main_screen, detect_screen, wait_for_main_kind, wait_main_screen_kind, MainKind,
@@ -71,9 +71,6 @@ pub struct BoatDetection {
     pub template_match: Option<Match>,
 }
 
-fn rect_is_calibrated(r: Rect) -> bool {
-    r.0 > 0 || r.1 > 0 || r.2 > 0 || r.3 > 0
-}
 
 /// Returns `true` when `file_name` matches `<prefix>*.png` (case-insensitive).
 pub fn is_boat_template_filename(file_name: &str, prefix: &str) -> bool {

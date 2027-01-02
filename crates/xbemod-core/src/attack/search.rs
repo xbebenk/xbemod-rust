@@ -641,11 +641,11 @@ pub async fn enter_search(bot: &mut Bot) -> Result<()> {
                     analyzer.color_at(&mp_img, ready_px.x, ready_px.y, ready_px.color, tol);
                 let still_grey =
                     analyzer.color_at(&mp_img, cooldown_px.x, cooldown_px.y, cooldown_px.color, tol);
-                let fallback_yellow = !still_grey && {
+                let secondary_yellow = !still_grey && {
                     let p = bot.screen_cfg.multiplayer_window[0];
                     analyzer.color_at(&mp_img, p.x, p.y, p.color, tol)
                 };
-                if now_yellow || fallback_yellow {
+                if now_yellow || secondary_yellow {
                     tracing::info!("Search: Find a Match button active (yellow), clicking!");
                     break;
                 }

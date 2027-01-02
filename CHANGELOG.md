@@ -3,6 +3,11 @@
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
 ## [Unreleased]
+- **Core Vision/Screen Heuristic Fallback Cleanup & BB Boost-Wait (Batch 3) (`crates/xbemod-core/src/{attack/search,builderbase/attack,builderbase/mod,donate/mod,screen}.rs`)**:
+  - Menghapus fallback tebakan warna slot `#0` -> `BuilderHero` di `builderbase/attack.rs` (kini wajib match template `BattleMachine.png` / `BattleCopter.png`), membuat `surrender_and_return_home_bb` fail-loud (`Err`) bila timeout 75s dan `wait_main_screen_kind` juga gagal, serta membersihkan warning compiler dari Batch 2 (`rect_center`, `rect_is_calibrated`, `_roi`, `mut slots`).
+  - Memperbarui `resolve_bb_enemy_diamond` di `builderbase/attack.rs` menjadi urutan `2x zoom_out -> treeBL/treeBH -> wait Boost Army/Heroes gone + re-measure -> last-resort BL diamond` (dengan log `tracing::warn!` detail diagnostik bila tetap gagal karena BB tidak memiliki tombol Next).
+  - Menghapus dead fallback `is_attack_page_bb_fallback` dan `is_return_home_bb_fallback` di `screen.rs` (`attack_page_bb` dan `return_home_bb` sudah terkalibrasi penuh via `stage_match`) beserta pembaruan unit test `detects_bb_attack_page_and_bb_return_home`.
+  - Merapikan penamaan `fallback_yellow` menjadi `secondary_yellow` di `attack/search.rs`.
 - **Core Blind Tap & Continue-on-Miss Fallback Cleanup (Batch 2) (`crates/xbemod-core/src/{builderbase/mod,capital/mod,clan_games/mod,donate/mod,village/clan_capital,village/daily_bonus}.rs`)**:
   - Menghapus fallback `calibrated_rect` pada deteksi dan tap Boat di `builderbase/mod.rs` (kini hanya tap bila `template_match` cocok; jika miss langsung `warn!` dan `Ok(false)`), lengkap dengan pembaruan unit test `boat_detection_never_falls_back_to_calibrated_rect`.
   - Menghapus 3x blind tap `return_home_fallback_rect` di `capital/mod.rs` (`RaidMap->Capital`, `Capital->Normal`, dan `Contribute District->Capital`) serta 2x blind outside tap `fallback_donate_close_tap` di `donate/mod.rs` (diganti `tracing::warn!` tanpa tap buta).
