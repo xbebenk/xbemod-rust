@@ -536,7 +536,30 @@ impl Bot {
             if crate::control::is_stopped_error(&e) || self.run_state() == RunState::Stopped {
                 return Err(e);
             }
-            tracing::warn!("ensure_game_alive failed ({}), attempting emulator recovery...", e);
+            let is_capture_timeout = e.to_string().contains("screencap timed out");
+            if is_capture_timeout {
+                tracing::warn!(
+                    "ensure_game_alive hit capture timeout ({}); retrying once in 3s before emulator recovery...",
+                    e
+                );
+                crate::control::sleep_control(Duration::from_secs(3)).await?;
+                match self.ensure_game_alive().await {
+                    Ok(()) => return Ok(()),
+                    Err(e_retry) => {
+                        if crate::control::is_stopped_error(&e_retry)
+                            || self.run_state() == RunState::Stopped
+                        {
+                            return Err(e_retry);
+                        }
+                        tracing::warn!(
+                            "ensure_game_alive retry failed ({}), attempting emulator recovery...",
+                            e_retry
+                        );
+                    }
+                }
+            } else {
+                tracing::warn!("ensure_game_alive failed ({}), attempting emulator recovery...", e);
+            }
             self.emulator.relaunch().await?;
             crate::control::check_control().await?;
             self.needs_converge = true;
@@ -611,12 +634,13 @@ impl Bot {
                 crate::control::sleep_control(Duration::from_secs(3)).await?;
                 self.needs_converge = true;
                 self.village_diamond = None;
+                let post_restart_timeout = timeout.max(Duration::from_secs(120));
                 match wait_main_screen_kind(
                     &*self.emulator,
                     &mut *self.capture,
                     &self.screenshot_path,
                     &self.screen_cfg,
-                    timeout,
+                    post_restart_timeout,
                 )
                 .await
                 {

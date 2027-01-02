@@ -48,28 +48,50 @@ impl AdbMemoryCapture {
 
     async fn run_screencap(&self, png: bool) -> Result<Vec<u8>> {
         let serial = self.current_serial();
-        let mut cmd = crate::adb_command(&self.adb_path);
-        cmd.arg("-s").arg(&serial).arg("exec-out").arg("screencap");
-        if png {
-            cmd.arg("-p");
+        const MAX_ATTEMPTS: usize = 2;
+        const SCREENCAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+        for attempt in 1..=MAX_ATTEMPTS {
+            let mut cmd = crate::adb_command(&self.adb_path);
+            cmd.arg("-s").arg(&serial).arg("exec-out").arg("screencap");
+            if png {
+                cmd.arg("-p");
+            }
+
+            let output = match tokio::time::timeout(SCREENCAP_TIMEOUT, cmd.output()).await {
+                Ok(res) => res.map_err(|e| {
+                    XbeModError::Capture(format!("adb exec-out screencap failed: {}", e))
+                })?,
+                Err(_) => {
+                    if attempt < MAX_ATTEMPTS {
+                        tracing::warn!(
+                            "adb exec-out screencap timed out after {}s (attempt {}/{}), retrying in 1s...",
+                            SCREENCAP_TIMEOUT.as_secs(),
+                            attempt,
+                            MAX_ATTEMPTS
+                        );
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        continue;
+                    }
+                    return Err(XbeModError::Capture(format!(
+                        "adb exec-out screencap timed out after {}s ({} attempts)",
+                        SCREENCAP_TIMEOUT.as_secs(),
+                        MAX_ATTEMPTS
+                    )));
+                }
+            };
+
+            if !output.status.success() {
+                return Err(XbeModError::Capture(format!(
+                    "adb screencap returned non-zero: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )));
+            }
+
+            return Ok(output.stdout);
         }
 
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            cmd.output(),
-        )
-        .await
-        .map_err(|_| XbeModError::Capture("adb exec-out screencap timed out after 15s".into()))?
-        .map_err(|e| XbeModError::Capture(format!("adb exec-out screencap failed: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(XbeModError::Capture(format!(
-                "adb screencap returned non-zero: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-
-        Ok(output.stdout)
+        unreachable!("run_screencap loop always returns within MAX_ATTEMPTS")
     }
 }
 

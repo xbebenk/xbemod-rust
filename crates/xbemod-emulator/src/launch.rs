@@ -39,7 +39,7 @@ pub async fn launch_mumu(
     }
 
     // Resolve the ADB serial for the running instance (with brief retry right after boot).
-    let serial = wait_for_adb_serial(paths, index, Duration::from_secs(90)).await?;
+    let serial = wait_for_adb_serial(paths, index, Duration::from_secs(150)).await?;
     let port: u16 = serial
         .rsplit(':')
         .next()

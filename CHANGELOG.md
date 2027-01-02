@@ -2,6 +2,12 @@
 
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
+## [Unreleased]
+- **Screencap & Multi-Instance Recovery Timeout Hardening (`crates/xbemod-emulator/src/{capture,launch}.rs`, `crates/xbemod-core/src/bot.rs`)**:
+  - Menaikkan timeout `run_screencap` dari `15s` ke `20s` dengan 1x retry (jeda `1s`) sebelum mengembalikan error timeout.
+  - Menambahkan 1x retry jeda `3s` di `Bot::ensure_ready` saat `ensure_game_alive` gagal karena `screencap timed out` (tetap menghormati `Stop`) sebelum memicu `emulator.relaunch()`.
+  - Memperpanjang batas tunggu pasca `restart_app` di `recover_main_screen_kind` menjadi `timeout.max(120s)` dan menaikkan `wait_for_adb_serial` pada `launch_mumu` dari `90s` ke `150s` untuk mencegah recovery death-spiral saat beberapa instance loading bersamaan.
+
 ## [0.6.1]
 - **Per-Account Enable/Disable Toggle & Nickname Tab Cycle (`crates/xbemod-common/src/config.rs`, `crates/xbemod-core/src/{bot,village/mod}.rs`, `crates/xbemod-gui/src/settings.rs`, `crates/xbemod-common/locales/{en,id,ru}.toml`)**:
   - Menambahkan `disabled_accounts: Vec<u32>` (`#[serde(default)]`) di `GeneralConfig` beserta helper `is_account_enabled`, `set_account_enabled`, `active_switch_accounts`, dan validasi `1..=16` tanpa duplikat.
