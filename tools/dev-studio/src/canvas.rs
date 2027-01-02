@@ -79,11 +79,12 @@ impl CanvasState {
         let img_w = src.width() as f32;
         let img_h = src.height() as f32;
 
-        // Scroll wheel zoom centered around cursor
+        // Scroll wheel zoom centered around cursor (use raw_scroll_delta so 1 notch = 1 step)
         if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll.abs() > 0.1 {
-                let factor = if scroll > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                let step = (scroll / 60.0).clamp(-1.0, 1.0);
+                let factor = 1.12_f32.powf(step);
                 let old_zoom = self.zoom;
                 let new_zoom = (old_zoom * factor).clamp(0.4, 16.0);
                 if (new_zoom - old_zoom).abs() > 1e-4 {
@@ -174,28 +175,35 @@ impl CanvasState {
                     }
                 }
                 StudioMode::Roi => {
-                    if response.drag_started_by(egui::PointerButton::Primary) {
-                        if let Some((ix, iy)) = self.hover_px {
-                            self.drag_roi_start = Some((ix, iy));
+                    if !roi.fixed_crop_enabled {
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            if let Some((ix, iy)) = self.hover_px {
+                                self.drag_roi_start = Some((ix, iy));
+                            }
                         }
-                    }
-                    if response.dragged_by(egui::PointerButton::Primary) {
-                        if let (Some((sx, sy)), Some(pos)) = (self.drag_roi_start, response.interact_pointer_pos()) {
-                            let ex = ((pos.x - origin.x) / self.zoom).floor().clamp(0.0, img_w - 1.0) as i32;
-                            let ey = ((pos.y - origin.y) / self.zoom).floor().clamp(0.0, img_h - 1.0) as i32;
-                            let x0 = sx.min(ex);
-                            let y0 = sy.min(ey);
-                            let w = (sx.max(ex) - x0 + 1).max(1) as u32;
-                            let h = (sy.max(ey) - y0 + 1).max(1) as u32;
-                            roi.roi = (x0, y0, w, h);
-                            roi.preview_dirty = true;
+                        if response.dragged_by(egui::PointerButton::Primary) {
+                            if let (Some((sx, sy)), Some(pos)) = (self.drag_roi_start, response.interact_pointer_pos()) {
+                                let ex = ((pos.x - origin.x) / self.zoom).floor().clamp(0.0, img_w - 1.0) as i32;
+                                let ey = ((pos.y - origin.y) / self.zoom).floor().clamp(0.0, img_h - 1.0) as i32;
+                                let x0 = sx.min(ex);
+                                let y0 = sy.min(ey);
+                                let w = (sx.max(ex) - x0 + 1).max(1) as u32;
+                                let h = (sy.max(ey) - y0 + 1).max(1) as u32;
+                                roi.roi = (x0, y0, w, h);
+                                roi.preview_dirty = true;
+                            }
                         }
-                    }
-                    if response.drag_stopped() {
+                        if response.drag_stopped() {
+                            self.drag_roi_start = None;
+                        }
+                    } else {
                         self.drag_roi_start = None;
                     }
                     if response.clicked_by(egui::PointerButton::Primary) {
                         if let Some((ix, iy)) = self.hover_px {
+                            if roi.fixed_crop_enabled {
+                                roi.apply_fixed_crop_at(ix, iy, src.width() as i32, src.height() as i32);
+                            }
                             roi.picked_px = Some((ix, iy));
                             let p = src.get_pixel(ix as u32, iy as u32).0;
                             roi.picked_rgb = [p[0], p[1], p[2]];
@@ -431,6 +439,24 @@ impl CanvasState {
                         let col = egui::Color32::from_rgba_unmultiplied(255, 255, 120, 130);
                         painter.line_segment([hc - egui::vec2(12.0, 0.0), hc + egui::vec2(12.0, 0.0)], egui::Stroke::new(1.0_f32, col));
                         painter.line_segment([hc - egui::vec2(0.0, 12.0), hc + egui::vec2(0.0, 12.0)], egui::Stroke::new(1.0_f32, col));
+                        if roi.fixed_crop_enabled {
+                            let fw = roi.fixed_crop_w.max(1);
+                            let fh = roi.fixed_crop_h.max(1);
+                            let fx0 = (hx - (fw as i32) / 2).clamp(0, (src.width() as i32 - 1).max(0));
+                            let fy0 = (hy - (fh as i32) / 2).clamp(0, (src.height() as i32 - 1).max(0));
+                            let fwc = fw.min((src.width() as i32 - fx0).max(1) as u32);
+                            let fhc = fh.min((src.height() as i32 - fy0).max(1) as u32);
+                            let pr = to_screen_rect(fx0, fy0, fwc, fhc);
+                            let prev_col = egui::Color32::from_rgba_unmultiplied(255, 220, 60, 210);
+                            painter.rect_stroke(pr, 0.0, egui::Stroke::new(1.5_f32, prev_col));
+                            painter.text(
+                                pr.min - egui::vec2(0.0, 13.0),
+                                egui::Align2::LEFT_TOP,
+                                format!("{}x{} ({},{})", fwc, fhc, fx0, fy0),
+                                egui::FontId::monospace(10.0),
+                                prev_col,
+                            );
+                        }
                     }
                 }
                 let (rx, ry, rw, rh) = roi.roi;

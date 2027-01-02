@@ -43,6 +43,9 @@ pub struct TmplHit {
 
 pub struct RoiState {
     pub roi: (i32, i32, u32, u32),
+    pub fixed_crop_enabled: bool,
+    pub fixed_crop_w: u32,
+    pub fixed_crop_h: u32,
     pub picked_px: Option<(i32, i32)>,
     pub picked_rgb: [u8; 3],
     pub ncc_min_conf: f32,
@@ -75,6 +78,9 @@ impl Default for RoiState {
     fn default() -> Self {
         Self {
             roi: (100, 260, 120, 60),
+            fixed_crop_enabled: false,
+            fixed_crop_w: 30,
+            fixed_crop_h: 30,
             picked_px: None,
             picked_rgb: [255, 255, 255],
             ncc_min_conf: 0.80,
@@ -108,6 +114,16 @@ impl RoiState {
         self.roi.1 = self.roi.1.clamp(0, (img_h - 1).max(0));
         self.roi.2 = self.roi.2.clamp(1, (img_w - self.roi.0).max(1) as u32);
         self.roi.3 = self.roi.3.clamp(1, (img_h - self.roi.1).max(1) as u32);
+    }
+
+    pub fn apply_fixed_crop_at(&mut self, cx: i32, cy: i32, img_w: i32, img_h: i32) {
+        let w = self.fixed_crop_w.max(1);
+        let h = self.fixed_crop_h.max(1);
+        let x0 = cx - (w as i32) / 2;
+        let y0 = cy - (h as i32) / 2;
+        self.roi = (x0, y0, w, h);
+        self.clamp_roi(img_w, img_h);
+        self.preview_dirty = true;
     }
 
     pub fn nudge_roi(&mut self, dx: i32, dy: i32, resize: bool, img_w: i32, img_h: i32) {

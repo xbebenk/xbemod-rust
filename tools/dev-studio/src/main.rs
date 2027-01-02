@@ -23,6 +23,8 @@ struct EmuTarget {
 enum BgEvent {
     Instances(Vec<EmuTarget>, String),
     Captured(Result<(Image, String, u128), String>),
+    OpenPngPicked(Option<PathBuf>),
+    SavePngDone(Option<Result<String, String>>),
     AuditResult(String),
 }
 
@@ -48,6 +50,7 @@ struct DevStudioApp {
     selected_quick: usize,
 
     busy: bool,
+    dialog_open: bool,
     status_log: String,
     scenery_popup_open: bool,
     scenery_jump_char: Option<char>,
@@ -78,6 +81,7 @@ impl DevStudioApp {
             quick_files: Vec::new(),
             selected_quick: 0,
             busy: false,
+            dialog_open: false,
             status_log: "Ready. Select an emulator instance to capture or open a PNG.".to_string(),
             scenery_popup_open: false,
             scenery_jump_char: None,
@@ -266,6 +270,22 @@ impl DevStudioApp {
                     }
                     self.status_log = msg;
                 }
+                BgEvent::OpenPngPicked(opt_path) => {
+                    self.dialog_open = false;
+                    if let Some(p) = opt_path {
+                        self.load_png_file(ctx, &p);
+                    } else {
+                        self.status_log = "Open PNG cancelled.".to_string();
+                    }
+                }
+                BgEvent::SavePngDone(opt_res) => {
+                    self.dialog_open = false;
+                    match opt_res {
+                        Some(Ok(m)) => self.status_log = m,
+                        Some(Err(e)) => self.status_log = format!("SAVE ERROR: {}", e),
+                        None => self.status_log = "Save PNG cancelled.".to_string(),
+                    }
+                }
                 BgEvent::Captured(res) => {
                     self.busy = false;
                     match res {
@@ -346,6 +366,35 @@ impl DevStudioApp {
             }
         }
     }
+
+    fn spawn_save_png_dialog(&mut self, ctx: &egui::Context) {
+        if self.dialog_open {
+            return;
+        }
+        let Some(ref img) = self.current_image else {
+            return;
+        };
+        self.roi.clamp_roi(img.width() as i32, img.height() as i32);
+        let (cx, cy, cw, ch) = self.roi.roi;
+        let crop = image::imageops::crop_imm(img, cx as u32, cy as u32, cw, ch).to_image();
+        let default_name = self.roi.save_name.clone();
+        self.dialog_open = true;
+        self.status_log = "Opening save dialog...".to_string();
+        let tx = self.tx.clone();
+        let ctx_bg = ctx.clone();
+        std::thread::spawn(move || {
+            let res = save_png_dialog(&default_name).map(|p| {
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                crop.save(&p)
+                    .map(|_| format!("Saved crop {}x{} -> {}", cw, ch, p.display()))
+                    .map_err(|e| e.to_string())
+            });
+            let _ = tx.send(BgEvent::SavePngDone(res));
+            ctx_bg.request_repaint();
+        });
+    }
 }
 
 impl eframe::App for DevStudioApp {
@@ -355,6 +404,13 @@ impl eframe::App for DevStudioApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         self.handle_keyboard_nudge(ctx);
+        if self.mode == StudioMode::Roi
+            && self.current_image.is_some()
+            && !self.dialog_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+        {
+            self.spawn_save_png_dialog(ctx);
+        }
         self.scenery.refresh_previews(ctx, self.current_image.as_ref(), self.canvas.hover_px);
         self.roi.refresh_mask_preview(ctx, self.current_image.as_ref());
         self.ocr.refresh_previews(ctx, self.current_image.as_ref());
@@ -385,10 +441,16 @@ impl eframe::App for DevStudioApp {
                 }
 
                 ui.separator();
-                if ui.button("Open PNG...").clicked() {
-                    if let Some(p) = pick_png_dialog() {
-                        self.load_png_file(ctx, &p);
-                    }
+                if ui.add_enabled(!self.dialog_open, egui::Button::new("Open PNG...")).clicked() {
+                    self.dialog_open = true;
+                    self.status_log = "Opening file dialog...".to_string();
+                    let tx = self.tx.clone();
+                    let ctx_bg = ctx.clone();
+                    std::thread::spawn(move || {
+                        let picked = pick_png_dialog();
+                        let _ = tx.send(BgEvent::OpenPngPicked(picked));
+                        ctx_bg.request_repaint();
+                    });
                 }
                 if !self.quick_files.is_empty() {
                     let cur_q = self
@@ -747,7 +809,27 @@ impl DevStudioApp {
     }
 
     fn draw_roi_tab(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Drag on canvas for ROI | Click for PixelPoint");
+        if self.roi.fixed_crop_enabled {
+            ui.strong("1-Click Fixed Crop on canvas (preview follows cursor)");
+        } else {
+            ui.strong("Drag on canvas for ROI | Click for PixelPoint");
+        }
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.roi.fixed_crop_enabled, "Fixed Crop (1-click)");
+            ui.label("W:");
+            ui.add(egui::DragValue::new(&mut self.roi.fixed_crop_w).range(1..=512));
+            ui.label("H:");
+            ui.add(egui::DragValue::new(&mut self.roi.fixed_crop_h).range(1..=512));
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (pw, ph) in [(24u32, 24u32), (30, 30), (36, 36), (40, 40), (50, 50)] {
+                if ui.small_button(format!("{}x{}", pw, ph)).clicked() {
+                    self.roi.fixed_crop_w = pw;
+                    self.roi.fixed_crop_h = ph;
+                    self.roi.fixed_crop_enabled = true;
+                }
+            }
+        });
         ui.horizontal(|ui| {
             ui.label("X:"); ui.add(egui::DragValue::new(&mut self.roi.roi.0).range(0..=1079));
             ui.label("Y:"); ui.add(egui::DragValue::new(&mut self.roi.roi.1).range(0..=759));
@@ -806,13 +888,8 @@ impl DevStudioApp {
                     }
                 }
             }
-            if ui.add_enabled(self.current_image.is_some(), egui::Button::new("Save As PNG...")).clicked() {
-                if let (Some(ref img), Some(p)) = (&self.current_image, save_png_dialog(&self.roi.save_name)) {
-                    match self.roi.save_roi_crop(img, Some(&p)) {
-                        Ok(m) => self.status_log = m,
-                        Err(e) => self.status_log = e,
-                    }
-                }
+            if ui.add_enabled(self.current_image.is_some() && !self.dialog_open, egui::Button::new("Save As PNG... (Ctrl+S)")).clicked() {
+                self.spawn_save_png_dialog(ui.ctx());
             }
         });
 
@@ -1367,14 +1444,22 @@ impl DevStudioApp {
     }
 }
 
-fn pick_png_dialog() -> Option<PathBuf> {
-    let ps = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'PNG Images (*.png)|*.png'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }";
-    let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-STA", "-Command", ps])
-        .output()
-        .ok()?;
+fn run_hidden_powershell_dialog(script: &str) -> Option<PathBuf> {
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-STA", "-Command", script]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
     let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if txt.is_empty() { None } else { Some(PathBuf::from(txt)) }
+}
+
+fn pick_png_dialog() -> Option<PathBuf> {
+    let ps = "Add-Type -AssemblyName System.Windows.Forms; $o = New-Object System.Windows.Forms.Form; $o.TopMost = $true; $o.StartPosition = 'CenterScreen'; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'PNG Images (*.png)|*.png'; if ($d.ShowDialog($o) -eq 'OK') { Write-Output $d.FileName }; $o.Dispose()";
+    run_hidden_powershell_dialog(ps)
 }
 
 fn save_png_dialog(default_name: &str) -> Option<PathBuf> {
@@ -1384,15 +1469,10 @@ fn save_png_dialog(default_name: &str) -> Option<PathBuf> {
         .collect();
     let fname = if clean.is_empty() { "crop_sample".to_string() } else { clean };
     let ps = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'PNG Images (*.png)|*.png'; $d.FileName = '{}.png'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.FileName }}",
+        "Add-Type -AssemblyName System.Windows.Forms; $o = New-Object System.Windows.Forms.Form; $o.TopMost = $true; $o.StartPosition = 'CenterScreen'; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'PNG Images (*.png)|*.png'; $d.AddExtension = $true; $d.DefaultExt = 'png'; $d.FileName = '{}.png'; if ($d.ShowDialog($o) -eq 'OK') {{ Write-Output $d.FileName }}; $o.Dispose()",
         fname
     );
-    let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-STA", "-Command", &ps])
-        .output()
-        .ok()?;
-    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if txt.is_empty() { None } else { Some(PathBuf::from(txt)) }
+    run_hidden_powershell_dialog(&ps)
 }
 
 fn main() -> eframe::Result<()> {
