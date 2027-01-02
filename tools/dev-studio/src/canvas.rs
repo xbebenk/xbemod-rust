@@ -452,6 +452,34 @@ impl CanvasState {
                         egui::Color32::from_rgb(80, 255, 120),
                     );
                 }
+                if let Some((sx, sy, sw, sh)) = roi.tmpl_search_rect {
+                    if (sx, sy, sw, sh) != roi.roi {
+                        let sr = to_screen_rect(sx, sy, sw, sh);
+                        painter.rect_stroke(
+                            sr,
+                            0.0,
+                            egui::Stroke::new(1.5_f32, egui::Color32::from_rgba_unmultiplied(110, 190, 255, 160)),
+                        );
+                    }
+                }
+                for h in &roi.tmpl_hits {
+                    let col = egui::Color32::from_rgb(h.color[0], h.color[1], h.color[2]);
+                    let mr = to_screen_rect(h.x, h.y, h.w, h.h);
+                    let stroke_w = if h.is_near_miss { 1.5_f32 } else { 2.0_f32 };
+                    painter.rect_stroke(mr, 0.0, egui::Stroke::new(stroke_w, col));
+                    painter.circle_filled(mr.center(), 2.5, col);
+                    let txt = if h.is_near_miss {
+                        format!("~{} {:.2} @{:.2}", h.label, h.confidence, h.scale)
+                    } else {
+                        format!("{} {:.2} @{:.2}", h.label, h.confidence, h.scale)
+                    };
+                    let font = egui::FontId::monospace(10.5);
+                    let galley = painter.layout_no_wrap(txt, font, col);
+                    let lp = egui::pos2(mr.min.x, (mr.min.y - galley.size().y - 2.0).max(0.0));
+                    let bg = egui::Rect::from_min_size(lp - egui::vec2(2.0, 1.0), galley.size() + egui::vec2(4.0, 2.0));
+                    painter.rect_filled(bg, 2.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 190));
+                    painter.galley(lp, galley, col);
+                }
             }
             StudioMode::Scanner => {
                 if let Some(d) = scanner.diamond {

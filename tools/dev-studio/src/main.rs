@@ -98,7 +98,7 @@ impl DevStudioApp {
         self.scenery.preview_dirty = true;
         self.scenery.last_vision = None;
         self.roi.preview_dirty = true;
-        self.roi.ncc_matches.clear();
+        self.roi.clear_all_hits();
         self.ocr.preview_dirty = true;
         self.ocr.clear_results();
     }
@@ -789,7 +789,7 @@ impl DevStudioApp {
                 }
             }
             if ui.button("Clear Hits").clicked() {
-                self.roi.ncc_matches.clear();
+                self.roi.clear_all_hits();
             }
         });
 
@@ -813,6 +813,144 @@ impl DevStudioApp {
                         Err(e) => self.status_log = e,
                     }
                 }
+            }
+        });
+
+        ui.separator();
+        ui.strong("Template Search (in ROI)");
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.roi.tmpl_full_screen, "Full Screen");
+            if self.roi.tmpl_full_screen {
+                ui.monospace("Search: full image");
+            } else {
+                ui.monospace(format!("Search: {}", roi_tuple));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Mode:");
+            ui.selectable_value(
+                &mut self.roi.tmpl_mode,
+                roi_tab::TmplSearchMode::BestPerTemplate,
+                "Best (1/tmpl)",
+            );
+            ui.selectable_value(
+                &mut self.roi.tmpl_mode,
+                roi_tab::TmplSearchMode::AllNms,
+                "All (NMS)",
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Min Conf:");
+            ui.add(
+                egui::DragValue::new(&mut self.roi.tmpl_min_conf)
+                    .speed(0.01)
+                    .range(0.10..=0.99)
+                    .fixed_decimals(2),
+            );
+            ui.label("NMS IoU:");
+            ui.add(
+                egui::DragValue::new(&mut self.roi.tmpl_nms_iou)
+                    .speed(0.01)
+                    .range(0.05..=0.95)
+                    .fixed_decimals(2),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Scales:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.roi.tmpl_scales_text)
+                    .desired_width(135.0)
+                    .hint_text("1.0 or 0.8, 0.9, 1.0"),
+            );
+            if ui.small_button("1.0").clicked() {
+                self.roi.tmpl_scales_text = "1.0".to_string();
+            }
+            if ui.small_button("0.8..1.2").clicked() {
+                self.roi.tmpl_scales_text = "0.8, 0.9, 1.0, 1.1, 1.2".to_string();
+            }
+        });
+
+        let all_tmpls = self.roi.ensure_templates().to_vec();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Group:");
+            let cur_group = self.roi.tmpl_group.clone();
+            let cur_cnt = xbemod_core::vision_lab::filter_templates_by_alias(&all_tmpls, &cur_group, "").len();
+            ui.push_id("roi_tmpl_group_combo", |ui| {
+                egui::ComboBox::from_label("")
+                    .selected_text(format!("{} ({})", cur_group, cur_cnt))
+                    .width(205.0)
+                    .show_ui(ui, |ui| {
+                        for alias in xbemod_core::vision_lab::TEMPLATE_ALIASES {
+                            let cnt = xbemod_core::vision_lab::filter_templates_by_alias(&all_tmpls, alias.key, "").len();
+                            let lbl = format!("{} ({})", alias.key, cnt);
+                            ui.selectable_value(&mut self.roi.tmpl_group, alias.key.to_string(), lbl);
+                        }
+                    });
+            });
+            if ui.small_button("Refresh").clicked() {
+                self.roi.refresh_templates();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.roi.tmpl_filter)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("balloon / subfolder"),
+            );
+        });
+
+        let filtered = self.roi.filtered_templates();
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("Check Filtered").clicked() {
+                for item in &filtered {
+                    self.roi.tmpl_selected.insert(item.clone());
+                }
+            }
+            if ui.small_button("Uncheck All").clicked() {
+                self.roi.tmpl_selected.clear();
+            }
+            ui.monospace(format!("Checked: {} | Shown: {}", self.roi.tmpl_selected.len(), filtered.len()));
+        });
+
+        egui::Frame::none()
+            .fill(egui::Color32::from_rgb(24, 24, 28))
+            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(65, 65, 74)))
+            .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+            .show(ui, |ui| {
+                let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
+                egui::ScrollArea::vertical()
+                    .id_source("roi_tmpl_multi_picker")
+                    .max_height(145.0)
+                    .auto_shrink([false, false])
+                    .show_rows(ui, row_h, filtered.len(), |ui, range| {
+                        if filtered.is_empty() {
+                            ui.label("No templates match filter.");
+                        } else {
+                            for idx in range {
+                                let item = &filtered[idx];
+                                let mut checked = self.roi.tmpl_selected.contains(item);
+                                if ui.checkbox(&mut checked, egui::RichText::new(item).monospace().size(11.0)).changed() {
+                                    if checked {
+                                        self.roi.tmpl_selected.insert(item.clone());
+                                    } else {
+                                        self.roi.tmpl_selected.remove(item);
+                                    }
+                                }
+                            }
+                        }
+                    });
+            });
+
+        ui.horizontal(|ui| {
+            let can_run = self.current_image.is_some() && !self.roi.tmpl_selected.is_empty();
+            if ui.add_enabled(can_run, egui::Button::new("Run Template Search")).clicked() {
+                if let Some(ref img) = self.current_image {
+                    self.status_log = self.roi.run_template_search(img);
+                }
+            }
+            if ui.button("Clear Hits").clicked() {
+                self.roi.clear_all_hits();
             }
         });
 
