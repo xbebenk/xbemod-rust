@@ -5,7 +5,7 @@
 
 use crate::attack::deploy::{sweep_leftover_troops, Side4};
 use crate::attack::models::{AttackBar, AttackSlot, AttackSummary, LootInfo, UnitKind};
-use crate::attack::smart_farm::monitor_battle_until_end;
+use crate::attack::monitor::monitor_battle_until_end;
 use crate::attack::spells::scan_static_heavy_defenses;
 use crate::attack_csv::{parse_u64_range, AttackCsv, CsvStep, DropCommand, MakeCommand};
 use crate::bot::Bot;
