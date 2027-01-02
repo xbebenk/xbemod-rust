@@ -737,7 +737,7 @@ pub fn detect_request_popup_mode(
 }
 
 fn isolate_request_text(img: &xbemod_vision::ImageBuf) -> xbemod_vision::ImageBuf {
-    xbemod_vision::ocr::isolate_target_color(img, [0xFF, 0xFF, 0xFF], 35, 6, true, 120)
+    xbemod_vision::ocr::isolate_target_color(img, [0xFF, 0xFF, 0xFF], 35, 6, true, 155)
 }
 
 const MAIN_SLOT_ACTIVE_MIN_CHROMA: f32 = 12.0;
@@ -1146,6 +1146,16 @@ pub fn evaluate_main_request_decision(
         }
         let want_cat = target_map_for_category(plan, cat);
         let (d, a) = diff_unit_maps(&have_cat, &want_cat);
+        let cat_cap_full = match cat {
+            UnitCategory::Troop => cap_full(caps.troops),
+            UnitCategory::Spell => cap_full(caps.spells),
+            UnitCategory::Siege => cap_full(caps.siege),
+        };
+        // If every active slot in this category already matches target and capacity is full,
+        // the remaining shortfall is inside gray/locked slots -> do not trigger a futile Edit.
+        if d.is_empty() && !a.is_empty() && cat_cap_full {
+            continue;
+        }
         to_delete.extend(d);
         to_add.extend(a);
     }
@@ -2744,6 +2754,28 @@ mod tests {
         let d_49 = evaluate_main_request_decision(&caps_49, &details_ok, &plan);
         assert_eq!(d_49.edit_mode, MainEditMode::EditAll);
         assert!(!d_49.caps_all_full);
+
+        // Full siege cap (2/2) with active StoneSlammer:1 + locked gray:1 -> ignore gray shortfall (NoEdit).
+        let details_locked_ok = vec![
+            mk_slot(0, 46.9, 10, Some(("Balloon", UnitCategory::Troop, 0.94))),
+            mk_slot(1, 141.5, 3, Some(("LightningSpell", UnitCategory::Spell, 0.97))),
+            mk_slot(2, 117.8, 1, Some(("StoneSlammer", UnitCategory::Siege, 0.94))),
+            mk_slot(3, 0.0, 1, None),
+        ];
+        let d_locked_ok = evaluate_main_request_decision(&caps_full, &details_locked_ok, &plan);
+        assert_eq!(d_locked_ok.edit_mode, MainEditMode::NoEdit);
+        assert!(d_locked_ok.to_delete.is_empty());
+        assert!(d_locked_ok.to_add.is_empty());
+
+        // Same active slots when siege cap is NOT full (1/2) -> EditPartial to add StoneSlammer:1.
+        let caps_g1 = CcCapacities {
+            troops: Some(CapacityProgress { current: 50, max: 50 }),
+            spells: Some(CapacityProgress { current: 3, max: 3 }),
+            siege: Some(CapacityProgress { current: 1, max: 2 }),
+        };
+        let d_g1 = evaluate_main_request_decision(&caps_g1, &details_locked_ok, &plan);
+        assert_eq!(d_g1.edit_mode, MainEditMode::EditPartial);
+        assert_eq!(d_g1.to_add, vec![("StoneSlammer".to_string(), 1)]);
     }
 
     #[test]

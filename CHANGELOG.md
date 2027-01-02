@@ -3,6 +3,14 @@
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
 ## [Unreleased]
+- **ArmyOverview CC Trash Flag (`assets/templates/donate/buttons/request_trash.png`, `crates/xbemod-core/src/{attack/roi,bot,donate/mod}.rs`)**:
+  - Menambahkan `army_overview_cc_trash_rect` (`(773, 496, 57, 37)`), template `request_trash.png` (`24x24`), state per-akun `Bot::cc_request_need_trash: BTreeSet<u32>`, dan helper `try_trash_cc_in_army_overview` (cari tombol trash, konfirmasi `OkCancelPage` OK di `(660, 495)`, tunggu kembali ke `ArmyOverviewWindow`).
+  - Menyambungkan alur trash otomatis di `try_submit_cc_request_in_region_inner` saat `allow_trash = true` (`ArmyOverview`) dan flag nyala sebelum membuka Request Window; flag diset `true` hanya pada `IncompleteEdit` dan di-clear pada `LegacyDirectSend | AlreadyMatched | EditedAndSent` atau setelah trash (`Trashed | NotVisible`).
+- **Specific CC Request — Fix OCR `10x` & Full-Cap Gray Shortfall (`crates/xbemod-core/src/donate/request.rs`)**:
+  - Menaikkan `outline_max_rgb` pada `isolate_request_text` dari `120` ke `155` agar angka `1` pada `10x` di atas langit biru dan tepi anti-alias `0` tidak terhapus menjadi `0x`.
+  - Di `evaluate_main_request_decision`, melewati `to_add` kategori yang `to_delete`-nya kosong dan kapasitasnya sudah penuh (mis. `G:2/2` dengan slot aktif `StoneSlammer:1` + slot gray/locked `1`) agar bot langsung `NoEdit` alih-alih masuk `Edit` sia-sia, lengkap dengan unit test.
+- **Battle EBO — Single Stall Timer (`crates/xbemod-core/src/attack/monitor.rs`)**:
+  - Mengganti dua timer exit terpisah (`last_loot_change` dan `last_pct_change`) menjadi satu timer `exit_deadline: Option<Instant>` yang diperpanjang (`cur.max(now + wait_secs)`) setiap kali trigger aktif berubah agar battle tidak berhenti saat `Damage%` masih naik meski loot diam; `last_loot_change` tetap dipertahankan untuk `step_mid_battle_spells`.
 - **Specific CC Request — 77 Template `30x30` & Hapus Fallback (`assets/templates/donate/request_picker/*.png`, `crates/xbemod-core/src/donate/request.rs`)**:
   - Memperbarui seluruh 77 template unit di `assets/templates/donate/request_picker/` ke crop `30x30` dari popup `Edit Request` (bebas badge level kiri bawah & tombol `-` kanan bawah).
   - Menghapus `REQ_SLOTS_DIR`, `REQ_FALLBACK_DIRS`, `slot_templates`, dan `load_with_overrides` di `donate/request.rs` agar `RequestTemplateSet` dan `inspect_request_slots` menggunakan single source of truth murni dari `assets/templates/donate/request_picker/` tanpa fallback diam-diam (log `warn!` bila kosong, `debug!` jumlah template).

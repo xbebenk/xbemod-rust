@@ -357,11 +357,22 @@ pub(crate) async fn monitor_battle_with_spells(
             "Battle EBO: Clan Games MV challenge active -> ignoring stop_when_storage_full"
         );
     }
+    let stall_initial_secs = match (ebo.stop_on_no_loot_change, ebo.stop_on_pct_no_change) {
+        (true, true) => Some(ebo.no_loot_change_secs.max(3).max(ebo.pct_no_change_secs.max(3))),
+        (true, false) => Some(ebo.no_loot_change_secs.max(3)),
+        (false, true) => Some(ebo.pct_no_change_secs.max(3)),
+        (false, false) => None,
+    };
+    let extend_deadline = |cur: Option<Instant>, now: Instant, wait_secs: u64| -> Instant {
+        let cand = now + Duration::from_secs(wait_secs.max(3));
+        cur.map_or(cand, |d| d.max(cand))
+    };
     let mut last_loot: Option<(u64, u64, u64)> = None;
     let mut last_loot_change = Instant::now();
     let mut zero_loot_ticks: u8 = 0;
     let mut last_pct: Option<u8> = None;
-    let mut last_pct_change = Instant::now();
+    let mut exit_deadline: Option<Instant> =
+        stall_initial_secs.map(|s| Instant::now() + Duration::from_secs(s));
     let mut last_stars: u8 = 0;
     let mut speedup_tapped = false;
     let won: Option<bool>;
@@ -449,8 +460,11 @@ pub(crate) async fn monitor_battle_with_spells(
                             "Battle monitor: BattleCardChoice closed, scheduling event troop scan in 7.5s (non-blocking)..."
                         );
                     }
-                    last_loot_change = Instant::now();
-                    last_pct_change = Instant::now();
+                    let now = Instant::now();
+                    last_loot_change = now;
+                    if let Some(s) = stall_initial_secs {
+                        exit_deadline = Some(extend_deadline(exit_deadline, now, s));
+                    }
                     continue;
                 }
             }
@@ -504,8 +518,11 @@ pub(crate) async fn monitor_battle_with_spells(
                                 "Battle monitor: {} unit event bonus ter-deploy, reset timer EBO.",
                                 deployed_evt
                             );
-                            last_loot_change = Instant::now();
-                            last_pct_change = Instant::now();
+                            let now = Instant::now();
+                            last_loot_change = now;
+                            if let Some(s) = stall_initial_secs {
+                                exit_deadline = Some(extend_deadline(exit_deadline, now, s));
+                            }
                         }
                     }
                 }
@@ -550,30 +567,28 @@ pub(crate) async fn monitor_battle_with_spells(
                         Some(prev) if prev == p => {}
                         Some(_) => {
                             last_pct = Some(p);
-                            last_pct_change = Instant::now();
                             pct_changed = true;
                         }
                         None => {
                             last_pct = Some(p);
-                            last_pct_change = Instant::now();
                         }
                     }
                 }
 
-                let loot_rem = ebo.stop_on_no_loot_change.then(|| {
-                    ebo.no_loot_change_secs
-                        .max(3)
-                        .saturating_sub(last_loot_change.elapsed().as_secs())
-                });
-                let pct_rem = (ebo.stop_on_pct_no_change && cur_pct.is_some()).then(|| {
-                    ebo.pct_no_change_secs
-                        .max(3)
-                        .saturating_sub(last_pct_change.elapsed().as_secs())
-                });
-                let exit_str = match (loot_rem, pct_rem) {
-                    (Some(a), Some(b)) => format!("Exit in {}s", a.min(b)),
-                    (Some(a), None) | (None, Some(a)) => format!("Exit in {}s", a),
-                    (None, None) => format!(
+                let now = Instant::now();
+                if ebo.stop_on_no_loot_change && loot_changed {
+                    exit_deadline = Some(extend_deadline(exit_deadline, now, ebo.no_loot_change_secs));
+                }
+                if ebo.stop_on_pct_no_change && pct_changed {
+                    exit_deadline = Some(extend_deadline(exit_deadline, now, ebo.pct_no_change_secs));
+                }
+
+                let exit_str = match exit_deadline {
+                    Some(deadline) => format!(
+                        "Exit in {}s",
+                        deadline.saturating_duration_since(now).as_secs()
+                    ),
+                    None => format!(
                         "Exit in {}s",
                         max_battle.as_secs().saturating_sub(elapsed.as_secs())
                     ),
@@ -658,22 +673,7 @@ pub(crate) async fn monitor_battle_with_spells(
                         won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
                         break;
                     }
-                    if ebo.stop_on_pct_no_change
-                        && event_rescan_at.is_none()
-                        && last_pct_change.elapsed() >= Duration::from_secs(ebo.pct_no_change_secs.max(3))
-                    {
-                        tracing::info!(
-                            "Battle EBO: destruction {}% unchanged for {}s -> End Battle",
-                            p,
-                            ebo.pct_no_change_secs
-                        );
-                        end_reason = format!("PctStall{}s", ebo.pct_no_change_secs);
-                        let rh = end_battle_and_return_home_with_report(bot).await?;
-                        gain_loot = rh.gain;
-                        bonus_loot = rh.bonus;
-                        won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
-                        break;
-                    }
+
                 }
                 if storage_full_now {
                     let dbg = format_own_storage_debug(
@@ -705,23 +705,48 @@ pub(crate) async fn monitor_battle_with_spells(
                     .await;
                 }
 
-                if ebo.stop_on_no_loot_change
-                    && event_rescan_at.is_none()
-                    && last_loot_change.elapsed() >= Duration::from_secs(ebo.no_loot_change_secs.max(3))
-                {
-                    tracing::info!(
-                        "Battle EBO: loot unchanged for {}s (left {}/{}/{}) -> End Battle",
-                        ebo.no_loot_change_secs,
-                        cur_loot.gold,
-                        cur_loot.elixir,
-                        cur_loot.dark
-                    );
-                    end_reason = format!("NoChg{}s", ebo.no_loot_change_secs);
-                    let rh = end_battle_and_return_home_with_report(bot).await?;
-                    gain_loot = rh.gain;
-                    bonus_loot = rh.bonus;
-                    won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
-                    break;
+                if let Some(deadline) = exit_deadline {
+                    if event_rescan_at.is_none() && now >= deadline {
+                        end_reason = match (ebo.stop_on_no_loot_change, ebo.stop_on_pct_no_change) {
+                            (true, true) => {
+                                tracing::info!(
+                                    "Battle EBO: no loot/destruction {}% change (left {}/{}/{}) -> End Battle",
+                                    pct_str,
+                                    cur_loot.gold,
+                                    cur_loot.elixir,
+                                    cur_loot.dark
+                                );
+                                format!(
+                                    "NoChg{}s",
+                                    ebo.no_loot_change_secs.max(ebo.pct_no_change_secs)
+                                )
+                            }
+                            (true, false) => {
+                                tracing::info!(
+                                    "Battle EBO: loot unchanged for {}s (left {}/{}/{}) -> End Battle",
+                                    ebo.no_loot_change_secs,
+                                    cur_loot.gold,
+                                    cur_loot.elixir,
+                                    cur_loot.dark
+                                );
+                                format!("NoChg{}s", ebo.no_loot_change_secs)
+                            }
+                            (false, true) => {
+                                tracing::info!(
+                                    "Battle EBO: destruction {}% unchanged for {}s -> End Battle",
+                                    pct_str,
+                                    ebo.pct_no_change_secs
+                                );
+                                format!("PctStall{}s", ebo.pct_no_change_secs)
+                            }
+                            (false, false) => unreachable!(),
+                        };
+                        let rh = end_battle_and_return_home_with_report(bot).await?;
+                        gain_loot = rh.gain;
+                        bonus_loot = rh.bonus;
+                        won = reconcile_battle_outcome(&mut last_stars, last_pct, Some(&rh), None);
+                        break;
+                    }
                 }
             }
             ScreenStep::Problem => {

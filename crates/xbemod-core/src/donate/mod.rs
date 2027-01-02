@@ -202,11 +202,113 @@ pub async fn close_clan_chat(bot: &mut Bot) -> Result<()> {
     Ok(())
 }
 
+/// Green OK button inside `OkCancelPage` (matches `clan_games::roi::CgRoiConfig::confirm_ok_btn`).
+const OK_CANCEL_CONFIRM_OK_BTN: (i32, i32) = (660, 495);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrashCcOutcome {
+    /// `request_trash.png` clicked, `OkCancelPage` confirmed, returned to `ArmyOverviewWindow`.
+    Trashed,
+    /// `request_trash.png` not visible in `army_overview_cc_trash_rect` (CC likely empty).
+    NotVisible,
+    /// Template missing, confirmation popup did not appear, or did not return to `ArmyOverviewWindow`.
+    Failed,
+}
+
+fn cc_trash_account_key(bot: &Bot) -> u32 {
+    bot.active_account_slot().unwrap_or(0)
+}
+
+/// Returns whether the active account is flagged to clear CC via ArmyOverview Trash.
+pub fn cc_request_need_trash(bot: &Bot) -> bool {
+    bot.cc_request_need_trash.contains(&cc_trash_account_key(bot))
+}
+
+/// Set or clear the per-account ArmyOverview CC Trash flag.
+pub fn set_cc_request_need_trash(bot: &mut Bot, needed: bool) {
+    let key = cc_trash_account_key(bot);
+    if needed {
+        bot.cc_request_need_trash.insert(key);
+    } else {
+        bot.cc_request_need_trash.remove(&key);
+    }
+}
+
+/// Inside `ArmyOverviewWindow`, locate `request_trash.png`, tap it, confirm `OkCancelPage` OK,
+/// and wait to return to `ArmyOverviewWindow`.
+pub async fn try_trash_cc_in_army_overview(bot: &mut Bot) -> Result<TrashCcOutcome> {
+    let Some(trash_tmpl) = load_button_template("request_trash") else {
+        tracing::warn!(
+            "request (ArmyOverview): template {}/request_trash.png missing",
+            BUTTONS_DIR
+        );
+        return Ok(TrashCcOutcome::Failed);
+    };
+
+    let screen = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+    let bounds = bot.attack_roi.army_overview_cc_trash_rect;
+    let m = matcher_with_conf(bot.config.advanced.template_confidence);
+    let Some(hit) = m.find_best_region(&screen, &trash_tmpl, bounds) else {
+        tracing::info!(
+            "request (ArmyOverview): request_trash not visible in {:?} (CC likely empty)",
+            bounds
+        );
+        return Ok(TrashCcOutcome::NotVisible);
+    };
+
+    let (tx, ty) = hit.center();
+    tracing::info!(
+        "request (ArmyOverview): clicking request_trash at ({}, {}) conf={:.2}",
+        tx,
+        ty,
+        hit.confidence
+    );
+    tap(&*bot.emulator, tx, ty).await?;
+
+    let analyzer = ColorAnalyzer::new();
+    let mut confirmed = false;
+    for _ in 0..12 {
+        crate::control::sleep_control(Duration::from_millis(250)).await?;
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if crate::screen::detect_screen(&analyzer, &s, &bot.screen_cfg) == ScreenStep::OkCancelPage {
+            let (ox, oy) = OK_CANCEL_CONFIRM_OK_BTN;
+            tracing::info!("request (ArmyOverview): confirming OkCancelPage OK at ({}, {})", ox, oy);
+            tap(&*bot.emulator, ox, oy).await?;
+            confirmed = true;
+            break;
+        }
+    }
+    if !confirmed {
+        tracing::warn!("request (ArmyOverview): OkCancelPage did not appear after tapping request_trash");
+        return Ok(TrashCcOutcome::Failed);
+    }
+
+    for _ in 0..12 {
+        crate::control::sleep_control(Duration::from_millis(250)).await?;
+        let s = grab_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
+        if crate::screen::detect_screen(&analyzer, &s, &bot.screen_cfg) == ScreenStep::ArmyOverviewWindow {
+            tracing::info!("request (ArmyOverview): CC trashed and back on ArmyOverviewWindow");
+            return Ok(TrashCcOutcome::Trashed);
+        }
+    }
+    tracing::warn!("request (ArmyOverview): did not return to ArmyOverviewWindow after confirming CC trash");
+    Ok(TrashCcOutcome::Failed)
+}
+
 /// Reusable helper: locate `request_btn.png` in `search_bounds`, check active/grey, tap, and confirm Send.
 pub async fn try_submit_cc_request_in_region(
     bot: &mut Bot,
     search_bounds: crate::helpers::image_search::RectBounds,
     source_label: &str,
+) -> Result<bool> {
+    try_submit_cc_request_in_region_inner(bot, search_bounds, source_label, false).await
+}
+
+async fn try_submit_cc_request_in_region_inner(
+    bot: &mut Bot,
+    search_bounds: crate::helpers::image_search::RectBounds,
+    source_label: &str,
+    allow_trash: bool,
 ) -> Result<bool> {
     let roi = bot.donate_roi.clone();
     let Some(req_tmpl) = load_button_template("request_btn") else {
@@ -285,6 +387,23 @@ pub async fn try_submit_cc_request_in_region(
         return Ok(false);
     }
 
+    if allow_trash && cc_request_need_trash(bot) {
+        tracing::info!("request ({}): cc_request_need_trash flag set -> attempting CC trash first", source_label);
+        match try_trash_cc_in_army_overview(bot).await? {
+            TrashCcOutcome::Trashed => {
+                set_cc_request_need_trash(bot, false);
+                crate::control::sleep_control(Duration::from_millis(250)).await?;
+            }
+            TrashCcOutcome::NotVisible => {
+                set_cc_request_need_trash(bot, false);
+            }
+            TrashCcOutcome::Failed => {
+                tracing::warn!("request ({}): CC trash failed/incomplete -> deferring request", source_label);
+                return Ok(false);
+            }
+        }
+    }
+
     let (rx, ry) = req_match.center();
     tracing::info!("request ({}): clicking Request button at ({}, {})", source_label, rx, ry);
     tap(&*bot.emulator, rx, ry).await?;
@@ -316,6 +435,7 @@ pub async fn try_submit_cc_request_in_region(
             match request::execute_specific_cc_request(bot, false, true).await {
                 Ok(request::RequestExecutionOutcome::LegacyDirectSend)
                 | Ok(request::RequestExecutionOutcome::AlreadyMatched) => {
+                    set_cc_request_need_trash(bot, false);
                     return Ok(true);
                 }
                 Ok(request::RequestExecutionOutcome::EditedAndSent {
@@ -323,6 +443,7 @@ pub async fn try_submit_cc_request_in_region(
                     missing_units,
                     ..
                 }) => {
+                    set_cc_request_need_trash(bot, false);
                     tracing::info!(
                         "request ({}): edited & sent (filler={:?}, missing={:?})",
                         source_label,
@@ -330,6 +451,20 @@ pub async fn try_submit_cc_request_in_region(
                         missing_units
                     );
                     return Ok(true);
+                }
+                Ok(request::RequestExecutionOutcome::IncompleteEdit {
+                    unremoved_units,
+                    missing_units,
+                    ..
+                }) => {
+                    set_cc_request_need_trash(bot, true);
+                    tracing::warn!(
+                        "request ({}): incomplete edit (unremoved={:?}, missing={:?}) -> flagged cc_request_need_trash",
+                        source_label,
+                        unremoved_units,
+                        missing_units
+                    );
+                    return Ok(false);
                 }
                 Ok(other) => {
                     tracing::warn!("request ({}): unexpected outcome {:?}", source_label, other);
@@ -361,7 +496,7 @@ pub async fn try_request_cc_in_army_overview(bot: &mut Bot) -> Result<bool> {
     }
 
     let bounds = bot.attack_roi.army_overview_request_btn_search_rect;
-    try_submit_cc_request_in_region(bot, bounds, "ArmyOverview").await
+    try_submit_cc_request_in_region_inner(bot, bounds, "ArmyOverview", true).await
 }
 
 /// Open chat, try requesting CC, then close chat.

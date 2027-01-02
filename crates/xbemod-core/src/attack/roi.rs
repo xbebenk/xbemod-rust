@@ -33,6 +33,8 @@ pub struct AttackRoiConfig {
     pub army_overview_attack_btn: Rect,
     /// Search bounds `(x1, y1, x2, y2)` for the CC Request button inside `ArmyOverviewWindow`.
     pub army_overview_request_btn_search_rect: crate::helpers::image_search::RectBounds,
+    /// Search bounds `(x1, y1, x2, y2)` for the CC row Trash button inside `ArmyOverviewWindow`.
+    pub army_overview_cc_trash_rect: crate::helpers::image_search::RectBounds,
     /// Green "OK" button on OkCancelPage (Break Shield / confirm).
     pub confirm_attack_ok_btn: Rect,
     /// "Next" button on AttackPage while scouting.
@@ -154,6 +156,7 @@ impl Default for AttackRoiConfig {
             multiplayer_find_match_cooldown_px: PixelPoint::rgb(290, 560, 0x9D, 0x9D, 0x9D),
             army_overview_attack_btn: (835, 580, 170, 32),
             army_overview_request_btn_search_rect: (920, 510, 1010, 570),
+            army_overview_cc_trash_rect: crate::helpers::image_search::rect_bounds((773, 496, 57, 37)),
             confirm_attack_ok_btn: (825, 580, 175, 35),
             next_btn: (895, 545, 170, 70),
             surrender_ok_btn: (580, 450, 170, 70),

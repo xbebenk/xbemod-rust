@@ -160,6 +160,8 @@ pub struct Bot {
     pub attack_assets: crate::attack::bar::AttackBarAssets,
     /// Clan chat Request & Donate ROI config (1080x760).
     pub donate_roi: crate::donate::roi::DonateRoiConfig,
+    /// Per-account flag: clear CC via ArmyOverview Trash before opening Request window.
+    pub(crate) cc_request_need_trash: std::collections::BTreeSet<u32>,
 
     /// Whether the village view should be zoomed-out/centered before acting.
     pub needs_converge: bool,
@@ -451,6 +453,7 @@ impl Bot {
             attack_roi: crate::attack::roi::AttackRoiConfig::default(),
             attack_assets: crate::attack::bar::AttackBarAssets::default(),
             donate_roi: crate::donate::roi::DonateRoiConfig::default(),
+            cc_request_need_trash: std::collections::BTreeSet::new(),
 
             needs_converge: true,
             last_attack: None,
