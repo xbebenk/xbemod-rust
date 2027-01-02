@@ -1040,9 +1040,15 @@ pub async fn handle_chest_page_sequence(bot: &mut Bot) -> Result<bool> {
         }
         sleep_control(CHEST_POLL_INTERVAL).await?;
     }
+    if !saw_chest_page {
+        tracing::warn!(
+            "daily_bonus [chest]: ChestPage not detected within {}s -> aborting blind chest open taps",
+            DAILY_WINDOW_OPEN_TIMEOUT.as_secs()
+        );
+        return Ok(false);
+    }
     tracing::info!(
-        "daily_bonus [chest]: ChestPage detected={} -> waiting {}s for entry animation",
-        saw_chest_page,
+        "daily_bonus [chest]: ChestPage detected -> waiting {}s for entry animation",
         CHEST_PAGE_INTRO_DELAY.as_secs()
     );
     sleep_control(CHEST_PAGE_INTRO_DELAY).await?;

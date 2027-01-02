@@ -745,7 +745,7 @@ pub async fn collect_clan_capital_gold_with_options(
     bot.emulator.tap(cc_target.cx, cc_target.cy).await?;
     sleep_control(FORGE_INITIAL_WAIT).await?;
 
-    let (forge_screen, forge_win_ok) = match wait_for_forge_window(
+    let forge_screen = match wait_for_forge_window(
         &*bot.emulator,
         &mut *bot.capture,
         &bot.screenshot_path,
@@ -754,17 +754,18 @@ pub async fn collect_clan_capital_gold_with_options(
     )
     .await?
     {
-        Some(img) => (img, true),
+        Some(img) => img,
         None => {
-            tracing::warn!(
-                "cc_gold [{}]: forge_window.png not detected within {}s, continuing fallback capture",
+            let msg = format!(
+                "cc_gold [{}]: forge_window.png not detected within {}s -> aborting (no fallback capture)",
                 mode_lbl,
                 FORGE_OPEN_TIMEOUT.as_secs()
             );
-            let img = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
-            (img, false)
+            tracing::warn!("{}", msg);
+            return Ok((false, msg));
         }
     };
+    let forge_win_ok = true;
 
     // 5. Scan semua `cc_gold_collect.png` di ROI (100,385,850,60), urut by `x` asc.
     //    Live: tap rect(x-65, y-10, 135, 55) (+500ms). Dry-run: skip tap tombol collect.

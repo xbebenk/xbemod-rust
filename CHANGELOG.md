@@ -3,6 +3,11 @@
 Catatan rilis di sini otomatis dipakai sebagai bagian **Highlights** saat membuat GitHub Release lewat tag `v*` (disertai daftar commit otomatis per kategori).
 
 ## [Unreleased]
+- **Core Blind Tap & Continue-on-Miss Fallback Cleanup (Batch 2) (`crates/xbemod-core/src/{builderbase/mod,capital/mod,clan_games/mod,donate/mod,village/clan_capital,village/daily_bonus}.rs`)**:
+  - Menghapus fallback `calibrated_rect` pada deteksi dan tap Boat di `builderbase/mod.rs` (kini hanya tap bila `template_match` cocok; jika miss langsung `warn!` dan `Ok(false)`), lengkap dengan pembaruan unit test `boat_detection_never_falls_back_to_calibrated_rect`.
+  - Menghapus 3x blind tap `return_home_fallback_rect` di `capital/mod.rs` (`RaidMap->Capital`, `Capital->Normal`, dan `Contribute District->Capital`) serta 2x blind outside tap `fallback_donate_close_tap` di `donate/mod.rs` (diganti `tracing::warn!` tanpa tap buta).
+  - Menghentikan lanjut-buta pada `daily_bonus.rs::handle_chest_page_sequence` bila `ChestPage` tidak terdeteksi dalam 5s (abort 5x blind tap) dan pada `village/clan_capital.rs` bila `forge_window.png` tidak terdeteksi dalam timeout (`Ok((false, msg))`).
+  - Merapikan penamaan `PurgeTier::BlindFallback` menjadi `PurgeTier::FirstVisibleAllMode` (`"first_visible_all_mode"`) di `clan_games/mod.rs` (logika tidak berubah, tetap hanya aktif pada `CgChallengeMode::All`).
 - **BlueStacks 5 Elevated Detection, Transparent Emulator Logs & Silent Fallback Cleanup (Batch 1) (`crates/xbemod-emulator/src/{bluestacks,detect,launch,session,settings}.rs`, `crates/xbemod-gui/src/{app,settings}.rs`)**:
   - Menambahkan TCP port probe `127.0.0.1:<adb_port>` (`120ms`) pada `apply_running_flags` saat `HD-Player.exe` berjalan tanpa `CommandLine` (`__single_default__`) agar instance non-`0` (mis. `Pie64_1` di port `5565`) terdeteksi akurat tanpa menebak `idx == 0` (`Pie64`), serta menghapus silent fallback `idx == 0`, port `5555`, dan `target == "" -> instances.first()` (ditambah `tokio::time::timeout(10s)` pada `adb connect` BlueStacks dan unit test).
   - Menambahkan log progress transparan (throttled agar tidak spam) di `session.rs`, `bluestacks.rs`, dan `launch.rs` untuk path terdeteksi, deteksi awal, spawn proses (`pid`), tunggu `adb_port`/boot, sebelum & sesudah `adb connect`, `wait-for-device`, dan `verify_adb_ready`.

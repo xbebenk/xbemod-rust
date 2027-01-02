@@ -74,8 +74,8 @@ enum PurgeTier {
     Unknown,
     /// Disabled tile matching the account's `challenge_mode`.
     ModeDisabled,
-    /// Blind tile-1 fallback (ONLY allowed in `CgChallengeMode::All`).
-    BlindFallback,
+    /// First visible tile purge (intended rule, ONLY enabled in `CgChallengeMode::All`).
+    FirstVisibleAllMode,
 }
 
 impl PurgeTier {
@@ -83,7 +83,7 @@ impl PurgeTier {
         match self {
             Self::Unknown => "unknown_priority",
             Self::ModeDisabled => "mode_disabled",
-            Self::BlindFallback => "blind_fallback",
+            Self::FirstVisibleAllMode => "first_visible_all_mode",
         }
     }
 }
@@ -146,7 +146,7 @@ fn pick_purge_from_slice(
 /// Choose a purge target across Rows 1-2 and Row 3.
 /// - Tier 1: `is_unknown` custom priority template (all modes).
 /// - Tier 2: disabled tile matching `cfg.challenge_mode` (non-shared for MvOnly/BbOnly).
-/// - Tier 3: blind tile-1 fallback ONLY in `CgChallengeMode::All`; `MvOnly`/`BbOnly` skip purge.
+/// - Tier 3: first visible tile purge ONLY in `CgChallengeMode::All`; `MvOnly`/`BbOnly` skip purge.
 fn pick_purge_target(
     cfg: &xbemod_common::clan_games::ClanGamesConfig,
     hits_r12: &[board::BoardHit],
@@ -177,7 +177,7 @@ fn pick_purge_target(
                 y,
                 need_scroll_top: currently_on_row3,
                 id: h.id.clone(),
-                tier: PurgeTier::BlindFallback,
+                tier: PurgeTier::FirstVisibleAllMode,
             });
         }
         if let Some(h) = hits_r3.first() {
@@ -187,7 +187,7 @@ fn pick_purge_target(
                 y,
                 need_scroll_top: false,
                 id: h.id.clone(),
-                tier: PurgeTier::BlindFallback,
+                tier: PurgeTier::FirstVisibleAllMode,
             });
         }
     }
@@ -1018,7 +1018,7 @@ mod mode_purge_tests {
     }
 
     #[test]
-    fn pick_purge_target_respects_mode_unknown_priority_and_blind_fallback_only_in_all() {
+    fn pick_purge_target_respects_mode_unknown_priority_and_first_visible_only_in_all() {
         let mv_dis = mk_hit("D-GoldGrab", 100, 100, false, false, false);
         let bb_dis = mk_hit("B-StarC", 200, 100, true, false, false);
         let unk = mk_hit("Custom-Trash", 300, 100, false, false, true);
@@ -1067,7 +1067,7 @@ mod mode_purge_tests {
         cfg.challenge_mode = CgChallengeMode::All;
         let fb = pick_purge_target(&cfg, &only_mv, &[], true).unwrap();
         assert_eq!(fb.id, "D-GoldGrab");
-        assert_eq!(fb.tier, PurgeTier::BlindFallback);
+        assert_eq!(fb.tier, PurgeTier::FirstVisibleAllMode);
         assert!(fb.need_scroll_top);
     }
 }

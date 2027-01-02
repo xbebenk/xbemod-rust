@@ -188,8 +188,9 @@ pub async fn close_clan_chat(bot: &mut Bot) -> Result<()> {
             ScreenStep::MainScreen => return Ok(()),
             ScreenStep::DonateWindow => {
                 if !dismiss_screen_step(&*bot.emulator, step, &cfg).await? {
-                    let (fx, fy) = bot.donate_roi.fallback_donate_close_tap;
-                    tap(&*bot.emulator, fx, fy).await?;
+                    tracing::warn!(
+                        "close_clan_chat: failed to dismiss DonateWindow -> skipping blind fallback outside tap"
+                    );
                 }
             }
             ScreenStep::RequestWindow | ScreenStep::ChatDrawer | ScreenStep::GlobalChatDrawer => {
@@ -690,12 +691,9 @@ async fn close_donate_window_by_retap(
         if rect_is_calibrated(cfg.donate_window_close) {
             tap_rect_center(&*bot.emulator, cfg.donate_window_close).await?;
         } else {
-            tap(
-                &*bot.emulator,
-                roi.fallback_donate_close_tap.0,
-                roi.fallback_donate_close_tap.1,
-            )
-            .await?;
+            tracing::warn!(
+                "donate: cfg.donate_window_close is not calibrated -> skipping blind fallback outside tap"
+            );
         }
         crate::control::sleep_control(Duration::from_millis(300)).await?;
     }

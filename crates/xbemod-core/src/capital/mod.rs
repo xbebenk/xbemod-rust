@@ -348,11 +348,11 @@ pub async fn return_from_raid_map_to_capital(bot: &mut Bot, timeout: Duration) -
             );
             tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
         } else if on_raid_map {
-            tracing::info!(
-                "Capital: return_to_capital.png missed on CapitalRaidMap, using fallback rect {:?}",
-                roi.return_home_fallback_rect
+            tracing::warn!(
+                "Capital: return_to_capital.png missed on CapitalRaidMap (attempt {}/{}) -> skipping blind fallback tap",
+                attempt,
+                MAX_RETURN_ATTEMPTS
             );
-            tap_rect_random(&*bot.emulator, roi.return_home_fallback_rect).await?;
         } else {
             tracing::warn!(
                 "Capital: RaidMap->Capital attempt {}/{} not on CapitalRaidMap",
@@ -658,11 +658,11 @@ pub async fn switch_to_normal_village(bot: &mut Bot, timeout: Duration) -> Resul
             );
             tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
         } else if on_capital {
-            tracing::info!(
-                "Capital: return_home.png did not match, using fallback rect {:?}",
-                roi.return_home_fallback_rect
+            tracing::warn!(
+                "Capital: return_home.png did not match on ClanCapital (attempt {}/{}) -> skipping blind fallback tap",
+                attempt,
+                MAX_RETURN_ATTEMPTS
             );
-            tap_rect_random(&*bot.emulator, roi.return_home_fallback_rect).await?;
         } else {
             let step = detect_screen(&analyzer, &screen, &bot.screen_cfg);
             tracing::warn!(
@@ -1637,13 +1637,11 @@ pub async fn return_from_district_to_capital(bot: &mut Bot, timeout: Duration) -
             );
             tap_rect_random(&*bot.emulator, (m.x, m.y, m.w, m.h)).await?;
         } else {
-            tracing::info!(
-                "Capital Contribute: District->Capital attempt {}/{} return_to_capital.png miss, fallback rect {:?}",
+            tracing::warn!(
+                "Capital Contribute: District->Capital attempt {}/{} return_to_capital.png missed -> skipping blind fallback tap",
                 attempt,
-                MAX_RETURN_ATTEMPTS,
-                roi.return_home_fallback_rect
+                MAX_RETURN_ATTEMPTS
             );
-            tap_rect_random(&*bot.emulator, roi.return_home_fallback_rect).await?;
         }
 
         crate::control::sleep_control(Duration::from_millis(1200)).await?;

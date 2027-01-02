@@ -227,29 +227,13 @@ fn detect_boat_inner(
     }
 
     tracing::info!(
-        "Boat [{}] template MISS scanned={} load_err={} roi={:?} min_conf={:.2} fallback_calibrated={}",
+        "Boat [{}] template MISS scanned={} load_err={} roi={:?} min_conf={:.2} (no blind fallback)",
         direction,
         template_paths.len(),
         load_failed,
         bounds,
-        min_confidence,
-        rect_is_calibrated(fallback_rect)
+        min_confidence
     );
-
-    if rect_is_calibrated(fallback_rect) {
-        return BoatDetection {
-            direction,
-            target: Some(rect_center(fallback_rect)),
-            source: "calibrated_rect",
-            confidence: 1.0,
-            search_rect: bounds,
-            fallback_rect,
-            template_path: default_path,
-            template_paths,
-            template_exists,
-            template_match: None,
-        };
-    }
 
     BoatDetection {
         direction,
@@ -295,25 +279,12 @@ async fn tap_boat_detection(
         tap_rect_random(&*bot.emulator, tap_rect).await?;
         return Ok(true);
     }
-    if let Some((cx, cy)) = det.target {
-        if rect_is_calibrated(det.fallback_rect) && is_safe_boat_target(target_kind, cx, cy) {
-            let tap_rect = clamped_boat_tap_rect(det.fallback_rect, target_kind);
-            tracing::info!(
-                "Boat [{}] using fallback rect {:?} -> tap",
-                det.direction,
-                tap_rect
-            );
-            tap_rect_random(&*bot.emulator, tap_rect).await?;
-            return Ok(true);
-        }
-    }
     tracing::warn!(
-        "Boat [{}] not found: template {} (exists={}) did not match in {:?} and fallback rect {:?} not calibrated",
+        "Boat [{}] not found: template {} (exists={}) did not match in {:?} -> skipping blind fallback tap",
         det.direction,
         det.template_path,
         det.template_exists,
-        det.search_rect,
-        det.fallback_rect
+        det.search_rect
     );
     Ok(false)
 }
@@ -864,15 +835,16 @@ mod tests {
     }
 
     #[test]
-    fn boat_detection_falls_back_to_calibrated_rect() {
+    fn boat_detection_never_falls_back_to_calibrated_rect() {
         let roi = BuilderBaseRoiConfig::default();
         let img = Image::new(1080, 760);
         let uncal = detect_boat_to_builder(&img, &roi, (0, 0, 0, 0));
         assert!(uncal.target.is_none());
+        assert_eq!(uncal.source, "none");
 
         let cal = detect_boat_to_builder(&img, &roi, (180, 560, 40, 40));
-        assert_eq!(cal.target, Some((200, 580)));
-        assert_eq!(cal.source, "calibrated_rect");
+        assert!(cal.target.is_none());
+        assert_eq!(cal.source, "none");
     }
 
     #[test]
