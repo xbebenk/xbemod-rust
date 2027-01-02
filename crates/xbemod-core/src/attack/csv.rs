@@ -1500,7 +1500,7 @@ async fn sleep_csv_checking_end(
                     &bot.screen_cfg,
                     ScreenContext::Attack,
                 );
-                if matches!(step, ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose) {
+                if matches!(step, ScreenStep::ReturnHome | ScreenStep::ReturnHomeLose | ScreenStep::Problem) {
                     tracing::info!(
                         "CSV {}: battle ended early ({:?}) with {}ms remaining",
                         label,

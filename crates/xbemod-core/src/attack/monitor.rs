@@ -19,7 +19,8 @@ use crate::bot::Bot;
 use crate::control::{check_control, sleep_control};
 use crate::helpers::pixels::draw_rect;
 use crate::screen::{
-    capture_screen, detect_screen_in_context, dismiss_screen_step, ScreenContext, ScreenStep,
+    capture_screen, classify_problem_kind, detect_screen_in_context, dismiss_screen_step,
+    dismiss_screen_step_with_image, wait_main_screen_kind, ProblemKind, ScreenContext, ScreenStep,
 };
 use anyhow::Result;
 use std::time::{Duration, Instant};
@@ -301,6 +302,16 @@ pub(crate) struct BattleMonitorOutcome {
     pub destruction_pct: Option<u8>,
     pub won: Option<bool>,
     pub end_reason: String,
+}
+
+fn problem_requires_reconnect_wait(kind: ProblemKind) -> bool {
+    matches!(
+        kind,
+        ProblemKind::ConnectionLost
+            | ProblemKind::AnotherDevice
+            | ProblemKind::AnyoneThere
+            | ProblemKind::OutOfSync
+    )
 }
 
 /// Shared battle monitoring loop (default without SmartFarm spells, e.g. for CSV).
@@ -713,6 +724,44 @@ pub(crate) async fn monitor_battle_with_spells(
                     break;
                 }
             }
+            ScreenStep::Problem => {
+                let cls = classify_problem_kind(&img, &bot.screen_cfg);
+                tracing::warn!(
+                    "Battle monitor: Problem popup ({:?}, tmpl={:?}, conf={:.2})",
+                    cls.kind,
+                    cls.matched_template,
+                    cls.confidence
+                );
+                let acted = dismiss_screen_step_with_image(
+                    &*bot.emulator,
+                    ScreenStep::Problem,
+                    Some(&img),
+                    &bot.screen_cfg,
+                )
+                .await?;
+                if acted && problem_requires_reconnect_wait(cls.kind) {
+                    won = if last_stars >= 1 || last_pct.is_some_and(|p| p >= 50) {
+                        reconcile_battle_outcome(&mut last_stars, last_pct, None, Some(true))
+                    } else {
+                        None
+                    };
+                    end_reason = "Problem".to_string();
+                    tracing::warn!(
+                        "Battle monitor: waiting for MainScreen after {:?} reconnect...",
+                        cls.kind
+                    );
+                    let _ = wait_main_screen_kind(
+                        &*bot.emulator,
+                        &mut *bot.capture,
+                        &bot.screenshot_path,
+                        &bot.screen_cfg,
+                        Duration::from_secs(120),
+                    )
+                    .await?;
+                    break;
+                }
+                continue;
+            }
             other => {
                 tracing::debug!("Battle monitor: screen={:?}", other);
             }
@@ -779,5 +828,16 @@ mod tests {
         let won_100 = reconcile_battle_outcome(&mut stars_100, Some(100), None, None);
         assert_eq!(won_100, Some(true));
         assert_eq!(stars_100, 3);
+    }
+
+    #[test]
+    fn problem_requires_reconnect_wait_matches_reload_kinds() {
+        assert!(problem_requires_reconnect_wait(ProblemKind::ConnectionLost));
+        assert!(problem_requires_reconnect_wait(ProblemKind::AnotherDevice));
+        assert!(problem_requires_reconnect_wait(ProblemKind::AnyoneThere));
+        assert!(problem_requires_reconnect_wait(ProblemKind::OutOfSync));
+        assert!(!problem_requires_reconnect_wait(ProblemKind::RateReview));
+        assert!(!problem_requires_reconnect_wait(ProblemKind::Dismissible));
+        assert!(!problem_requires_reconnect_wait(ProblemKind::Unknown));
     }
 }
