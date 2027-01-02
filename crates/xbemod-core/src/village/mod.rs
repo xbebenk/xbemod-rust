@@ -280,12 +280,15 @@ const BOTTOM_PAGE_ROI: (i32, i32, i32, i32) = (800, 570, 960, 670);
 const BOTTOM_PAGE_TEMPLATE_PATH: &str = "assets/templates/switchaccount/bottom_page.png";
 const CLICK_Y_OFFSET: i32 = 30;
 
-// Relative card fingerprint crop from each splitter center (avatar + ID name + in-game name).
+// Relative RGB crop from each splitter center (avatar + ID name + in-game name).
 const CARD_CROP_OFFSET_X: i32 = -195;
 const CARD_CROP_OFFSET_Y: i32 = -70;
 const CARD_CROP_W: u32 = 265;
 const CARD_CROP_H: u32 = 52;
-const PAGE_CHANGE_MIN_DIFF: f32 = 6.0;
+// A pixel counts as changed when any RGB channel differs by at least this value.
+const CARD_PIXEL_DIFF_THRESHOLD: u8 = 40;
+// Minimum total high-contrast changed pixels across aligned cards to confirm a page scroll.
+const PAGE_CHANGE_MIN_CHANGED_PIXELS: usize = 60;
 const PAGE_CHANGE_POLL_SECS: usize = 5;
 const PAGE_SWIPE_MAX_RETRIES: usize = 2;
 
@@ -306,87 +309,73 @@ async fn pixel_is(bot: &mut Bot, x: u32, y: u32, rgb: [u8; 3], tolerance: u8) ->
 }
 
 
-/// Crop a grayscale fingerprint of the account card located above `splitter`.
-fn crop_account_card_gray(screen: &Image, splitter: &xbemod_vision::Match) -> Vec<u8> {
+/// Crop an RGB image of the account card located above `splitter`.
+fn crop_account_card(screen: &Image, splitter: &xbemod_vision::Match) -> Image {
     let (cx, cy) = splitter.center();
     let x0 = cx + CARD_CROP_OFFSET_X;
     let y0 = cy + CARD_CROP_OFFSET_Y;
     let max_x = screen.width().saturating_sub(1) as i32;
     let max_y = screen.height().saturating_sub(1) as i32;
-    let mut out = Vec::with_capacity((CARD_CROP_W * CARD_CROP_H) as usize);
+    let mut out = Image::new(CARD_CROP_W, CARD_CROP_H);
     for dy in 0..CARD_CROP_H as i32 {
         let py = (y0 + dy).clamp(0, max_y) as u32;
         for dx in 0..CARD_CROP_W as i32 {
             let px = (x0 + dx).clamp(0, max_x) as u32;
-            let p = screen.get_pixel(px, py).0;
-            let luma = ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8;
-            out.push(luma);
+            out.put_pixel(dx as u32, dy as u32, *screen.get_pixel(px, py));
         }
     }
     out
 }
 
-/// Mean absolute grayscale difference between two single card fingerprints.
-fn card_mean_abs_diff(a: &[u8], b: &[u8]) -> f32 {
-    let n = a.len().min(b.len());
-    if n == 0 {
-        return f32::MAX;
+/// Count RGB pixels with max channel delta >= `CARD_PIXEL_DIFF_THRESHOLD`.
+/// Takes the minimum across ±1px global shifts to stay immune to splitter jitter.
+fn card_changed_pixels(a: &Image, b: &Image) -> usize {
+    let w = a.width().min(b.width()) as i32;
+    let h = a.height().min(b.height()) as i32;
+    if w <= 2 || h <= 2 {
+        return 0;
     }
-    let mut total_diff = 0u64;
-    for j in 0..n {
-        total_diff += (a[j] as i32 - b[j] as i32).unsigned_abs() as u64;
-    }
-    total_diff as f32 / n as f32
-}
-
-/// Mean absolute grayscale difference across aligned card fingerprints (`0.0` = identical).
-fn account_cards_mean_abs_diff(prev: &[Vec<u8>], cur: &[Vec<u8>]) -> f32 {
-    let pairs = prev.len().min(cur.len());
-    if pairs == 0 {
-        return 0.0;
-    }
-    let mut total_diff = 0u64;
-    let mut total_px = 0u64;
-    for i in 0..pairs {
-        let a = &prev[i];
-        let b = &cur[i];
-        let n = a.len().min(b.len());
-        for j in 0..n {
-            total_diff += (a[j] as i32 - b[j] as i32).unsigned_abs() as u64;
-        }
-        total_px += n as u64;
-    }
-    if total_px == 0 {
-        0.0
-    } else {
-        total_diff as f32 / total_px as f32
-    }
-}
-
-/// Detect how many trailing cards in `prev` repeat at the start of `cur` (last-page clamp / partial scroll).
-/// Returns `(overlap_count, pair_diffs)` where `pair_diffs` holds the matched card diffs (or `[tail_vs_head]` when `0`).
-fn detect_page_overlap(prev: &[Vec<u8>], cur: &[Vec<u8>]) -> (usize, Vec<f32>) {
-    let max_k = prev.len().min(cur.len());
-    if max_k == 0 {
-        return (0, Vec::new());
-    }
-    for k in (1..=max_k).rev() {
-        let mut diffs = Vec::with_capacity(k);
-        let mut all_match = true;
-        for i in 0..k {
-            let d = card_mean_abs_diff(&prev[prev.len() - k + i], &cur[i]);
-            if d >= PAGE_CHANGE_MIN_DIFF {
-                all_match = false;
-                break;
+    let mut best = usize::MAX;
+    for sy in -1..=1 {
+        for sx in -1..=1 {
+            let mut changed = 0usize;
+            'rows: for y in 1..(h - 1) {
+                for x in 1..(w - 1) {
+                    let pa = a.get_pixel(x as u32, y as u32).0;
+                    let pb = b.get_pixel((x + sx) as u32, (y + sy) as u32).0;
+                    let dr = (pa[0] as i32 - pb[0] as i32).unsigned_abs() as u8;
+                    let dg = (pa[1] as i32 - pb[1] as i32).unsigned_abs() as u8;
+                    let db = (pa[2] as i32 - pb[2] as i32).unsigned_abs() as u8;
+                    if dr.max(dg).max(db) >= CARD_PIXEL_DIFF_THRESHOLD {
+                        changed += 1;
+                        if changed >= best {
+                            break 'rows;
+                        }
+                    }
+                }
             }
-            diffs.push(d);
-        }
-        if all_match {
-            return (k, diffs);
+            if changed < best {
+                best = changed;
+            }
+            if best == 0 {
+                return 0;
+            }
         }
     }
-    let tail_head = card_mean_abs_diff(&prev[prev.len() - 1], &cur[0]);
-    (0, vec![tail_head])
+    best
+}
+
+/// Total and per-card counts of high-contrast changed RGB pixels across aligned crops.
+fn account_cards_changed_pixels(prev: &[Image], cur: &[Image]) -> (usize, Vec<usize>) {
+    let pairs = prev.len().min(cur.len());
+    let mut per_card = Vec::with_capacity(pairs);
+    let mut total = 0usize;
+    for i in 0..pairs {
+        let count = card_changed_pixels(&prev[i], &cur[i]);
+        per_card.push(count);
+        total += count;
+    }
+    (total, per_card)
 }
 
 fn draw_rect_outline(img: &mut Image, x0: i32, y0: i32, x1: i32, y1: i32, color: Rgba<u8>) {
@@ -466,18 +455,32 @@ fn save_switch_account_debug(
     }
 }
 
-/// Capture one frame, detect account splitters inside `SPLITTER_ROI`, and crop card fingerprints from the same frame.
+fn save_switch_account_card_crops(cards: &[Image], prefix: &str) {
+    let dir = xbemod_common::logs_path("switch_account_debug");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::warn!("switch-account: failed to create debug dir {}: {}", dir.display(), e);
+        return;
+    }
+    for (i, card) in cards.iter().enumerate() {
+        let out_path = dir.join(format!("{}_card_{}.png", prefix, i));
+        if let Err(e) = card.save(&out_path) {
+            tracing::warn!("switch-account: failed to save card crop {}: {}", out_path.display(), e);
+        }
+    }
+}
+
+/// Capture one frame, detect account splitters inside `SPLITTER_ROI`, and crop RGB cards from the same frame.
 async fn capture_account_page(
     bot: &mut Bot,
     template: &Template,
-) -> Result<(Image, Vec<xbemod_vision::Match>, Vec<Vec<u8>>)> {
+) -> Result<(Image, Vec<xbemod_vision::Match>, Vec<Image>)> {
     let screen = capture_screen(bot).await?;
     let splitters = bot
         .template_matcher
         .find_all_region(&screen, template, SPLITTER_ROI);
-    let cards: Vec<Vec<u8>> = splitters
+    let cards: Vec<Image> = splitters
         .iter()
-        .map(|s| crop_account_card_gray(&screen, s))
+        .map(|s| crop_account_card(&screen, s))
         .collect();
     Ok((screen, splitters, cards))
 }
@@ -651,7 +654,7 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
     // 6. Detect splitters on page 0 first, then page down with card-fingerprint verification
     //    and stop early once `bottom_page.png` (`OTHER IDS`) is visible.
     let (last_screen, splitters, is_bottom_page) = if page_index == 0 {
-        let (scr, sp, _) = capture_account_page(bot, &template).await?;
+        let (scr, sp, cards) = capture_account_page(bot, &template).await?;
         let bottom = is_bottom_page_visible(&bot.template_matcher, &scr, bottom_template.as_ref());
         let ys: Vec<i32> = sp.iter().map(|s| s.y).collect();
         tracing::info!(
@@ -663,6 +666,7 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
         );
         if save_dbg {
             save_switch_account_debug(&scr, &sp, None, "page_0");
+            save_switch_account_card_crops(&cards, "page_0");
         }
         (scr, sp, bottom)
     } else {
@@ -679,6 +683,7 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
         );
         if save_dbg {
             save_switch_account_debug(&init_screen, &initial, None, "page_0");
+            save_switch_account_card_crops(&prev_cards, "page_0");
         }
         anyhow::ensure!(
             !initial.is_empty(),
@@ -742,47 +747,44 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
                             );
                         }
                     } else {
-                        let diff = account_cards_mean_abs_diff(&prev_cards, &cur_cards);
-                        if diff >= PAGE_CHANGE_MIN_DIFF {
-                            let (overlap, overlap_diffs) =
-                                detect_page_overlap(&prev_cards, &cur_cards);
-                            let bottom = is_bottom_page_visible(
-                                &bot.template_matcher,
-                                &cur_screen,
-                                bottom_template.as_ref(),
-                            );
+                        let bottom = is_bottom_page_visible(
+                            &bot.template_matcher,
+                            &cur_screen,
+                            bottom_template.as_ref(),
+                        );
+                        let hit_bottom = !current_bottom && bottom;
+                        let (changed_px, per_card_px) =
+                            account_cards_changed_pixels(&prev_cards, &cur_cards);
+                        if hit_bottom || changed_px >= PAGE_CHANGE_MIN_CHANGED_PIXELS {
                             let ys: Vec<i32> = cur_splitters.iter().map(|s| s.y).collect();
-                            let diff_desc = if overlap > 0 {
-                                let items: Vec<String> = overlap_diffs
-                                    .iter()
-                                    .map(|d| format!("{:.2}", d))
-                                    .collect();
-                                format!("overlap_diffs=[{}]", items.join(","))
-                            } else if let Some(th) = overlap_diffs.first() {
-                                format!("tail_head_diff={:.2}", th)
+                            let reason = if hit_bottom && changed_px < PAGE_CHANGE_MIN_CHANGED_PIXELS {
+                                "bottom_page"
                             } else {
-                                "tail_head_diff=n/a".to_string()
+                                "cards_changed"
                             };
                             tracing::info!(
-                                "switch-account: page {}/{} OK | splitters={} y={:?} | bottom_page={} | diff={:.2} overlap={} ({}) poll={}/{}",
+                                "switch-account: page {}/{} OK ({}) | splitters={} y={:?} | bottom_page={} | changed_px={} per_card={:?} (min={}) poll={}/{}",
                                 page + 1,
                                 page_index,
+                                reason,
                                 cur_splitters.len(),
                                 ys,
                                 bottom,
-                                diff,
-                                overlap,
-                                diff_desc,
+                                changed_px,
+                                per_card_px,
+                                PAGE_CHANGE_MIN_CHANGED_PIXELS,
                                 poll,
                                 PAGE_CHANGE_POLL_SECS
                             );
                             if save_dbg {
+                                let prefix = format!("page_{}_try{}", page + 1, retry + 1);
                                 save_switch_account_debug(
                                     &cur_screen,
                                     &cur_splitters,
                                     None,
-                                    &format!("page_{}_try{}", page + 1, retry + 1),
+                                    &prefix,
                                 );
+                                save_switch_account_card_crops(&cur_cards, &prefix);
                             }
                             prev_cards = cur_cards;
                             current_screen = cur_screen;
@@ -792,21 +794,25 @@ pub async fn switch_account(bot: &mut Bot, account_number: u32) -> Result<()> {
                             break;
                         }
                         tracing::warn!(
-                            "switch-account: page {}/{} still unchanged after swipe (diff={:.2} < {:.1}, poll {}/{}), waiting 1s...",
+                            "switch-account: page {}/{} still unchanged after swipe (changed_px={} < {}, per_card={:?}, bottom_page={}, poll {}/{}), waiting 1s...",
                             page + 1,
                             page_index,
-                            diff,
-                            PAGE_CHANGE_MIN_DIFF,
+                            changed_px,
+                            PAGE_CHANGE_MIN_CHANGED_PIXELS,
+                            per_card_px,
+                            bottom,
                             poll,
                             PAGE_CHANGE_POLL_SECS
                         );
                         if save_dbg && poll == PAGE_CHANGE_POLL_SECS {
+                            let prefix = format!("page_{}_try{}_unchanged", page + 1, retry + 1);
                             save_switch_account_debug(
                                 &cur_screen,
                                 &cur_splitters,
                                 None,
-                                &format!("page_{}_try{}_unchanged", page + 1, retry + 1),
+                                &prefix,
                             );
+                            save_switch_account_card_crops(&cur_cards, &prefix);
                         }
                     }
                     if poll < PAGE_CHANGE_POLL_SECS {
@@ -928,62 +934,60 @@ mod tests {
     }
 
     #[test]
-    fn account_cards_diff_detects_same_vs_changed_cards() {
-        let c1 = vec![240u8; 200];
-        let c1_noisy = vec![238u8; 200];
-        let mut c2 = vec![240u8; 200];
-        for px in &mut c2[0..100] {
-            *px = 40;
-        }
-        assert_eq!(account_cards_mean_abs_diff(&[c1.clone()], &[c1.clone()]), 0.0);
-        assert!(account_cards_mean_abs_diff(&[c1.clone()], &[c1_noisy]) < PAGE_CHANGE_MIN_DIFF);
-        assert!(account_cards_mean_abs_diff(&[c1], &[c2]) >= PAGE_CHANGE_MIN_DIFF);
-    }
-
-    #[test]
-    fn account_page_overlap_detects_full_last_page_and_partial_scroll() {
-        let mk = |seed: u8| -> Vec<u8> {
-            (0..200u16)
-                .map(|i| ((i as u8).wrapping_mul(seed.wrapping_mul(37).wrapping_add(13))) % 250)
-                .collect()
+    fn card_changed_pixels_detects_small_text_diff_on_identical_card() {
+        let mk_card = |shift_x: i32| -> Image {
+            let mut img = Image::from_pixel(CARD_CROP_W, CARD_CROP_H, Rgba([245, 245, 245, 255]));
+            // Yellow avatar block (identical across accounts)
+            for y in 8..44 {
+                for x in 10..46 {
+                    let px = x + shift_x;
+                    if px >= 0 && px < CARD_CROP_W as i32 {
+                        img.put_pixel(px as u32, y, Rgba([230, 180, 40, 255]));
+                    }
+                }
+            }
+            // Purple league badge block (identical across accounts)
+            for y in 16..36 {
+                for x in 230..250 {
+                    let px = x + shift_x;
+                    if px >= 0 && px < CARD_CROP_W as i32 {
+                        img.put_pixel(px as u32, y, Rgba([130, 100, 220, 255]));
+                    }
+                }
+            }
+            img
         };
-        let c4 = mk(4);
-        let c5 = mk(5);
-        let c6 = mk(6);
-        let c7 = mk(7);
-        let c8 = mk(8);
-        let c9 = mk(9);
-        let mut c9_noisy = c9.clone();
-        for px in &mut c9_noisy {
-            *px = px.saturating_add(2);
+
+        let base = mk_card(0);
+        // Identical card -> 0 changed pixels
+        assert_eq!(card_changed_pixels(&base, &base), 0);
+
+        // Slight compression noise (+/- 5) -> 0 changed pixels
+        let mut noisy = base.clone();
+        for p in noisy.pixels_mut() {
+            p.0[0] = p.0[0].saturating_sub(5);
+            p.0[1] = p.0[1].saturating_sub(4);
+            p.0[2] = p.0[2].saturating_add(5);
         }
-        let c10 = mk(10);
-        let c11 = mk(11);
+        assert_eq!(card_changed_pixels(&base, &noisy), 0);
 
-        // 11 accounts: [#7, #8, #9] -> [#10, #11] => overlap 0, first=10
-        let prev_2 = vec![c7.clone(), c8.clone(), c9.clone()];
-        let (ov11, _) = detect_page_overlap(&prev_2, &[c10.clone(), c11]);
-        assert_eq!(ov11, 0);
-        assert_eq!(7 + (prev_2.len() - ov11), 10);
+        // 1px splitter jitter -> still absorbed as unchanged
+        let shifted = mk_card(1);
+        assert!(card_changed_pixels(&base, &shifted) < PAGE_CHANGE_MIN_CHANGED_PIXELS);
 
-        // 10 accounts: [#7, #8, #9] -> [#9, #10] => overlap 1, first=9, target #10 -> idx 1
-        let (ov10, diffs10) = detect_page_overlap(&prev_2, &[c9_noisy, c10]);
-        assert_eq!(ov10, 1);
-        assert_eq!(diffs10.len(), 1);
-        assert!(diffs10[0] < PAGE_CHANGE_MIN_DIFF);
-        let first10 = 7 + (prev_2.len() - ov10);
-        assert_eq!(first10, 9);
-        assert_eq!(10 - first10, 1);
-
-        // Partial scroll: [#4, #5, #6] -> [#5, #6, #7] => overlap 2, first=5
-        let prev_1 = vec![c4, c5.clone(), c6.clone()];
-        let (ov_partial, _) = detect_page_overlap(&prev_1, &[c5, c6, c7]);
-        assert_eq!(ov_partial, 2);
-        assert_eq!(4 + (prev_1.len() - ov_partial), 5);
+        // Tiny dark text patch (12x10 px) simulating only a 1-2 char name change -> clearly changed
+        let mut renamed = base.clone();
+        for y in 12..22 {
+            for x in 90..102 {
+                renamed.put_pixel(x, y, Rgba([25, 25, 25, 255]));
+            }
+        }
+        let (total, per_card) = account_cards_changed_pixels(&[base], &[renamed]);
+        assert!(total >= PAGE_CHANGE_MIN_CHANGED_PIXELS, "expected >= {}, got {}", PAGE_CHANGE_MIN_CHANGED_PIXELS, total);
+        assert_eq!(per_card, vec![total]);
 
         // Empty input stays safe
-        assert_eq!(detect_page_overlap(&[], &prev_2).0, 0);
-        assert_eq!(detect_page_overlap(&prev_2, &[]).0, 0);
+        assert_eq!(account_cards_changed_pixels(&[], &[]).0, 0);
     }
 
     #[test]
