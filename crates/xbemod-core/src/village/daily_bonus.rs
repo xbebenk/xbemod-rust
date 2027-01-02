@@ -1281,9 +1281,8 @@ fn tap_rect_rand_coords(r: (i32, i32, i32, i32)) -> (i32, i32) {
     (tx, ty)
 }
 
-/// Detect close 'X' button of "Choose Your Reward!" popup:
-/// template-first (`choose_reward_close.png` in `(885,80,50,50)`), fallback to red cluster near `(910,105)`.
-/// Returns `Some((click_x, click_y))` when popup is visible.
+/// Detect close 'X' button of "Choose Your Reward!" popup using `choose_reward_close.png` in `(885,80,50,50)`.
+/// Returns `Some((click_x, click_y))` when popup is visible, or `None` if template is missing or does not match.
 fn find_reward_choice_close_button(screen: &Image, close_tmpl: Option<&Template>) -> Option<(i32, i32)> {
     if let Some(tmpl) = close_tmpl {
         if let Some(hit) = scan_roi_matches(
@@ -1310,24 +1309,7 @@ fn find_reward_choice_close_button(screen: &Image, close_tmpl: Option<&Template>
         return None;
     }
 
-    let (cx, cy) = DAILY_REWARD_CLOSE_XY;
-    let mut red_hits = 0usize;
-    for dy in -10..=10 {
-        for dx in -10..=10 {
-            let x = cx + dx;
-            let y = cy + dy;
-            if x < 0 || y < 0 || x >= screen.width() as i32 || y >= screen.height() as i32 {
-                continue;
-            }
-            let p = screen.get_pixel(x as u32, y as u32);
-            if p[0] >= 170 && p[1] <= 60 && p[2] <= 70 {
-                red_hits += 1;
-                if red_hits >= 12 {
-                    return Some(DAILY_REWARD_CLOSE_XY);
-                }
-            }
-        }
-    }
+    tracing::warn!("daily_bonus: choose_reward_close template missing, skipping detection");
     None
 }
 

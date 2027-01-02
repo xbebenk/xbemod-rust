@@ -194,10 +194,8 @@ pub fn classify_bb_drawer_header(header_text: &str) -> Option<UpgradeTab> {
     }
 }
 
-/// Detect active Builder Base drawer tab (`Buildings` vs `Laboratory`):
-/// 1) BB/AutoUpgrade header template (`tab_buildings.png` / `tab_lab.png`)
-/// 2) OCR header (`classify_bb_drawer_header`)
-/// 3) Two-tab brightness fallback (`roi.tab_buildings` vs `roi.tab_lab`).
+/// Detect active Builder Base drawer tab (`Buildings` vs `Laboratory`)
+/// using header template (`tab_buildings.png` / `tab_lab.png`).
 pub fn detect_bb_active_drawer_tab(
     screen: &Image,
     assets: &AutoUpgradeAssets,

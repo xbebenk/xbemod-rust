@@ -525,7 +525,19 @@ pub async fn collect_gembox_with_options(
                 sleep_control(POST_PAN_SETTLE).await?;
                 screen = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
                 let shifted_diamond = (diamond.0 + dx, diamond.1 + dx, diamond.2, diamond.3);
-                diamond = get_village_size(&screen).diamond.unwrap_or(shifted_diamond);
+                let vs = get_village_size(&screen);
+                diamond = match vs.diamond {
+                    Some(d) if vs.is_measured() => d,
+                    _ => {
+                        tracing::warn!(
+                            "gembox: post-pan village size unmeasured (scenery={}, tree='{}'), keeping shifted diamond {:?}",
+                            vs.scenery,
+                            vs.tree.template,
+                            shifted_diamond
+                        );
+                        shifted_diamond
+                    }
+                };
             }
             Some(_) => {
                 let msg = format!(

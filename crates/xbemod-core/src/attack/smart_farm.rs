@@ -338,7 +338,19 @@ fn save_smartfarm_debug_overlay(
 /// Analyze enemy village diamond + weighted buildings + single best Enemy TH to choose 1 or 2 adjacent sides.
 fn plan_smart_farm_sides(screen: &Image, roi: &AttackRoiConfig) -> SmartFarmPlan {
     let vs = get_village_size_with_scope(screen, ScanScope::AllSceneries);
-    let diamond = vs.diamond.unwrap_or((99, 903, 59, 672));
+    let diamond = match vs.diamond {
+        Some(d) if vs.is_measured() => d,
+        other => {
+            let fallback = other.unwrap_or((99, 903, 59, 672));
+            tracing::warn!(
+                "smart_farm: village size unmeasured (scenery={}, tree='{}'), using fallback diamond {:?}",
+                vs.scenery,
+                vs.tree.template,
+                fallback
+            );
+            fallback
+        }
+    };
     let small_diamond = inner_diamond(diamond);
 
     let templates = cached_smartfarm_building_templates(&roi.smartfarm_templates_dir);

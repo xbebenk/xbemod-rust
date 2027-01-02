@@ -267,31 +267,17 @@ pub fn match_goblin_templates_in_roi(
     best
 }
 
-/// Cek Goblin Builder pada MainScreen (template `goblin_builder*.png`, fallback 1-pixel bila kosong).
+/// Cek Goblin Builder pada MainScreen (template `goblin_builder*.png`).
 pub fn is_goblin_builder_in_main(
     screen: &Image,
     assets: &crate::auto_upgrade::assets::AutoUpgradeAssets,
     roi: &AutoUpgradeRoiConfig,
 ) -> Option<f32> {
-    if !assets.goblin_builders.is_empty() {
-        return match_goblin_templates_in_roi(screen, &assets.goblin_builders, roi.goblin_builder_main_roi);
-    }
-    let (gx, gy) = roi.goblin_badge;
-    if gx < 0 || gy < 0 {
+    if assets.goblin_builders.is_empty() {
+        tracing::warn!("auto_upgrade: goblin_builder templates missing, skipping main-screen detection");
         return None;
     }
-    let analyzer = ColorAnalyzer::new();
-    let green = Rgba([
-        roi.goblin_green.0,
-        roi.goblin_green.1,
-        roi.goblin_green.2,
-        roi.goblin_green.3,
-    ]);
-    if analyzer.color_at(screen, gx as u32, gy as u32, green, roi.tolerance) {
-        Some(1.0)
-    } else {
-        None
-    }
+    match_goblin_templates_in_roi(screen, &assets.goblin_builders, roi.goblin_builder_main_roi)
 }
 
 /// Cek Goblin Builder pada BuilderMenu.
@@ -1036,7 +1022,7 @@ pub async fn read_builder_count(
 }
 
 /// Pindah tab di dalam Builder Menu (`Buildings`, `Laboratory`, `Blacksmith`, `PetHouse`)
-/// dengan verifikasi header template (`menu/tab_*.png`), fallback OCR & kecerahan tab bawah.
+/// dengan verifikasi header template (`menu/tab_*.png`).
 pub async fn switch_builder_tab(
     emu: &dyn EmulatorControl,
     capture: &mut dyn ScreenCapture,

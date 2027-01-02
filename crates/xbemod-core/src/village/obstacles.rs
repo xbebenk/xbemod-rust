@@ -698,17 +698,23 @@ pub async fn clear_obstacles_with_options(
 
     let mut diamond = match bot.village_diamond {
         Some(d) => d,
-        None => match get_village_size(&screen).diamond {
-            Some(d) => {
-                bot.village_diamond = Some(d);
-                d
+        None => {
+            let vs = get_village_size(&screen);
+            match vs.diamond {
+                Some(d) if vs.is_measured() => {
+                    bot.village_diamond = Some(d);
+                    d
+                }
+                _ => {
+                    let msg = format!(
+                        "obstacles: village size unmeasured (scenery={}, tree='{}'), batalkan scan",
+                        vs.scenery, vs.tree.template
+                    );
+                    tracing::warn!("{}", msg);
+                    return Ok((0, msg));
+                }
             }
-            None => {
-                let msg = "obstacles: diamond tidak diketahui, batalkan scan".to_string();
-                tracing::warn!("{}", msg);
-                return Ok((0, msg));
-            }
-        },
+        }
     };
 
     let save_ov = opts.force_overlay
@@ -789,7 +795,19 @@ pub async fn clear_obstacles_with_options(
             sleep_control(POST_PAN_SETTLE).await?;
             screen = capture_screen(&*bot.emulator, &mut *bot.capture, &bot.screenshot_path).await?;
             let shifted = (diamond.0 + dx, diamond.1 + dx, diamond.2, diamond.3);
-            diamond = get_village_size(&screen).diamond.unwrap_or(shifted);
+            let vs = get_village_size(&screen);
+            diamond = match vs.diamond {
+                Some(d) if vs.is_measured() => d,
+                _ => {
+                    tracing::warn!(
+                        "obstacles: post-pan village size unmeasured (scenery={}, tree='{}'), keeping shifted diamond {:?}",
+                        vs.scenery,
+                        vs.tree.template,
+                        shifted
+                    );
+                    shifted
+                }
+            };
             if let Some(rescan) =
                 scan_obstacles_once(&screen, &templates, diamond, opts.margin_x, opts.margin_y, opts.min_conf)
             {
