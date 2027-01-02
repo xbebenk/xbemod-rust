@@ -211,7 +211,24 @@ async fn connect_bluestacks_session_with_progress(
 
     report("Detecting BlueStacks 5 paths & bluestacks.conf...");
     let bs_paths = detect_bluestacks_paths(&cfg.install_dir, &cfg.adb_path)?;
+    tracing::info!(
+        "BlueStacks5 paths: hd_player={}, adb={}, conf={}",
+        bs_paths.hd_player.display(),
+        bs_paths.adb.display(),
+        bs_paths.conf_path.display()
+    );
     let (adb_enabled, inst, settings) = detect_bluestacks_settings(&bs_paths, &cfg.instance).await?;
+    tracing::info!(
+        "BlueStacks5 '{}' detected: index={}, state={:?}, display={}x{}@{}dpi, adb_enabled={}, adb_port={}",
+        inst.key,
+        inst.index,
+        settings.state,
+        settings.resolution_width,
+        settings.resolution_height,
+        settings.resolution_dpi,
+        adb_enabled,
+        inst.adb_port
+    );
     let was_running = settings.state == EmulatorState::Running;
     let display_ok = !cfg.enforce_display_settings || display_matches(&settings, cfg);
 
@@ -291,7 +308,9 @@ async fn connect_bluestacks_session_with_progress(
                 if let Err(e) = stop_bluestacks_instance(&inst.key).await {
                     tracing::warn!("Failed to stop BlueStacks5 '{}' (attempt {}): {}", inst.key, attempt, e);
                 }
-                let _ = wait_for_bluestacks_stopped(&bs_paths, &inst.key, Duration::from_secs(45)).await;
+                if let Err(e) = wait_for_bluestacks_stopped(&bs_paths, &inst.key, Duration::from_secs(45)).await {
+                    tracing::warn!("BlueStacks5 '{}' wait_for_stopped failed (attempt {}): {}", inst.key, attempt, e);
+                }
                 tokio::time::sleep(Duration::from_millis(1200)).await;
                 match launch_bluestacks(&bs_paths, &inst.key, true).await {
                     Ok(ok) => {
@@ -375,6 +394,11 @@ pub async fn connect_mumu_session_with_progress(
 
     report("Detecting MuMu paths & instance settings...");
     let paths = detect_mumu_paths(&cfg.install_dir, &cfg.adb_path)?;
+    tracing::info!(
+        "MuMu paths: manager={}, adb={}",
+        paths.mumu_manager.display(),
+        paths.adb.display()
+    );
     let index: u32 = cfg
         .instance
         .trim()
@@ -382,6 +406,15 @@ pub async fn connect_mumu_session_with_progress(
         .map_err(|_| anyhow::anyhow!("invalid instance index '{}' (expected a number)", cfg.instance))?;
 
     let settings = detect_settings(&paths, index).await?;
+    tracing::info!(
+        "MuMu instance {} detected: state={:?}, display={}x{}@{}dpi, adb_serial={:?}",
+        index,
+        settings.state,
+        settings.resolution_width,
+        settings.resolution_height,
+        settings.resolution_dpi,
+        settings.adb_serial
+    );
     let was_running = settings.state == EmulatorState::Running;
     let was_active = settings.state != EmulatorState::Stopped;
     let display_ok = !cfg.enforce_display_settings || display_matches(&settings, cfg);
@@ -457,7 +490,9 @@ pub async fn connect_mumu_session_with_progress(
                 if let Err(e) = stop_instance(&paths, index).await {
                     tracing::warn!("Failed to stop MuMu instance {} (attempt {}): {}", index, attempt, e);
                 }
-                let _ = wait_for_stopped(&paths, index, Duration::from_secs(45)).await;
+                if let Err(e) = wait_for_stopped(&paths, index, Duration::from_secs(45)).await {
+                    tracing::warn!("MuMu instance {} wait_for_stopped failed (attempt {}): {}", index, attempt, e);
+                }
                 tokio::time::sleep(Duration::from_millis(1200)).await;
                 match launch_mumu(&paths, index, true).await {
                     Ok(ok) => {

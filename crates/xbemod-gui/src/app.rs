@@ -8469,7 +8469,8 @@ impl ConfigApp {
     }
 
     pub(crate) fn open_adb_shell(&mut self) {
-        let adb_path: PathBuf = if let Some(paths) = self.emu_paths() {
+        let is_bs5 = xbemod_emulator::is_bluestacks_emulator(&self.config.general.emulator);
+        let mut adb_path: PathBuf = if let Some(paths) = self.emu_paths() {
             paths.adb
         } else {
             let custom = self.config.general.adb_path.trim();
@@ -8492,13 +8493,55 @@ impl ConfigApp {
             .unwrap_or_default();
 
         if serial.is_empty() {
-            if let (Some(paths), Some(idx)) = (self.emu_paths(), self.emu_index()) {
-                if let Ok(s) = self.rt.block_on(detect_settings(&paths, idx)) {
-                    if !s.adb_serial.is_empty() {
+            if is_bs5 {
+                let bs_paths = match xbemod_emulator::bluestacks::detect_bluestacks_paths(
+                    &self.config.general.install_dir,
+                    &self.config.general.adb_path,
+                ) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let msg = format!("BlueStacks5 path detect failed: {}", e);
+                        self.add_log("ERROR", &msg);
+                        self.adb_shell_status = msg;
+                        return;
+                    }
+                };
+                adb_path = bs_paths.adb.clone();
+                let target = &self.config.general.instance;
+                match self.rt.block_on(xbemod_emulator::bluestacks::detect_bluestacks_settings(&bs_paths, target)) {
+                    Ok((_, inst, s)) => {
+                        if s.adb_serial.is_empty() {
+                            let msg = format!(
+                                "BlueStacks5 '{}' (adb_port={}) is not running (state={:?}); refusing to guess another instance",
+                                inst.key, inst.adb_port, s.state
+                            );
+                            self.add_log("ERROR", &msg);
+                            self.adb_shell_status = msg;
+                            return;
+                        }
                         serial = s.adb_serial.clone();
                         self.idle_adb_serial = serial.clone();
+                        self.emu.detected = Some(s);
                     }
-                    self.emu.detected = Some(s);
+                    Err(e) => {
+                        let msg = format!("BlueStacks5 detect failed for instance '{}': {}", target, e);
+                        self.add_log("ERROR", &msg);
+                        self.adb_shell_status = msg;
+                        return;
+                    }
+                }
+            } else if let (Some(paths), Some(idx)) = (self.emu_paths(), self.emu_index()) {
+                match self.rt.block_on(detect_settings(&paths, idx)) {
+                    Ok(s) => {
+                        if !s.adb_serial.is_empty() {
+                            serial = s.adb_serial.clone();
+                            self.idle_adb_serial = serial.clone();
+                        }
+                        self.emu.detected = Some(s);
+                    }
+                    Err(e) => {
+                        self.add_log("ERROR", &format!("detect_settings(instance={}) failed: {}", idx, e));
+                    }
                 }
             }
         }
@@ -8520,7 +8563,7 @@ impl ConfigApp {
                 .unwrap_or_default();
         }
 
-        let port = xbemod_emulator::adb_server_port();
+        let port = xbemod_emulator::adb_server_port_for(adb_path.as_os_str());
 
         #[cfg(windows)]
         let spawn_res = {
@@ -8579,7 +8622,8 @@ impl ConfigApp {
     }
 
     pub(crate) fn set_show_touches(&mut self, enable: bool) {
-        let adb_path: PathBuf = if let Some(paths) = self.emu_paths() {
+        let is_bs5 = xbemod_emulator::is_bluestacks_emulator(&self.config.general.emulator);
+        let mut adb_path: PathBuf = if let Some(paths) = self.emu_paths() {
             paths.adb
         } else {
             let custom = self.config.general.adb_path.trim();
@@ -8602,13 +8646,55 @@ impl ConfigApp {
             .unwrap_or_default();
 
         if serial.is_empty() {
-            if let (Some(paths), Some(idx)) = (self.emu_paths(), self.emu_index()) {
-                if let Ok(s) = self.rt.block_on(detect_settings(&paths, idx)) {
-                    if !s.adb_serial.is_empty() {
+            if is_bs5 {
+                let bs_paths = match xbemod_emulator::bluestacks::detect_bluestacks_paths(
+                    &self.config.general.install_dir,
+                    &self.config.general.adb_path,
+                ) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let msg = format!("BlueStacks5 path detect failed: {}", e);
+                        self.add_log("ERROR", &msg);
+                        self.adb_shell_status = msg;
+                        return;
+                    }
+                };
+                adb_path = bs_paths.adb.clone();
+                let target = &self.config.general.instance;
+                match self.rt.block_on(xbemod_emulator::bluestacks::detect_bluestacks_settings(&bs_paths, target)) {
+                    Ok((_, inst, s)) => {
+                        if s.adb_serial.is_empty() {
+                            let msg = format!(
+                                "BlueStacks5 '{}' (adb_port={}) is not running (state={:?}); refusing to guess another instance",
+                                inst.key, inst.adb_port, s.state
+                            );
+                            self.add_log("ERROR", &msg);
+                            self.adb_shell_status = msg;
+                            return;
+                        }
                         serial = s.adb_serial.clone();
                         self.idle_adb_serial = serial.clone();
+                        self.emu.detected = Some(s);
                     }
-                    self.emu.detected = Some(s);
+                    Err(e) => {
+                        let msg = format!("BlueStacks5 detect failed for instance '{}': {}", target, e);
+                        self.add_log("ERROR", &msg);
+                        self.adb_shell_status = msg;
+                        return;
+                    }
+                }
+            } else if let (Some(paths), Some(idx)) = (self.emu_paths(), self.emu_index()) {
+                match self.rt.block_on(detect_settings(&paths, idx)) {
+                    Ok(s) => {
+                        if !s.adb_serial.is_empty() {
+                            serial = s.adb_serial.clone();
+                            self.idle_adb_serial = serial.clone();
+                        }
+                        self.emu.detected = Some(s);
+                    }
+                    Err(e) => {
+                        self.add_log("ERROR", &format!("detect_settings(instance={}) failed: {}", idx, e));
+                    }
                 }
             }
         }
@@ -8638,7 +8724,7 @@ impl ConfigApp {
         }
 
         let val = if enable { "1" } else { "0" };
-        let port = xbemod_emulator::adb_server_port();
+        let port = xbemod_emulator::adb_server_port_for(adb_path.as_os_str());
         tracing::info!(
             "ADB touches: serial={} port={} show_touches={}",
             serial,

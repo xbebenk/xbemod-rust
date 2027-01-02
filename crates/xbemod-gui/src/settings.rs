@@ -3111,7 +3111,15 @@ impl ConfigApp {
             xbemod_common::tr("settings.adb.title"),
             Some(xbemod_common::tr("settings.adb.sub")),
             |s, ui| {
-                let port = xbemod_emulator::adb_server_port();
+                let port = if !s.config.general.adb_path.trim().is_empty() {
+                    xbemod_emulator::adb_server_port_for(std::ffi::OsStr::new(
+                        s.config.general.adb_path.trim(),
+                    ))
+                } else if xbemod_emulator::is_bluestacks_emulator(&s.config.general.emulator) {
+                    xbemod_emulator::adb_server_port_for(std::ffi::OsStr::new("HD-Adb.exe"))
+                } else {
+                    xbemod_emulator::adb_server_port()
+                };
                 let inst = if s.emu.instance.trim().is_empty() {
                     "?".to_string()
                 } else {

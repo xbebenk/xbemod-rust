@@ -289,7 +289,7 @@ pub fn resolve_bluestacks_instance<'a>(
 ) -> Option<&'a BlueStacksInstance> {
     let t = target.trim();
     if t.is_empty() {
-        return instances.first();
+        return None;
     }
     if let Some(found) = instances.iter().find(|i| i.key.eq_ignore_ascii_case(t)) {
         return Some(found);
@@ -388,14 +388,62 @@ fn detect_running_bluestacks_keys() -> HashSet<String> {
     keys
 }
 
+fn is_tcp_port_open(port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
+/// Apply `is_running` flags to parsed BlueStacks instances.
+/// When `HD-Player.exe` runs with a hidden/empty CommandLine (`__single_default__`),
+/// probe each instance's TCP `adb_port` instead of blindly assuming `idx == 0`.
+fn apply_running_flags(
+    instances: &mut [BlueStacksInstance],
+    running: &HashSet<String>,
+    probe_port: impl Fn(u16) -> bool,
+) -> (Vec<String>, bool) {
+    let single_default = running.contains("__single_default__");
+    let mut probed_hits = Vec::new();
+    let mut any_matched = false;
+
+    for inst in instances.iter_mut() {
+        let by_cmd = running.contains(&inst.key.to_ascii_lowercase());
+        inst.is_running = by_cmd;
+        if by_cmd {
+            any_matched = true;
+        }
+    }
+
+    if single_default {
+        for inst in instances.iter_mut() {
+            if !inst.is_running && inst.adb_port > 0 && probe_port(inst.adb_port) {
+                inst.is_running = true;
+                any_matched = true;
+                probed_hits.push(format!("{}({})", inst.key, inst.adb_port));
+            }
+        }
+    }
+
+    (probed_hits, single_default && !any_matched)
+}
+
 fn read_bluestacks_instances_raw(paths: &BlueStacksPaths) -> Result<(bool, Vec<BlueStacksInstance>)> {
     let text = std::fs::read_to_string(&paths.conf_path)
         .map_err(|e| anyhow!("gagal membaca {}: {}", paths.conf_path.display(), e))?;
     let (adb_enabled, mut instances) = parse_bluestacks_conf(&text);
     let running = detect_running_bluestacks_keys();
-    let single_default = running.contains("__single_default__");
-    for (idx, inst) in instances.iter_mut().enumerate() {
-        inst.is_running = running.contains(&inst.key.to_ascii_lowercase()) || (single_default && idx == 0);
+    let (probed_hits, unresolved) = apply_running_flags(&mut instances, &running, is_tcp_port_open);
+    if !probed_hits.is_empty() {
+        tracing::info!(
+            "BlueStacks5: CommandLine hidden; matched running instance(s) via TCP adb_port: {}",
+            probed_hits.join(", ")
+        );
+    } else if unresolved {
+        tracing::warn!(
+            "BlueStacks5: HD-Player.exe is running with hidden CommandLine and no instance adb_port is listening yet; leaving all instances marked stopped instead of guessing index 0"
+        );
     }
     Ok((adb_enabled, instances))
 }
@@ -599,22 +647,60 @@ pub async fn launch_bluestacks(
                 inst.key
             ));
         }
-        StdCommand::new(&paths.hd_player)
+        tracing::info!(
+            "BlueStacks5 '{}': spawning {} --instance {}",
+            inst.key,
+            paths.hd_player.display(),
+            inst.key
+        );
+        let child = StdCommand::new(&paths.hd_player)
             .args(["--instance", &inst.key])
             .spawn()
             .map_err(|e| anyhow!("gagal menjalankan HD-Player.exe --instance {}: {}", inst.key, e))?;
+        tracing::info!(
+            "BlueStacks5 '{}': spawned HD-Player.exe (pid={}), waiting for process & adb_port (timeout 90s)...",
+            inst.key,
+            child.id()
+        );
 
         let start = tokio::time::Instant::now();
+        let mut last_state = String::new();
+        let mut last_log_at: Option<tokio::time::Instant> = None;
         loop {
-            if let Ok((_, latest)) = read_bluestacks_instances_raw(paths) {
-                if let Some(cur) = resolve_bluestacks_instance(&latest, &inst.key) {
-                    if cur.is_running && cur.adb_port > 0 {
-                        inst = cur.clone();
-                        break;
+            let state_desc = match read_bluestacks_instances_raw(paths) {
+                Ok((_, latest)) => match resolve_bluestacks_instance(&latest, &inst.key) {
+                    Some(cur) => {
+                        if cur.is_running && cur.adb_port > 0 {
+                            tracing::info!(
+                                "BlueStacks5 '{}': process running with adb_port={} ({:.1}s)",
+                                inst.key,
+                                cur.adb_port,
+                                start.elapsed().as_secs_f32()
+                            );
+                            inst = cur.clone();
+                            break;
+                        }
+                        format!("is_running={}, adb_port={}", cur.is_running, cur.adb_port)
                     }
-                }
+                    None => "instance not found in bluestacks.conf".to_string(),
+                },
+                Err(e) => format!("failed reading bluestacks.conf: {}", e),
+            };
+            let elapsed = start.elapsed();
+            let due = last_log_at
+                .map(|t| t.elapsed() >= Duration::from_secs(8))
+                .unwrap_or(true);
+            if state_desc != last_state || due {
+                tracing::info!(
+                    "BlueStacks5 '{}': waiting for boot ({}, {}/90s)",
+                    inst.key,
+                    state_desc,
+                    elapsed.as_secs()
+                );
+                last_state = state_desc;
+                last_log_at = Some(tokio::time::Instant::now());
             }
-            if start.elapsed() >= Duration::from_secs(90) {
+            if elapsed >= Duration::from_secs(90) {
                 return Err(anyhow!(
                     "timeout menunggu BlueStacks5 '{}' boot (90s)",
                     inst.key
@@ -622,32 +708,106 @@ pub async fn launch_bluestacks(
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
+    } else {
+        tracing::info!(
+            "BlueStacks5 '{}': already running (adb_port={})",
+            inst.key,
+            inst.adb_port
+        );
     }
 
-    let port = if inst.adb_port > 0 { inst.adb_port } else { 5555 };
+    if inst.adb_port == 0 {
+        return Err(anyhow!(
+            "BlueStacks5 '{}' has no adb_port in {} (refusing to guess port 5555)",
+            inst.key,
+            paths.conf_path.display()
+        ));
+    }
+    let port = inst.adb_port;
     let serial = format!("127.0.0.1:{}", port);
 
     // Try connecting ADB (retry briefly while BlueStacks ADB bridge warms up)
-    let conn_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    tracing::info!(
+        "BlueStacks5 '{}': connecting ADB to {} via {} (timeout 60s)...",
+        inst.key,
+        serial,
+        paths.adb.display()
+    );
+    let conn_start = tokio::time::Instant::now();
+    let conn_deadline = conn_start + Duration::from_secs(60);
+    let mut attempt: u32 = 0;
+    let mut last_msg = String::new();
+    let mut last_log_at: Option<tokio::time::Instant> = None;
+    let mut connected = false;
     loop {
-        let out = crate::adb_command(&paths.adb)
-            .args(["connect", &serial])
-            .output()
-            .await;
-        if let Ok(o) = out {
-            let msg = format!(
-                "{} {}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
+        attempt += 1;
+        if attempt == 1 {
+            tracing::info!(
+                "BlueStacks5 '{}': running adb connect {} (attempt 1)...",
+                inst.key,
+                serial
             );
-            if msg.contains("connected to") || msg.contains("already connected") {
-                break;
+        }
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            crate::adb_command(&paths.adb)
+                .args(["connect", &serial])
+                .output(),
+        )
+        .await;
+        let msg = match out {
+            Ok(Ok(o)) => {
+                let txt = format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&o.stdout).trim(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                )
+                .trim()
+                .to_string();
+                if txt.contains("connected to") || txt.contains("already connected") {
+                    tracing::info!(
+                        "BlueStacks5 '{}': adb connect {} succeeded (attempt {}, {:.1}s): {}",
+                        inst.key,
+                        serial,
+                        attempt,
+                        conn_start.elapsed().as_secs_f32(),
+                        txt
+                    );
+                    connected = true;
+                    break;
+                }
+                txt
             }
+            Ok(Err(e)) => format!("spawn error: {}", e),
+            Err(_) => "timed out (10s)".to_string(),
+        };
+        let due = last_log_at
+            .map(|t| t.elapsed() >= Duration::from_secs(10))
+            .unwrap_or(true);
+        if msg != last_msg || due {
+            tracing::info!(
+                "BlueStacks5 '{}': adb connect {} attempt {} ({}/60s): {}",
+                inst.key,
+                serial,
+                attempt,
+                conn_start.elapsed().as_secs(),
+                if msg.is_empty() { "<empty output>" } else { &msg }
+            );
+            last_msg = msg;
+            last_log_at = Some(tokio::time::Instant::now());
         }
         if tokio::time::Instant::now() >= conn_deadline {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    if !connected {
+        tracing::warn!(
+            "BlueStacks5 '{}': adb connect {} did not confirm connection within 60s (last='{}'); continuing to verify_adb_ready",
+            inst.key,
+            serial,
+            last_msg
+        );
     }
 
     let compat_paths = paths.as_mumu_paths();
@@ -729,7 +889,7 @@ bst.instance.Pie64_2.status.adb_port="5575"
         assert_eq!(list[1].key, "Pie64_2");
         assert_eq!(list[1].adb_port, 5575);
 
-        assert_eq!(resolve_bluestacks_instance(&list, "").unwrap().key, "Pie64");
+        assert!(resolve_bluestacks_instance(&list, "").is_none());
         assert_eq!(resolve_bluestacks_instance(&list, "pie64_2").unwrap().adb_port, 5575);
         assert_eq!(resolve_bluestacks_instance(&list, "BS5-Pie64").unwrap().key, "Pie64");
         assert_eq!(resolve_bluestacks_instance(&list, "1").unwrap().key, "Pie64_2");
@@ -744,6 +904,33 @@ bst.instance.Pie64_2.status.adb_port="5575"
         assert_eq!(list[0].height, 760);
         assert_eq!(list[0].dpi, 160);
         assert_eq!(list[1].adb_port, 5575);
+    }
+
+    #[test]
+    fn apply_running_flags_uses_port_probe_when_cmdline_hidden() {
+        let (_, mut instances) = parse_bluestacks_conf(
+            "bst.enable_adb_access=\"1\"\n\
+             bst.instance.Pie64.adb_port=\"5555\"\n\
+             bst.instance.Pie64.status.adb_port=\"5555\"\n\
+             bst.instance.Pie64_1.adb_port=\"5565\"\n\
+             bst.instance.Pie64_1.status.adb_port=\"5565\"\n",
+        );
+        let mut running = HashSet::new();
+        running.insert("__single_default__".to_string());
+
+        let (hits, unresolved) = apply_running_flags(&mut instances, &running, |p| p == 5565);
+        assert_eq!(hits, vec!["Pie64_1(5565)".to_string()]);
+        assert!(!unresolved);
+        assert!(!instances[0].is_running);
+        assert!(instances[1].is_running);
+
+        // Never silently guess idx == 0 when CommandLine is hidden and no adb_port is open.
+        let mut early = instances.clone();
+        let (hits_empty, unresolved_empty) = apply_running_flags(&mut early, &running, |_| false);
+        assert!(hits_empty.is_empty());
+        assert!(unresolved_empty);
+        assert!(!early[0].is_running);
+        assert!(!early[1].is_running);
     }
 
     #[test]

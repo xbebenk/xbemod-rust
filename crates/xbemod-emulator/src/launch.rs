@@ -34,17 +34,22 @@ pub async fn launch_mumu(
                 index
             ));
         }
+        tracing::info!("MuMu instance {}: state={:?}, launching via MuMuManager...", index, info.state);
         launch_instance(paths, index).await?;
         info = wait_for_running(paths, index).await?;
+    } else {
+        tracing::info!("MuMu instance {}: already running", index);
     }
 
     // Resolve the ADB serial for the running instance (with brief retry right after boot).
+    tracing::info!("MuMu instance {}: resolving ADB serial (timeout 150s)...", index);
     let serial = wait_for_adb_serial(paths, index, Duration::from_secs(150)).await?;
     let port: u16 = serial
         .rsplit(':')
         .next()
         .and_then(|p| p.parse().ok())
         .unwrap_or(0);
+    tracing::info!("MuMu instance {}: resolved ADB serial={} (port={})", index, serial, port);
     info.serial = serial;
     info.adb_port = port;
     info.is_running = true;
@@ -89,16 +94,35 @@ async fn wait_for_running(paths: &MuMuPaths, index: u32) -> Result<EmulatorInfo>
     let interval = Duration::from_secs(2);
     let start = tokio::time::Instant::now();
 
+    let mut last_log_at: Option<tokio::time::Instant> = None;
     loop {
-        if let Ok(instances) = list_mumu_instances(paths).await {
-            if let Some(info) = instances
-                .into_iter()
-                .find(|i| i.index == index && i.is_running)
-            {
-                return Ok(info);
-            }
+        let state_desc = match list_mumu_instances(paths).await {
+            Ok(instances) => match instances.into_iter().find(|i| i.index == index) {
+                Some(info) if info.is_running => {
+                    tracing::info!(
+                        "MuMu instance {}: running ({:.1}s)",
+                        index,
+                        start.elapsed().as_secs_f32()
+                    );
+                    return Ok(info);
+                }
+                Some(info) => format!("{:?}", info.state),
+                None => "not listed".to_string(),
+            },
+            Err(e) => format!("query error: {}", e),
+        };
+        let elapsed = start.elapsed();
+        if last_log_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+            tracing::info!(
+                "MuMu instance {}: waiting to boot (state={}, {}/{}s)",
+                index,
+                state_desc,
+                elapsed.as_secs(),
+                timeout.as_secs()
+            );
+            last_log_at = Some(tokio::time::Instant::now());
         }
-        if start.elapsed() >= timeout {
+        if elapsed >= timeout {
             return Err(anyhow!(
                 "timed out waiting for instance {} to boot ({}s)",
                 index,
@@ -117,16 +141,31 @@ pub async fn wait_for_stopped(
 ) -> Result<()> {
     let interval = Duration::from_secs(1);
     let start = tokio::time::Instant::now();
+    let mut last_err_log: Option<tokio::time::Instant> = None;
 
     loop {
-        if let Ok(instances) = list_mumu_instances(paths).await {
-            let fully_stopped = instances
-                .into_iter()
-                .find(|i| i.index == index)
-                .map(|i| i.state == EmulatorState::Stopped)
-                .unwrap_or(true);
-            if fully_stopped {
-                return Ok(());
+        match list_mumu_instances(paths).await {
+            Ok(instances) => {
+                let fully_stopped = instances
+                    .into_iter()
+                    .find(|i| i.index == index)
+                    .map(|i| i.state == EmulatorState::Stopped)
+                    .unwrap_or(true);
+                if fully_stopped {
+                    return Ok(());
+                }
+            }
+            Err(e) => {
+                if last_err_log.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+                    tracing::warn!(
+                        "MuMu instance {}: wait_for_stopped query failed ({}/{}s): {}",
+                        index,
+                        start.elapsed().as_secs(),
+                        timeout.as_secs(),
+                        e
+                    );
+                    last_err_log = Some(tokio::time::Instant::now());
+                }
             }
         }
         if start.elapsed() >= timeout {
@@ -146,13 +185,24 @@ async fn wait_for_adb_serial(
     timeout: Duration,
 ) -> Result<String> {
     let start = tokio::time::Instant::now();
+    let mut last_log_at: Option<tokio::time::Instant> = None;
     loop {
         if let Some(serial) = get_adb_serial(paths, index).await {
             if !serial.trim().is_empty() {
                 return Ok(serial);
             }
         }
-        if start.elapsed() >= timeout {
+        let elapsed = start.elapsed();
+        if last_log_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+            tracing::info!(
+                "MuMu instance {}: still waiting for ADB serial ({}/{}s)",
+                index,
+                elapsed.as_secs(),
+                timeout.as_secs()
+            );
+            last_log_at = Some(tokio::time::Instant::now());
+        }
+        if elapsed >= timeout {
             return Err(anyhow!(
                 "could not determine adb serial for instance {} within {}s",
                 index,
@@ -165,6 +215,7 @@ async fn wait_for_adb_serial(
 
 async fn adb_connect(paths: &MuMuPaths, port: u16) -> Result<()> {
     let target = format!("127.0.0.1:{}", port);
+    tracing::info!("adb connect {} via {} (timeout 15s)...", target, paths.adb.display());
     let output = tokio::time::timeout(
         Duration::from_secs(15),
         crate::adb_command(&paths.adb)
@@ -175,18 +226,23 @@ async fn adb_connect(paths: &MuMuPaths, port: u16) -> Result<()> {
     .await
     .map_err(|_| anyhow!("adb connect {} timed out (15s)", target))?
     .map_err(|e| anyhow!("adb connect failed: {}", e))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !output.status.success() {
         tracing::warn!(
             "adb connect {} returned non-zero: stderr={:?} stdout={:?}",
             target,
-            String::from_utf8_lossy(&output.stderr).trim(),
-            String::from_utf8_lossy(&output.stdout).trim()
+            stderr,
+            stdout
         );
+    } else {
+        tracing::info!("adb connect {}: stdout={:?} stderr={:?}", target, stdout, stderr);
     }
     Ok(())
 }
 
 async fn adb_wait_for_device(paths: &MuMuPaths, serial: &str) -> Result<()> {
+    tracing::info!("adb wait-for-device {} (timeout 60s)...", serial);
     let fut = crate::adb_command(&paths.adb)
         .arg("-s")
         .arg(serial)
@@ -203,6 +259,7 @@ async fn adb_wait_for_device(paths: &MuMuPaths, serial: &str) -> Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
+    tracing::info!("adb wait-for-device {}: online", serial);
     Ok(())
 }
 
@@ -214,6 +271,13 @@ pub async fn verify_adb_ready(
 ) -> Result<()> {
     let start = tokio::time::Instant::now();
     let mut last_err = String::new();
+    let mut last_logged = String::new();
+    let mut last_log_at: Option<tokio::time::Instant> = None;
+    tracing::info!(
+        "Verifying ADB readiness for {} (timeout {}s)...",
+        serial,
+        timeout.as_secs()
+    );
 
     loop {
         let state_out = tokio::time::timeout(
@@ -279,6 +343,11 @@ pub async fn verify_adb_ready(
                             Ok(Ok(pm)) => {
                                 let pm_txt = String::from_utf8_lossy(&pm.stdout);
                                 if pm.status.success() && pm_txt.contains("package:") {
+                                    tracing::info!(
+                                        "ADB ready for {} ({:.1}s): sys.boot_completed=1, pm=ok",
+                                        serial,
+                                        start.elapsed().as_secs_f32()
+                                    );
                                     return Ok(());
                                 }
                                 last_err = format!("package manager not ready: {:?}", pm_txt.trim());
@@ -308,7 +377,7 @@ pub async fn verify_adb_ready(
                 }
             }
         } else if serial.contains(':') {
-            let _ = tokio::time::timeout(
+            let conn = tokio::time::timeout(
                 Duration::from_secs(5),
                 crate::adb_command(&paths.adb)
                     .arg("connect")
@@ -316,9 +385,40 @@ pub async fn verify_adb_ready(
                     .output(),
             )
             .await;
+            let conn_note = match conn {
+                Ok(Ok(out)) => {
+                    let msg = format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&out.stdout).trim(),
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    )
+                    .trim()
+                    .to_string();
+                    if msg.is_empty() { "<empty>".to_string() } else { msg }
+                }
+                Ok(Err(e)) => format!("spawn error: {}", e),
+                Err(_) => "timed out (5s)".to_string(),
+            };
+            last_err = format!("{} | reconnect={}", last_err, conn_note);
         }
 
-        if start.elapsed() >= timeout {
+        let elapsed = start.elapsed();
+        let due = last_log_at
+            .map(|t| t.elapsed() >= Duration::from_secs(10))
+            .unwrap_or(true);
+        if !last_err.is_empty() && (last_err != last_logged || due) {
+            tracing::info!(
+                "Waiting for ADB {} ({}/{}s): {}",
+                serial,
+                elapsed.as_secs(),
+                timeout.as_secs(),
+                last_err
+            );
+            last_logged = last_err.clone();
+            last_log_at = Some(tokio::time::Instant::now());
+        }
+
+        if elapsed >= timeout {
             return Err(anyhow!(
                 "ADB device {} did not become ready within {}s ({})",
                 serial,

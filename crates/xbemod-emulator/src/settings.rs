@@ -256,7 +256,13 @@ pub async fn rename_instance(paths: &MuMuPaths, index: u32, name: &str) -> Resul
 
 /// Detect every relevant setting for an instance in one shot.
 pub async fn detect_settings(paths: &MuMuPaths, index: u32) -> Result<EmulatorSettings> {
-    let version = get_version(paths).await.unwrap_or_default();
+    let version = match get_version(paths).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("MuMu detect_settings(instance={}): get_version failed: {}", index, e);
+            String::new()
+        }
+    };
     let raw = get_all_settings(paths, index).await?;
     let get = |k: &str| raw.get(k).cloned().unwrap_or_default();
 
@@ -270,14 +276,28 @@ pub async fn detect_settings(paths: &MuMuPaths, index: u32) -> Result<EmulatorSe
     let shared_folder = shared_from_instance_nemu(paths, &index.to_string());
 
     // Determine running state; only query adb when actually running.
-    let state = list_mumu_instances(paths)
-        .await
-        .ok()
-        .and_then(|list| list.into_iter().find(|i| i.index == index))
-        .map(|i| i.state)
-        .unwrap_or(EmulatorState::Unknown);
+    let state = match list_mumu_instances(paths).await {
+        Ok(list) => list
+            .into_iter()
+            .find(|i| i.index == index)
+            .map(|i| i.state)
+            .unwrap_or_else(|| {
+                tracing::warn!("MuMu detect_settings(instance={}): not found in list_mumu_instances", index);
+                EmulatorState::Unknown
+            }),
+        Err(e) => {
+            tracing::warn!("MuMu detect_settings(instance={}): list_mumu_instances failed: {}", index, e);
+            EmulatorState::Unknown
+        }
+    };
     let adb_serial = if state == EmulatorState::Running {
-        get_adb_serial(paths, index).await.unwrap_or_default()
+        match get_adb_serial(paths, index).await {
+            Some(s) => s,
+            None => {
+                tracing::warn!("MuMu detect_settings(instance={}): running but ADB serial unavailable", index);
+                String::new()
+            }
+        }
     } else {
         String::new()
     };

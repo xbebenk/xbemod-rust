@@ -278,11 +278,18 @@ pub(crate) fn parse_instances_json(stdout: &str) -> Result<Vec<EmulatorInfo>> {
 }
 
 fn parse_one(item: &serde_json::Value, key: Option<&String>) -> Option<EmulatorInfo> {
-    let index = item
+    let Some(index) = item
         .get("index")
         .and_then(index_to_u32)
         .or_else(|| key.and_then(|k| k.parse::<u32>().ok()))
-        .unwrap_or(0);
+    else {
+        tracing::warn!(
+            "MuMu detect: skipping instance entry without valid index (key={:?}, item={})",
+            key,
+            item
+        );
+        return None;
+    };
     let name = item
         .get("name")
         .and_then(|v| v.as_str())
@@ -436,7 +443,13 @@ async fn list_from_adb_devices(paths: &MuMuPaths) -> Result<Vec<EmulatorInfo>> {
 
 /// Detect a specific running instance by index.
 pub async fn detect_running_mumu(paths: &MuMuPaths, index: u32) -> Option<EmulatorInfo> {
-    let instances = list_mumu_instances(paths).await.ok()?;
+    let instances = match list_mumu_instances(paths).await {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::warn!("detect_running_mumu(instance={}): list_mumu_instances failed: {}", index, e);
+            return None;
+        }
+    };
     instances
         .into_iter()
         .find(|i| i.index == index && i.is_running)
